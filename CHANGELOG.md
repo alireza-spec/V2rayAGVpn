@@ -1,5 +1,9 @@
 # Changelog
 
+## v10.1.21
+
+- Stage 5+6 combined (v10.1.20 build failed from mid-push edits, superseded): perf, Psiphon/WARP, secret-free backup+restore preserve, AI attachment compaction, provider dedupe, README modes. 131 tests.
+
 ## v10.1.20
 
 - Stage 5: rebuild scoping/ticker pause, Psiphon serialization/state, WARP IPv6+reregister, secret-free backup default, Speed EN/FA, row-tap connect. 129 tests.

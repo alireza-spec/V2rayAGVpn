@@ -89,14 +89,18 @@ certificate fingerprint is published in [docs/SIGNING.md](docs/SIGNING.md).
 
 ## Connection modes
 
+Home has exactly four buttons: **Automatic**, **Psiphon**, **WARP** and
+**More**. Personal servers and subscriptions connect directly from the
+Servers and Subscriptions tabs with no mode selection; the blue check
+lands on that tab.
+
 | Mode | What it does |
 |---|---|
-| **Smart** | Tries providers, then CDN, then Psiphon until one carries real traffic |
-| **Automatic** | Picks the best real working config from enabled providers |
-| **CDN Fronting** | Runs CDN configs through your clean IP and front host |
-| **Personal** | Only the servers and subscriptions you added |
+| **Automatic** | Tries enabled providers strictly in your chosen order, best of each first |
 | **Psiphon** | Whole-device Psiphon, local proxy, or Psiphon + config chain |
 | **WARP** | MASQUE over HTTP/2/TCP first, then HTTP/3, then WireGuard; whichever proves real traffic |
+| **More → Smart** | Tries providers, then CDN, then Psiphon until one carries real traffic |
+| **More → CDN Fronting** | Runs CDN configs through your clean IP and front host |
 
 WARP MASQUE and WireGuard identities are registered separately and kept on the
 phone. A WARP exit may geolocate to Iran; the app shows the measured exit
