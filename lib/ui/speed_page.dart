@@ -49,6 +49,15 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
     return widget.s.mode;
   }
 
+  // Display-only localisation of a stored mode label: history
+  // keeps the raw id ('smart', 'Psiphon', ...), the screen shows
+  // it in the UI language. Unknown labels pass through as-is.
+  String _modeDisplay(String label) {
+    const known = {'auto', 'smart', 'cdn', 'personal', 'psiphon', 'warp'};
+    if (label == 'Psiphon') return widget.s.t('psiphon');
+    return known.contains(label) ? widget.s.t(label) : label;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -69,11 +78,11 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
     setState(() {
       _stage = stage;
       _stageDetail = stage == 'ping'
-          ? 'Measuring ping…'
+          ? widget.s.t('spd_measuring_ping')
           : stage == 'download'
-              ? 'Measuring download…'
+              ? widget.s.t('spd_measuring_download')
               : stage == 'upload'
-                  ? 'Measuring upload…'
+                  ? widget.s.t('spd_measuring_upload')
                   : stage;
     });
   }
@@ -85,7 +94,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
       if (stage == 'ping') {
         _pingDone = done;
         _pingTotal = total;
-        _stageDetail = 'Ping $done / $total';
+        _stageDetail = '${widget.s.t('ping')} $done / $total';
         _liveMbps = 0;
       } else {
         _doneBytes = done;
@@ -98,7 +107,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
           if (_liveMbps * 1.25 > _gaugeMax) _gaugeMax = _liveMbps * 1.25;
         }
         final pct = total > 0 ? (done * 100 ~/ total) : 0;
-        _stageDetail = stage == 'download' ? 'Download $pct%  ·  ${(done / 1048576).toStringAsFixed(1)} MB' : 'Upload $pct%  ·  ${(done / 1048576).toStringAsFixed(1)} MB';
+        _stageDetail = '${widget.s.t(stage == 'download' ? 'down' : 'up')} $pct%  ·  ${(done / 1048576).toStringAsFixed(1)} MB';
       }
     });
   }
@@ -111,7 +120,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
       _result = null;
       _error = '';
       _stage = 'ping';
-      _stageDetail = 'Measuring ping…';
+      _stageDetail = widget.s.t('spd_measuring_ping');
       _liveMbps = 0;
       _gaugeMax = 10;
       _pingDone = 0;
@@ -139,7 +148,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
       if (!mounted) return;
       setState(() {
         _running = false;
-        _error = 'Speed test failed. Check the connection and try again.';
+        _error = widget.s.t('spd_failed');
       });
       return;
     }
@@ -147,7 +156,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
     setState(() {
       _running = false;
       if (r.cancelled) {
-        _error = 'Test cancelled';
+        _error = widget.s.t('spd_cancelled');
       } else {
         _result = r;
         _liveMbps = r.downloadMbps ?? 0;
@@ -184,7 +193,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
         // bypasses its own tunnel and has no local proxy, so
         // this measures the bare network — never label that
         // "via tunnel".
-        Text('speed.cloudflare.com  ·  ${!_connected ? 'not connected' : _viaTunnel ? 'via active tunnel ($_modeLabel)' : 'bare network (app bypasses its own tunnel in VPN mode)'}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        Text('speed.cloudflare.com  ·  ${!_connected ? widget.s.t('spd_not_connected') : _viaTunnel ? '${widget.s.t('spd_via_tunnel')} (${_modeDisplay(_modeLabel)})' : widget.s.t('spd_bare_network')}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
         const SizedBox(height: 8),
         Center(
           child: SizedBox(
@@ -199,17 +208,17 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
                 painter: _GaugePainter(animatedValue, gaugeMax, accent, _running ? _anim.value : 0),
               child: Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(_running ? _stageDetail : (r == null ? widget.s.t('speedtest') : 'Done'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                  Text(_running ? _stageDetail : (r == null ? widget.s.t('speedtest') : widget.s.t('spd_done')), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 13)),
                   const SizedBox(height: 6),
                   Text(gaugeValue > 0 ? gaugeValue.toStringAsFixed(1) : '-', style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w300)),
-                  const Text('Mbps download', style: TextStyle(color: Colors.grey)),
+                  Text(widget.s.t('spd_mbps_download'), style: const TextStyle(color: Colors.grey)),
                   if (_running) ...[
                     const SizedBox(height: 10),
                     const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2)),
                   ],
                   if (r != null && r.pingMs != null) ...[
                     const SizedBox(height: 6),
-                    Text('Ping ${r.pingMs} ms', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    Text('${widget.s.t('ping')} ${r.pingMs} ms', style: const TextStyle(fontWeight: FontWeight.w700)),
                   ],
                 ]),
               ),
@@ -231,11 +240,11 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
         if (_error.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent))),
         const SizedBox(height: 12),
         Row(children: [
-          _metric('Ping', r == null ? (_running ? '…' : '-') : (r.pingMs == null ? '-' : '${r.pingMs} ms')),
+          _metric(widget.s.t('ping'), r == null ? (_running ? '…' : '-') : (r.pingMs == null ? '-' : '${r.pingMs} ms')),
           const SizedBox(width: 8),
-          _metric('Download', r == null ? (_running ? '…' : '-') : (r.downloadMbps == null ? '-' : '${r.downloadMbps!.toStringAsFixed(1)} Mbps')),
+          _metric(widget.s.t('down'), r == null ? (_running ? '…' : '-') : (r.downloadMbps == null ? '-' : '${r.downloadMbps!.toStringAsFixed(1)} Mbps')),
           const SizedBox(width: 8),
-          _metric('Upload', r == null ? (_running ? '…' : '-') : (r.uploadMbps == null ? 'N/A' : '${r.uploadMbps!.toStringAsFixed(1)} Mbps')),
+          _metric(widget.s.t('up'), r == null ? (_running ? '…' : '-') : (r.uploadMbps == null ? widget.s.t('spd_na') : '${r.uploadMbps!.toStringAsFixed(1)} Mbps')),
         ]),
         if (r != null) ...[
           const SizedBox(height: 12),
@@ -243,20 +252,22 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(children: [
-                _infoRow('Jitter', r.jitterMs == null ? '-' : '${r.jitterMs} ms'),
-                _infoRow('Failed probes', '${r.failedProbes} / 5'),
-                _infoRow('Duration', '${r.durationSec.toStringAsFixed(1)} s'),
-                _infoRow('Mode', _modeLabel),
-                if (r.downloadMbps == null) Text(r.downloadError ?? 'Download did not finish on this tunnel', style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                if (r.uploadMbps == null) Text(r.uploadError ?? 'Upload unavailable', style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                const Text('Packet loss is not claimed from HTTP probes; only failed probe counts are shown.', style: TextStyle(color: Colors.grey, fontSize: 11)),
+                _infoRow(widget.s.t('spd_jitter'), r.jitterMs == null ? '-' : '${r.jitterMs} ms'),
+                _infoRow(widget.s.t('spd_failed_probes'), '${r.failedProbes} / 5'),
+                _infoRow(widget.s.t('spd_duration'), '${r.durationSec.toStringAsFixed(1)} s'),
+                _infoRow(widget.s.t('spd_mode'), _modeDisplay(_modeLabel)),
+                // Engine-provided error detail stays as reported;
+                // only the local fallback is localised.
+                if (r.downloadMbps == null) Text(r.downloadError ?? widget.s.t('spd_dl_unfinished'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                if (r.uploadMbps == null) Text(r.uploadError ?? widget.s.t('spd_ul_unavailable'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                Text(widget.s.t('spd_packet_loss'), style: const TextStyle(color: Colors.grey, fontSize: 11)),
               ]),
             ),
           ),
           if (r.downloadSamples.isNotEmpty) ...[
             const SizedBox(height: 12),
             SizedBox(height: 120, child: CustomPaint(painter: _GraphPainter(r.downloadSamples, accent))),
-            const Text('Download speed over time', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 12)),
+            Text(widget.s.t('spd_graph'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
           ],
         ],
         const SizedBox(height: 12),
@@ -279,13 +290,13 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
           if (widget.s.speedHistory.isNotEmpty) TextButton(onPressed: widget.s.clearSpeedHistory, child: Text(widget.s.t('deleteall'))),
         ]),
         if (widget.s.speedHistory.isEmpty)
-          const Text('No completed tests yet.', style: TextStyle(color: Colors.grey))
+          Text(widget.s.t('spd_no_tests'), style: const TextStyle(color: Colors.grey))
         else
           for (final h in widget.s.speedHistory)
             ListTile(
               dense: true,
-              title: Text('${h['mode']}  ·  ${h['download'] == null ? '-' : '${(h['download'] as num).toStringAsFixed(1)} Mbps'} down  ·  ${h['upload'] == null ? 'N/A' : '${(h['upload'] as num).toStringAsFixed(1)} Mbps'} up'),
-              subtitle: Text('Ping ${h['ping'] ?? '-'} ms  ·  ${DateTime.fromMillisecondsSinceEpoch(h['at'] as int)}'),
+              title: Text('${_modeDisplay('${h['mode']}')}  ·  ${h['download'] == null ? '-' : '${(h['download'] as num).toStringAsFixed(1)} Mbps'} ${widget.s.t('down')}  ·  ${h['upload'] == null ? widget.s.t('spd_na') : '${(h['upload'] as num).toStringAsFixed(1)} Mbps'} ${widget.s.t('up')}'),
+              subtitle: Text('${widget.s.t('ping')} ${h['ping'] ?? '-'} ms  ·  ${DateTime.fromMillisecondsSinceEpoch(h['at'] as int)}'),
             ),
       ]),
     );

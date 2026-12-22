@@ -163,16 +163,126 @@ Future<String?> ask(BuildContext c, Store s, String title, {String initial = ''}
   );
 }
 
+/// EN/FA literal for strings with no _tr key in store.dart
+/// (s.t falls back to the key itself, so a missing key would
+/// show raw English key text in both languages).
+String _tr2(Store s, String en, String fa) => s.fa ? fa : en;
+
+/// Never notifies: swapped in as a tab page's listenable while
+/// that tab is hidden, so store notifies (log lines, busy pulse,
+/// Psiphon 1 s ticks) cannot rebuild a hidden tab at all.
+final _neverNotify = ChangeNotifier();
+
+/// Stage 5 rebuild gate for one IndexedStack tab (or the drawer).
+/// The child is built lazily on first activation, rebuilt on
+/// store notifies only while [active], and rebuilt once on each
+/// active<->inactive transition so the child learns it is hidden
+/// (Servers/Subs swap their listenable to [_neverNotify], Home
+/// freezes its stream builders, the power ticker stops). While
+/// hidden and unchanged the identical cached widget is returned,
+/// so the subtree (search text, scroll, expansion state) is
+/// preserved untouched. TickerMode also mutes every animation
+/// ticker in a hidden tab.
+class _Gated extends StatefulWidget {
+  const _Gated({required this.s, required this.active, required this.builder, this.eager = false, this.rebuildOnHide = true});
+  final Store s;
+  final bool active;
+  // Build once even while inactive (drawer: a swipe-open drag
+  // must reveal real content, not the lazy placeholder).
+  final bool eager;
+  // False for tabs with no store listener/stream of their own
+  // (Tools/Settings): hiding them needs no rebuild at all, and
+  // Settings' build is the heaviest in the app.
+  final bool rebuildOnHide;
+  final WidgetBuilder builder;
+  @override
+  State<_Gated> createState() => _GatedState();
+}
+
+class _GatedState extends State<_Gated> {
+  Widget? _cached;
+  bool? _builtActive;
+  bool _dirty = true;
+
+  void _onStore() {
+    _dirty = true;
+    if (widget.active && mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.s.addListener(_onStore);
+  }
+
+  @override
+  void dispose() {
+    widget.s.removeListener(_onStore);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_cached == null && !widget.active && !widget.eager) return const SizedBox.shrink();
+    if (_cached == null || (widget.active && (_builtActive != true || _dirty)) || (!widget.active && widget.rebuildOnHide && _builtActive != false)) {
+      _cached = widget.builder(context);
+      _builtActive = widget.active;
+      _dirty = false;
+    }
+    return TickerMode(enabled: widget.active, child: _cached!);
+  }
+}
+
 // ---------------------------------------------------------------- shell
 
-class Shell extends StatelessWidget {
+class Shell extends StatefulWidget {
   const Shell(this.s, {super.key});
   final Store s;
   static bool _onboardingShown = false;
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  Store get s => widget.s;
+  bool _drawerOpen = false;
+  Widget? _drawerCached;
+
+  // Stage 5: the chrome (app bar, bottom nav) rebuilds only when
+  // something it actually shows changes. Log lines, the busy
+  // pulse and Psiphon ticks notify the store constantly and used
+  // to rebuild the whole shell plus all five tabs every time.
+  late int _tab = s.tab, _via = s.connectedViaTab;
+  late Phase _eng = s.engine.state.phase;
+  late PsiphonPhase _psi = s.psiphon.state.phase;
+  late String _lang = s.lang;
+
+  void _onStore() {
+    if (s.tab != _tab || s.connectedViaTab != _via || s.engine.state.phase != _eng || s.psiphon.state.phase != _psi || s.lang != _lang) {
+      _tab = s.tab;
+      _via = s.connectedViaTab;
+      _eng = s.engine.state.phase;
+      _psi = s.psiphon.state.phase;
+      _lang = s.lang;
+      if (mounted) setState(() {});
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    s.addListener(_onStore);
+  }
+
+  @override
+  void dispose() {
+    s.removeListener(_onStore);
+    super.dispose();
+  }
 
   void _maybeOnboard(BuildContext ctx) {
-    if (s.onboarded || _onboardingShown || s.myLinks.isNotEmpty || s.mySubs.isNotEmpty) return;
-    _onboardingShown = true;
+    if (s.onboarded || Shell._onboardingShown || s.myLinks.isNotEmpty || s.mySubs.isNotEmpty) return;
+    Shell._onboardingShown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!ctx.mounted) return;
       showDialog<void>(
@@ -198,14 +308,15 @@ class Shell extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: s,
-        builder: (ctx, _) {
-          _maybeOnboard(ctx);
-          final pages = [HomePage(s), ServersPage(s), SubsPage(s), ToolsPage(s), SettingsPage(s)];
-          const names = ['home', 'servers', 'subs', 'tools', 'settings'];
-          const icons = [Icons.power_settings_new, Icons.dns_outlined, Icons.link, Icons.build_outlined, Icons.tune];
-          return Scaffold(
+  Widget build(BuildContext context) {
+    final ctx = context;
+    _maybeOnboard(ctx);
+    const names = ['home', 'servers', 'subs', 'tools', 'settings'];
+    const icons = [Icons.power_settings_new, Icons.dns_outlined, Icons.link, Icons.build_outlined, Icons.tune];
+    return Scaffold(
+      onDrawerChanged: (o) {
+        if (o != _drawerOpen) setState(() => _drawerOpen = o);
+      },
             appBar: AppBar(
               title: Row(children: [
                 ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.memory(_logoBytes, width: 32, height: 32)),
@@ -214,12 +325,14 @@ class Shell extends StatelessWidget {
               ]),
               actions: [
                 IconButton(
+                  tooltip: s.t('speedtest'),
                   icon: Icon(Icons.speed, color: (s.engine.state.phase == Phase.connected || s.psiphon.state.phase == PsiphonPhase.connected) ? null : Colors.grey),
                   onPressed: (s.engine.state.phase == Phase.connected || s.psiphon.state.phase == PsiphonPhase.connected)
                       ? () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => SpeedTestPage(s, autoStart: true)))
                       : null,
                 ),
                 IconButton(
+                  tooltip: s.t('favorites'),
                   icon: const Icon(Icons.star_border),
                   onPressed: () {
                     if (s.favorites.isEmpty) {
@@ -229,7 +342,7 @@ class Shell extends StatelessWidget {
                     }
                   },
                 ),
-                IconButton(icon: const Icon(Icons.article_outlined), onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => LogsPage(s)))),
+                IconButton(icon: const Icon(Icons.article_outlined), tooltip: s.t('logs'), onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => LogsPage(s)))),
                 IconButton(
                   icon: Icon(Icons.auto_awesome, color: Theme.of(ctx).colorScheme.primary),
                   tooltip: s.t('aichat'),
@@ -239,9 +352,11 @@ class Shell extends StatelessWidget {
             ),
             drawer: Drawer(
               child: SafeArea(
-                child: ListenableBuilder(
-                  listenable: s,
-                  builder: (_, __) {
+                child: _Gated(
+                  s: s,
+                  active: _drawerOpen,
+                  eager: true,
+                  builder: (_) {
                     // v1.0.6: the drawer status covers every path, not
                     // just the core engine — Psiphon, Psiphon+V2ray
                     // combo, and core modes (Smart/Auto/CDN/Personal).
@@ -255,6 +370,9 @@ class Shell extends StatelessWidget {
                       stream: s.engine.states,
                       initialData: s.engine.state,
                       builder: (_, snap) {
+                        // Closed drawer: engine ticks return the
+                        // cached drawer instead of rebuilding it.
+                        if (!_drawerOpen && _drawerCached != null) return _drawerCached!;
                         final e = snap.data!;
                         final engOn = e.phase == Phase.connected;
                         final on = combo || psiOn || engOn;
@@ -274,7 +392,7 @@ class Shell extends StatelessWidget {
                           },
                         );
                     Widget head(String t) => Padding(padding: const EdgeInsets.fromLTRB(20, 14, 20, 2), child: Text(t, style: const TextStyle(fontSize: 11, letterSpacing: 1.4, fontWeight: FontWeight.w800, color: Colors.grey)));
-                    return Column(children: [
+                    return _drawerCached = Column(children: [
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
@@ -365,7 +483,11 @@ class Shell extends StatelessWidget {
                             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                             child: Row(children: [
                               for (final t in Store.themes)
-                                GestureDetector(
+                                Semantics(
+                                  button: true,
+                                  selected: s.theme == t,
+                                  label: '${_tr2(s, 'Theme', 'پوسته')}: $t',
+                                  child: GestureDetector(
                                   onTap: () {
                                     s.theme = t;
                                     s.save();
@@ -379,6 +501,7 @@ class Shell extends StatelessWidget {
                                       color: Color({'forest': 0xFF101C1A, 'black': 0xFF000000, 'graphite': 0xFF3A3D41, 'midnight': 0xFF16264A, 'light': 0xFFF3F6F6}[t]!),
                                       border: Border.all(color: s.theme == t ? accent : Colors.white24, width: s.theme == t ? 3 : 1),
                                     ),
+                                  ),
                                   ),
                                 ),
                             ]),
@@ -429,8 +552,15 @@ class Shell extends StatelessWidget {
                 ),
               ),
               // IndexedStack preserves each tab's state (search,
-              // scroll, expansion) across switches.
-              child: IndexedStack(index: s.tab, children: pages),
+              // scroll, expansion) across switches; _Gated keeps
+              // hidden tabs from rebuilding on store notifies.
+              child: IndexedStack(index: s.tab, children: [
+                _Gated(s: s, active: s.tab == 0, builder: (_) => HomePage(s, active: s.tab == 0)),
+                _Gated(s: s, active: s.tab == 1, builder: (_) => ServersPage(s)),
+                _Gated(s: s, active: s.tab == 2, builder: (_) => SubsPage(s)),
+                _Gated(s: s, active: s.tab == 3, rebuildOnHide: false, builder: (_) => ToolsPage(s)),
+                _Gated(s: s, active: s.tab == 4, rebuildOnHide: false, builder: (_) => SettingsPage(s)),
+              ]),
             ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: s.tab,
@@ -447,9 +577,8 @@ class Shell extends StatelessWidget {
                   )
               ],
             ),
-          );
-        },
-      );
+    );
+  }
 }
 
 // ---------------------------------------------------------------- home
@@ -484,9 +613,28 @@ class GlassCard extends StatelessWidget {
   }
 }
 
-class HomePage extends StatelessWidget {
-  const HomePage(this.s, {super.key});
+class HomePage extends StatefulWidget {
+  const HomePage(this.s, {super.key, this.active = true});
   final Store s;
+  // False while another tab is showing: engine/Psiphon stream
+  // ticks then return the cached page instead of rebuilding it.
+  final bool active;
+  @override
+  State<HomePage> createState() => _HomeState();
+}
+
+class _HomeState extends State<HomePage> {
+  Store get s => widget.s;
+  Widget? _cached;
+  String? _cachedMode;
+
+  Widget _cache(Widget w) {
+    _cached = w;
+    _cachedMode = s.mode;
+    return w;
+  }
+
+  bool get _frozen => !widget.active && _cached != null && _cachedMode == s.mode;
 
   Widget _modes(BuildContext ctx, bool locked) {
     // v10.1.13: four calm buttons — Automatic, Psiphon, WARP,
@@ -504,7 +652,14 @@ class HomePage extends StatelessWidget {
     }
 
     Widget btn(String m, String label, IconData icon, bool selected, VoidCallback? onTap) => Expanded(
-          child: GestureDetector(
+          child: Semantics(
+            button: true,
+            selected: selected,
+            enabled: !locked,
+            label: label,
+            onTap: locked ? null : onTap,
+            child: ExcludeSemantics(
+              child: GestureDetector(
             onTap: locked ? null : onTap,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 250),
@@ -519,6 +674,8 @@ class HomePage extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: selected ? accent : Colors.grey)),
               ]),
+            ),
+              ),
             ),
           ),
         );
@@ -603,6 +760,7 @@ class HomePage extends StatelessWidget {
         stream: s.engine.states,
         initialData: s.engine.state,
         builder: (ctx, snap) {
+          if (_frozen) return _cached!;
           final e = snap.data!;
           final on = e.phase == Phase.connected;
           final busy = e.phase == Phase.searching || e.phase == Phase.testing || e.phase == Phase.connecting || e.phase == Phase.switching;
@@ -611,7 +769,7 @@ class HomePage extends StatelessWidget {
           final sub = e.sub;
           const grey = TextStyle(color: Colors.grey, fontSize: 13);
           final label = on ? s.t('connected') : (busy ? e.message.toUpperCase() : s.t('notconn'));
-          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+          return _cache(ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
             _modes(ctx, on || busy),
             const SizedBox(height: 10),
             Text(s.t('${s.mode}_d'), textAlign: TextAlign.center, style: grey),
@@ -626,6 +784,8 @@ class HomePage extends StatelessWidget {
               child: PowerButton(
                 color: color,
                 state: st,
+                active: widget.active,
+                label: on || busy ? s.t('disconnect') : s.t('connect'),
                 countryCode: e.countryCode,
                 onTap: () {
                   if (on || busy) {
@@ -705,7 +865,7 @@ class HomePage extends StatelessWidget {
                 SubCard(s, sub),
               Center(child: FilledButton.tonal(onPressed: s.disconnectAll, child: Text(s.t('disconnect')))),
             ],
-          ]);
+          ]));
         },
       );
 
@@ -713,6 +873,7 @@ class HomePage extends StatelessWidget {
         stream: s.psiphon.states,
         initialData: s.psiphon.state,
         builder: (ctx, snap) {
+          if (_frozen) return _cached!;
           final e = snap.data!;
           final on = e.phase == PsiphonPhase.connected && !s.psiComboBusy;
           final busy = e.phase == PsiphonPhase.connecting || s.psiComboBusy;
@@ -722,7 +883,7 @@ class HomePage extends StatelessWidget {
           final label = on ? s.t('connected') : (busy ? (s.psiComboBusy ? s.t('connecting') : e.message.toUpperCase()) : s.t('notconn'));
           final flag = flagOf(e.region);
           final locShown = (e.location ?? '').isEmpty ? '-' : (flag.isEmpty ? e.location! : '$flag ${e.location!}');
-          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+          return _cache(ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
             _modes(ctx, on || busy),
             // v45: the Psiphon page stays uncluttered: every explanation
             // lives behind this info button, on this page only.
@@ -744,6 +905,8 @@ class HomePage extends StatelessWidget {
               child: PowerButton(
                 color: color,
                 state: st,
+                active: widget.active,
+                label: on || busy ? s.t('disconnect') : s.t('connect'),
                 countryCode: e.region,
                 onTap: () {
                   if (on || busy) {
@@ -830,7 +993,7 @@ class HomePage extends StatelessWidget {
                 ),
               ]),
             ],
-          ]);
+          ]));
         },
       );
 }
@@ -972,11 +1135,12 @@ class ProvidersPanel extends StatelessWidget {
           IconButton(
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),
+            tooltip: s.t('refresh'),
             icon: const Icon(Icons.refresh, size: 18),
             onPressed: locked ? null : () => s.refreshProvider(p, force: true),
           ),
-        IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(), icon: const Icon(Icons.keyboard_arrow_up, size: 20), onPressed: locked || i == 0 ? null : () => s.moveProvider(i, i - 1)),
-        IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(), icon: const Icon(Icons.keyboard_arrow_down, size: 20), onPressed: locked || i == s.providerOrder.length - 1 ? null : () => s.moveProvider(i, i + 1)),
+        IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(), tooltip: _tr2(s, 'Move up', 'بالا ببر'), icon: const Icon(Icons.keyboard_arrow_up, size: 20), onPressed: locked || i == 0 ? null : () => s.moveProvider(i, i - 1)),
+        IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(), tooltip: _tr2(s, 'Move down', 'پایین ببر'), icon: const Icon(Icons.keyboard_arrow_down, size: 20), onPressed: locked || i == s.providerOrder.length - 1 ? null : () => s.moveProvider(i, i + 1)),
       ]),
     );
   }
@@ -1264,10 +1428,15 @@ class SubCard extends StatelessWidget {
 
 /// state: 0 disconnected, 1 connecting, 2 connected
 class PowerButton extends StatefulWidget {
-  const PowerButton({super.key, required this.color, required this.state, required this.onTap, this.countryCode});
+  const PowerButton({super.key, required this.color, required this.state, required this.onTap, this.countryCode, this.active = true, this.label = ''});
   final Color color;
   final int state;
   final VoidCallback onTap;
+  // False while the Home tab is hidden: the solar/rings ticker
+  // and the flag wash stop instead of animating off-screen.
+  final bool active;
+  // Accessible name + long-press tooltip (Connect/Disconnect).
+  final String label;
   // v10.1.1: exit country code (e.g. 'us') once the location is
   // known; null while connecting or while geo is still loading —
   // the button stays original until then.
@@ -1276,7 +1445,7 @@ class PowerButton extends StatefulWidget {
   State<PowerButton> createState() => _PBState();
 }
 
-class _PBState extends State<PowerButton> with TickerProviderStateMixin {
+class _PBState extends State<PowerButton> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController c = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400))..repeat();
   // v10.1.1: the flag wash — one quick left-to-right sweep when
   // the location is first known, then the flag stays. States 0
@@ -1300,17 +1469,38 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin {
     return c.toLowerCase();
   }
 
+  bool _backgrounded = false;
+
+  void _syncTicker() {
+    if (widget.active && !_backgrounded) {
+      if (!c.isAnimating) c.repeat();
+      if (_wash.value > 0 && _wash.value < 1 && !_wash.isAnimating) _wash.forward();
+    } else {
+      c.stop();
+      _wash.stop();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _backgrounded = state != AppLifecycleState.resumed;
+    _syncTicker();
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     c.addListener(_trackCycles);
     _maybeStartWash();
+    _syncTicker();
   }
 
   @override
   void didUpdateWidget(covariant PowerButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     _maybeStartWash();
+    _syncTicker();
   }
 
   void _maybeStartWash() {
@@ -1328,6 +1518,7 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     c.dispose();
     _wash.dispose();
     super.dispose();
@@ -1350,7 +1541,11 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     final st = widget.state;
     final col = widget.color;
-    return GestureDetector(
+    // RepaintBoundary: the per-frame solar/rings repaint stays in
+    // its own layer and never repaints the Home list around it.
+    final core = RepaintBoundary(
+        child: ExcludeSemantics(
+            child: GestureDetector(
       onTap: widget.onTap,
       child: SizedBox(
         width: 320,
@@ -1425,6 +1620,13 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin {
           ),
         ),
       ),
+    )));
+    if (widget.label.isEmpty) return core;
+    return Semantics(
+      button: true,
+      label: widget.label,
+      onTap: widget.onTap,
+      child: Tooltip(message: widget.label, child: core),
     );
   }
 }
@@ -1711,9 +1913,19 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
     s,
     ctx,
     used,
-    ListTile(
+    // Transparency Material so the row-tap ripple paints over
+    // the card decoration, clipped to its corners.
+    Material(
+      type: MaterialType.transparency,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
       key: ValueKey('${sub ?? ''}|$l'),
       dense: true,
+      // Stage 5: tapping the row connects, same as the play icon.
+      // Checkbox, star, ping, play and the menu keep their own
+      // taps (inner buttons win the gesture arena).
+      onTap: () => s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub),
       leading: cc != null
           ? Row(mainAxisSize: MainAxisSize.min, children: [
               if (sub == null)
@@ -1741,16 +1953,17 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
         pingOrFailed(s, l),
         IconButton(
           icon: Icon(s.isFavorite(l) ? Icons.star : Icons.star_border, size: 20),
-          tooltip: s.t('favorites'),
+          tooltip: s.isFavorite(l) ? _tr2(s, 'Remove from favourites', 'حذف از علاقه‌مندی‌ها') : s.t('addfav'),
           onPressed: () => s.toggleFavorite(l),
         ),
         IconButton(
           icon: const Icon(Icons.speed, size: 20),
-          tooltip: s.t('test'),
+          tooltip: _tr2(s, 'Ping test', 'تست پینگ'),
           onPressed: () => s.testPings([l]),
         ),
-        IconButton(icon: const Icon(Icons.play_circle_outline), onPressed: () => s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub)),
+        IconButton(icon: const Icon(Icons.play_circle_outline), tooltip: s.t('connect'), onPressed: () => s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub)),
         PopupMenuButton<String>(
+          tooltip: s.t('more'),
           onSelected: (v) async {
             if (v == 'copy') copyText(ctx, s, l);
             if (v == 'speed') {
@@ -1790,6 +2003,7 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
           itemBuilder: (_) => [PopupMenuItem(value: 'copy', child: Text(s.t('copy'))), PopupMenuItem(value: 'qr', child: Text(s.t('qr_share'))), PopupMenuItem(value: 'speed', child: Text(s.t('speed_link'))), PopupMenuItem(value: 'del', child: Text(s.t('delete')))],
         ),
       ]),
+      ),
     ),
   );
 }
@@ -1851,14 +2065,15 @@ class _FavoritesState extends State<FavoritesPage> {
                           return ListTile(
                             key: ValueKey(l),
                             dense: true,
+                            onTap: () { s.connectFavorite(l); s.go(0); Navigator.popUntil(ctx, (r) => r.isFirst); },
                             title: Text(inf['n']!.isEmpty ? inf['h']! : inf['n']!, maxLines: 1, overflow: TextOverflow.ellipsis),
                             subtitle: Text('${inf['p']}   ${inf['h']}', maxLines: 1, overflow: TextOverflow.ellipsis),
                             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                               pingOrFailed(s, l),
-                              IconButton(icon: const Icon(Icons.star, size: 20), onPressed: () => s.removeFavorite(l)),
-                              IconButton(icon: const Icon(Icons.speed, size: 20), onPressed: () => s.testPings([l])),
-                              IconButton(icon: const Icon(Icons.play_circle_outline), onPressed: () { s.connectFavorite(l); s.go(0); Navigator.popUntil(ctx, (r) => r.isFirst); }),
-                              IconButton(icon: const Icon(Icons.delete_outline, size: 20), onPressed: () => s.removeFavorite(l)),
+                              IconButton(icon: const Icon(Icons.star, size: 20), tooltip: _tr2(s, 'Remove from favourites', 'حذف از علاقه‌مندی‌ها'), onPressed: () => s.removeFavorite(l)),
+                              IconButton(icon: const Icon(Icons.speed, size: 20), tooltip: _tr2(s, 'Ping test', 'تست پینگ'), onPressed: () => s.testPings([l])),
+                              IconButton(icon: const Icon(Icons.play_circle_outline), tooltip: s.t('connect'), onPressed: () { s.connectFavorite(l); s.go(0); Navigator.popUntil(ctx, (r) => r.isFirst); }),
+                              IconButton(icon: const Icon(Icons.delete_outline, size: 20), tooltip: s.t('delete'), onPressed: () => s.removeFavorite(l)),
                             ]),
                           );
                         },
@@ -1884,7 +2099,9 @@ class _ServersState extends State<ServersPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: s,
+        // Hidden tab: unsubscribed from the store entirely; the
+        // _Gated transition rebuild re-subscribes on return.
+        listenable: s.tab == 1 ? s : _neverNotify,
         builder: (ctx, _) {
           final all = [...s.myLinks];
           final q = query.trim().toLowerCase();
@@ -2082,7 +2299,7 @@ class _SubsState extends State<SubsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: s,
+        listenable: s.tab == 2 ? s : _neverNotify,
         builder: (ctx, _) => ListView(padding: const EdgeInsets.only(top: 8, bottom: 24), children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -2172,9 +2389,10 @@ class _SubsState extends State<SubsPage> {
                   s.save();
                 },
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(icon: const Icon(Icons.copy), onPressed: () => copyText(ctx, s, s.subText(s.profiles[n]!))),
+                  IconButton(icon: const Icon(Icons.copy), tooltip: s.t('copy'), onPressed: () => copyText(ctx, s, s.subText(s.profiles[n]!))),
                   IconButton(
                     icon: const Icon(Icons.delete_outline),
+                    tooltip: s.t('delete'),
                     onPressed: () {
                       s.profiles.remove(n);
                       if (s.activeProfile == n) s.activeProfile = '';
@@ -2597,6 +2815,7 @@ class _ToolsState extends State<ToolsPage> {
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
             Text('${h.ms} ms'),
             IconButton(
+              tooltip: _tr2(s, 'Use this IP', 'استفاده از این آی‌پی'),
               icon: Icon(s.cleanIp == h.ip ? Icons.check_circle : Icons.check_circle_outline),
               onPressed: () {
                 ipCtl.text = h.ip;
@@ -2621,6 +2840,7 @@ class _ToolsState extends State<ToolsPage> {
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               Text(importedIpMs[ip] == null ? '' : (importedIpMs[ip]! < 0 ? 'no reply' : '${importedIpMs[ip]} ms'), style: TextStyle(color: importedIpMs[ip] != null && importedIpMs[ip]! < 0 ? Colors.redAccent : null)),
               IconButton(
+                tooltip: _tr2(s, 'Use this IP', 'استفاده از این آی‌پی'),
                 icon: Icon(s.cleanIp == ip ? Icons.check_circle : Icons.check_circle_outline),
                 onPressed: () {
                   ipCtl.text = ip;
@@ -2810,7 +3030,7 @@ class _AppsState extends State<AppsPage> {
               ),
             );
         return Scaffold(
-          appBar: AppBar(title: Text(s.t('apps')), actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: () => s.loadApps(force: true))]),
+          appBar: AppBar(title: Text(s.t('apps')), actions: [IconButton(icon: const Icon(Icons.refresh), tooltip: s.t('refresh'), onPressed: () => s.loadApps(force: true))]),
           body: Column(children: [
             Container(
               margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -3691,6 +3911,7 @@ class _SettingsState extends State<SettingsPage> {
             label: s.t('cfapikey'),
             obscure: !_showCfKey,
             suffix: IconButton(
+              tooltip: _showCfKey ? _tr2(s, 'Hide key', 'پنهان کردن کلید') : _tr2(s, 'Show key', 'نمایش کلید'),
               icon: Icon(_showCfKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
               onPressed: () => setState(() => _showCfKey = !_showCfKey),
             ),
@@ -3732,7 +3953,25 @@ class _SettingsState extends State<SettingsPage> {
                 icon: const Icon(Icons.upload_outlined, size: 18),
                 label: Text(s.t('backup_export')),
                 onPressed: () async {
-                  final text = s.backupJson();
+                  final includeSecrets = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: Text(s.t('backup_export')),
+                      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(s.t('backup_nosecrets_d'), style: const TextStyle(fontSize: 12, height: 1.4)),
+                        const SizedBox(height: 8),
+                        Text(s.t('backup_withsecrets_d'), style: const TextStyle(fontSize: 12, height: 1.4)),
+                      ]),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(c), child: Text(s.t('cancel'))),
+                        TextButton(onPressed: () => Navigator.pop(c, true), child: Text(s.t('backup_withsecrets'))),
+                        FilledButton(onPressed: () => Navigator.pop(c, false), child: Text(s.t('backup_nosecrets'))),
+                      ],
+                    ),
+                  );
+                  if (includeSecrets == null) return;
+                  if (includeSecrets && !await confirm(context, s, s.t('backup_secrets_warn'))) return;
+                  final text = s.backupJson(includeSecrets: includeSecrets);
                   if (parseBackup(text) == null) {
                     _toast(s.t('backup_empty'));
                     return;
@@ -3763,6 +4002,11 @@ class _SettingsState extends State<SettingsPage> {
                       final path = file.path;
                       if (path == null) return;
                       content = await File(path).readAsString();
+                    }
+                    final parsed = parseBackup(content);
+                    if (parsed != null && parsed['secretsIncluded'] != true) {
+                      if (!context.mounted) return;
+                      if (!await confirm(context, s, s.t('backup_restore_nosecrets'))) return;
                     }
                     final r = await s.restoreBackup(content);
                     _toast(s.t(r));
@@ -3929,6 +4173,7 @@ class _SettingsState extends State<SettingsPage> {
                 ? null
                 : IconButton(
                     icon: const Icon(Icons.clear),
+                    tooltip: s.t('clear'),
                     onPressed: () {
                       _search.clear();
                       setState(() => _query = '');
@@ -4051,9 +4296,10 @@ class _LogsState extends State<LogsPage> {
               onLongPress: s.captureSystemLog,
             ),
             IconButton(icon: const Icon(Icons.file_download_outlined), tooltip: s.t('logexport'), onPressed: () => _exportLogs(ctx)),
-            IconButton(icon: const Icon(Icons.copy), onPressed: () => copyText(ctx, s, s.logs.reversed.join('\n'))),
+            IconButton(icon: const Icon(Icons.copy), tooltip: s.t('copy'), onPressed: () => copyText(ctx, s, s.logs.reversed.join('\n'))),
             IconButton(
               icon: const Icon(Icons.delete_outline),
+              tooltip: s.t('delete'),
               onPressed: () {
                 s.logs.clear();
                 s.refresh();
