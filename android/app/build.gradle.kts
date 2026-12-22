@@ -59,8 +59,12 @@ android {
         release {
             if (System.getenv("V2RAYAG_RELEASE_SIGNING") == "true") {
                 val ksFile = System.getenv("KEYSTORE_FILE")
-                if (ksFile == null || !file(ksFile).exists()) {
-                    throw org.gradle.api.GradleException("V2RAYAG_RELEASE_SIGNING=true but the release keystore is missing — refusing to ship a debug-signed release")
+                val missing = listOf("KEYSTORE_FILE", "KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+                    .filter { System.getenv(it).isNullOrEmpty() }
+                if (missing.isNotEmpty() || ksFile == null || !file(ksFile).exists()) {
+                    throw org.gradle.api.GradleException(
+                        "Release signing is incomplete (${missing.joinToString()}) — refusing to ship a debug-signed release"
+                    )
                 }
                 signingConfig = signingConfigs.getByName("release")
             } else {
