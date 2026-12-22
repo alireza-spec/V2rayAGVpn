@@ -25,7 +25,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.14';
+const kAppVersion = '10.1.15';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -770,6 +770,12 @@ class Store extends ChangeNotifier {
   // v10.1.12: last provider that actually connected; Smart/Auto
   // try it first next time (per-network recipe memory, lite).
   String lastGoodProvider = '';
+  // v10.1.14: background prewarm winners — best tested link per
+  // provider / personal sub, tried first on connect.
+  Map<String, String> bestByProvider = {};
+  Map<String, String> bestBySub = {};
+  Map<String, int> bestAt = {};
+  bool _prewarming = false;
   WarpAccount? warpAccount;
   MasqueAccount? masqueAccount;
   final Set<String> _refreshing = {};
@@ -1018,6 +1024,7 @@ class Store extends ChangeNotifier {
       fragLen = j['fragLen'] ?? fragLen;
       strict = j['strict'] ?? true;
       psiCountry = j['psiCountry'] ?? '';
+      if (psiCountry.isNotEmpty && !psiCountries.containsKey(psiCountry)) psiCountry = '';
       psiMode = j['psiMode'] ?? (j['psiphonVpn'] == false ? 'proxy' : 'vpn');
       psiComboLinks = j['psiComboLinks'] ?? '';
       psiComboUseApp = j['psiComboUseApp'] == true;
@@ -1065,6 +1072,9 @@ class Store extends ChangeNotifier {
       // "missing provider" report is diagnosable from Logs alone.
       log('Providers in order: ${providerOrder.map(providerById).map((p) => p.name).join(' → ')} (${providerOrder.length})');
       providerLastRefresh = Map<String, int>.from(j['providerLastRefresh'] ?? {});
+      if (j['bestByProvider'] is Map) bestByProvider = Map<String, String>.from((j['bestByProvider'] as Map).map((k, v) => MapEntry('$k', '$v')));
+      if (j['bestBySub'] is Map) bestBySub = Map<String, String>.from((j['bestBySub'] as Map).map((k, v) => MapEntry('$k', '$v')));
+      if (j['bestAt'] is Map) bestAt = Map<String, int>.from((j['bestAt'] as Map).map((k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0)));
       srcCache = (j['srcCache'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, Map<String, dynamic>.from(v)));
       providersExpanded = j['providersExpanded'] == true;
       sessionData = j['session'] == null ? null : Map<String, dynamic>.from(j['session']);
@@ -1199,7 +1209,7 @@ class Store extends ChangeNotifier {
         'subFirst': subFirst, 'subLinks': subLinks, 'subRemoved': subRemoved, 'subUpdated': subUpdated, 'pings': pings, 'pingAt': pingAt,
         'useIpv6': useIpv6, 'iranDirect': iranDirect, 'dnsMode': dnsMode, 'blockQuic': blockQuic, 'autoFailover': autoFailover, 'coreLogLevel': coreLogLevel, 'userHosts': userHosts, 'aiApiKey': aiApiKey, 'aiModel': aiModel, 'aiProvider': aiProvider, 'gonkaModel': gonkaModel, 'gonkaApiKey': gonkaApiKey, 'customProviders': customProviders, 'customName': customName, 'customModel': customModel, 'collapsedProviders': collapsedProviders, 'aiRemoteUrl': aiRemoteUrl, 'aiRemoteKey': aiRemoteKey, 'aiRemoteBase': aiRemoteBase, 'aiRemoteModel': aiRemoteModel, 'aiViaPsiphon': aiViaPsiphon, 'cfAccountId': cfAccountId, 'cfApiKey': cfApiKey, 'cfModel': cfModel, 'aiDefaultVersion': aiDefaultVersion, 'updateAvailable': updateAvailable, 'latestTag': latestTag, 'sharedProxyHost': sharedProxyHost, 'sharedProxyPort': sharedProxyPort, 'sharedProxyUser': sharedProxyUser, 'sharedProxyPass': sharedProxyPass, 'sharePort': sharePort,
         'subInfo': subInfo.map((k, v) => MapEntry(k, {'u': v.upload, 'd': v.download, 't': v.total, 'e': v.expire, 'k': v.known})),
-        'fastSeal': fastSeal, 'warpAccount': warpAccount?.toJson(), 'masqueAccount': masqueAccount?.toJson(), 'lastGoodProvider': lastGoodProvider,
+        'fastSeal': fastSeal, 'bestByProvider': bestByProvider, 'bestBySub': bestBySub, 'bestAt': bestAt, 'warpAccount': warpAccount?.toJson(), 'masqueAccount': masqueAccount?.toJson(), 'lastGoodProvider': lastGoodProvider,
       };
 
   Future<void> _writeStore() async {
@@ -2084,8 +2094,84 @@ class Store extends ChangeNotifier {
     // order (Fast first). Sources batch 5-wide inside each
     // provider; a failing provider no longer kills the chain
     // (refreshProvider catches), so the rest still populate.
+    // v10.1.14 user order: every app open updates every provider
+    // and every personal subscription in the background, then
+    // prewarm tests them so connect is fast.
     for (final id in providerOrder) {
-      await refreshProvider(providerById(id));
+      await refreshProvider(providerById(id), force: true);
+    }
+    for (final u in List<String>.from(mySubs)) {
+      await refreshOneSub(u);
+    }
+  }
+
+  /// Background prewarm: handshake-probe a sample per provider /
+  /// personal sub, real-delay test the best few sequentially
+  /// (raw config), remember the winner. Stops the moment the
+  /// user connects or runs a manual test.
+  Future<void> prewarmBackground() async {
+    if (_prewarming) return;
+    _prewarming = true;
+    try {
+      bool busy() => testing || (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) || psiphon.state.phase != PsiphonPhase.idle;
+      Future<String?> bestOf(List<String> links, String label) async {
+        if (links.isEmpty || busy()) return null;
+        final sample = [...links]..shuffle(Random());
+        final probe = <String, int>{};
+        var i = 0;
+        Future<void> w() async {
+          while (i < sample.length && i < 60 && !busy()) {
+            final l = sample[i++];
+            if (l.startsWith('json:')) continue;
+            probe[l] = (await probeLink(l)).ms;
+          }
+        }
+        await Future.wait(List.generate(16, (_) => w()));
+        final ranked = probe.entries.where((e) => e.value > 0 && e.value != 9000).toList()
+          ..sort((a, b) => a.value.compareTo(b.value));
+        String? best;
+        var bestMs = 1 << 30;
+        for (final e in ranked.take(6)) {
+          if (busy()) return best;
+          final parsed = core.parse(e.key);
+          if (parsed == null) continue;
+          final ms = await core.delay(parsed.config, testUrl, const Duration(seconds: 8));
+          if (ms == -2) break; // unknown; native queue busy
+          if (ms > 0 && ms < bestMs) {
+            bestMs = ms;
+            best = e.key;
+            pings[e.key] = ms;
+            pingAt[e.key] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+            trafficFailed.remove(e.key);
+            if (ms <= 300) break;
+          }
+        }
+        best ??= ranked.isEmpty ? null : ranked.first.key;
+        if (best != null) log('Prewarm $label: best ready${bestMs == 1 << 30 ? ' (handshake)' : ' $bestMs ms'}');
+        return best;
+      }
+
+      for (final b in buildBundles()) {
+        if (busy()) return;
+        final best = await bestOf(b.links, b.name);
+        if (best != null) {
+          bestByProvider[b.id] = best;
+          bestAt[b.id] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          save();
+        }
+      }
+      for (final u in List<String>.from(mySubs)) {
+        if (busy()) return;
+        final best = await bestOf(subLinks[u] ?? [], 'personal sub');
+        if (best != null) {
+          bestBySub[u] = best;
+          bestAt[u] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          save();
+        }
+      }
+      log('Prewarm finished: best servers ready for fast connect');
+    } finally {
+      _prewarming = false;
     }
   }
 
@@ -2167,6 +2253,13 @@ class Store extends ChangeNotifier {
           }
         }
       }
+      // Ping is momentary: a prewarm winner older than 2h is
+      // not trusted first; fresh winners still fail over to the
+      // next candidate immediately if they stopped carrying
+      // traffic (connect loop never sticks on one config).
+      final bestFresh = DateTime.now().millisecondsSinceEpoch ~/ 1000 - (bestAt[id] ?? 0) < 2 * 3600;
+      final best = bestFresh ? bestByProvider[id] : null;
+      if (best != null && links.remove(best)) links.insert(0, best);
       if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links, origin));
     }
     final gi = out.indexWhere((b) => b.id == lastGoodProvider);
@@ -2803,6 +2896,9 @@ class Store extends ChangeNotifier {
   /// reconnecting to the next link.
   Future<void> connectSubOrdered(String u) async {
     final links = [...(subLinks[u] ?? [])];
+    final bestFresh = DateTime.now().millisecondsSinceEpoch ~/ 1000 - (bestAt[u] ?? 0) < 2 * 3600;
+    final bestSub = bestFresh ? bestBySub[u] : null;
+    if (bestSub != null && links.remove(bestSub)) links.insert(0, bestSub);
     for (final l in links) {
       if (engine.state.phase == Phase.connected || psiphon.state.phase == PsiphonPhase.connected) return;
       // connectLink now awaits the real outcome; the old
@@ -3519,9 +3615,27 @@ class Store extends ChangeNotifier {
       navigationBarTheme: NavigationBarThemeData(backgroundColor: Color(p[1]), indicatorColor: Color(accent).withOpacity(.22)),
       drawerTheme: DrawerThemeData(backgroundColor: Color(p[1])),
       dialogTheme: DialogThemeData(backgroundColor: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
-      bottomSheetTheme: BottomSheetThemeData(backgroundColor: Color(p[1]), shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16)))),
+      bottomSheetTheme: BottomSheetThemeData(backgroundColor: Color(p[1]), shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24)))),
       popupMenuTheme: PopupMenuThemeData(color: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
       dividerTheme: DividerThemeData(color: cs.onSurface.withOpacity(.12)),
+      // v10.1.15 UI polish: softer cards, pill buttons, rounder
+      // sheets and calmer page transitions everywhere.
+      cardTheme: CardThemeData(
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: cs.onSurface.withOpacity(.08))),
+      ),
+      chipTheme: ChipThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999))),
+      filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)))),
+      outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)))),
+      textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)))),
+      inputDecorationTheme: InputDecorationTheme(
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+        filled: true,
+        fillColor: cs.onSurface.withOpacity(.05),
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(builders: {
+        TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+      }),
     );
   }
 }
