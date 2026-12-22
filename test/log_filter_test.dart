@@ -4,6 +4,7 @@ import 'package:v2rayag/engine/providers.dart';
 import 'package:v2rayag/engine/psiphon_engine.dart';
 
 void main() {
+  _psiphonSpamTests();
   group('classifyLog: red only for real errors', () {
     test('real-delay timeout / unknown is neutral, never red', () {
       expect(
@@ -93,10 +94,11 @@ void main() {
         isTrue,
       );
       expect(isNoiseLog('Psiphon regions available: AT, US'), isFalse);
-      // Meaningful repeat-prone lines are deduped, not dropped.
+      // Raw tunnel-death JSON is noise: one readable neutral
+      // summary is logged by the engine/store instead.
       expect(
         isNoiseLog('[psiphon] LocalProxyError: {"message":"no active tunnels"}'),
-        isFalse,
+        isTrue,
       );
     });
   });
@@ -113,9 +115,9 @@ void main() {
     test('deduper emits first, then one summary', () {
       final d = LogDeduper();
       final t = DateTime(2026, 12, 22, 16);
-      expect(d.add('LocalProxyError: no active tunnels', now: t), hasLength(1));
-      expect(d.add('LocalProxyError: no active tunnels', now: t), isEmpty);
-      expect(d.add('LocalProxyError: no active tunnels', now: t), isEmpty);
+      expect(d.add('Trying server X', now: t), hasLength(1));
+      expect(d.add('Trying server X', now: t), isEmpty);
+      expect(d.add('Trying server X', now: t), isEmpty);
       final out = d.add('Psiphon CONNECTED: ping 900 ms', now: t);
       expect(out, hasLength(2));
       expect(out.first, contains('repeated 2 more times'));
@@ -236,5 +238,20 @@ void main() {
     expect(isVitalLog('Gave up: tried 8 configs'), isTrue);
     expect(isVitalLog('Trying IPV 4 (122 ms handshake)'), isFalse);
     expect(isVitalLog('[sys] avc: denied { search }'), isFalse);
+  });
+}
+
+void _psiphonSpamTests() {
+  test('raw psiphon tunnel-death spam is noise, never red', () {
+    const lines = [
+      '[psiphon] LocalProxyError: {"message":"no active tunnels"}',
+      '[psiphon] Warning: {"message":"tunnel failed: +JW4ta3H"}',
+      '[psiphon] Warning: {"message":"close tunnel ssh error: meek connection has closed"}',
+      '[psiphon] Warning: {"message":"meek round trip failed: context deadline exceeded"}',
+    ];
+    for (final l in lines) {
+      expect(isNoiseLog(l), isTrue, reason: l);
+      expect(classifyLog(l), LogKind.neutral, reason: l);
+    }
   });
 }

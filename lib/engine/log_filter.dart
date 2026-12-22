@@ -64,6 +64,13 @@ bool _isNeutralOverride(String low) {
     'retrying candidates',
     'skipped ', // configs skipped by design (rejected/incomplete)
     'ignored (expired',
+    'localproxyerror',
+    'meek connection has closed',
+    'no active tunnels',
+    'close tunnel ssh error',
+    'tunnel failed:',
+    'meek round trip failed',
+    'restarting tunnel after death',
   ];
   return neutral.any(low.contains);
 }
@@ -159,6 +166,14 @@ bool isNoiseLog(String line) {
     return true;
   }
   if (low.contains('[psiphon] info:')) return true;
+  // Raw tunnel-core error JSON: the engine logs one readable
+  // neutral summary itself; these must never flood/redden Logs.
+  if (low.contains('localproxyerror')) return true;
+  if (low.contains('meek connection has closed')) return true;
+  if (low.contains('no active tunnels')) return true;
+  if (low.contains('close tunnel ssh error')) return true;
+  if (low.contains('tunnel failed:')) return true;
+  if (low.contains('meek round trip failed')) return true;
   if (low.contains('networkmonitor:')) return true;
   if (low.contains('clientregion:')) return true;
   if (low.contains('activetunnel:')) return true;

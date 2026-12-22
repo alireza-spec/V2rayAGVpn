@@ -28,6 +28,8 @@ import '../engine/vpn_core.dart';
 import '../engine/warp.dart';
 import '../ui/share_links.dart';
 
+String _encodeStoreJson(Map<String, dynamic> j) => jsonEncode(j);
+
 const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 
 // v10.1.1: the version shown in the app (About dialog + footer).
@@ -35,7 +37,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.23';
+const kAppVersion = '10.1.24';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -1516,6 +1518,13 @@ String? filterLogMessage(String m) {
   }
   if (t.startsWith('Provider secret ')) return null;
   if (isNoiseLogLine(t)) return null;
+  final low = t.toLowerCase();
+  if (low.contains('localproxyerror') ||
+      low.contains('meek connection has closed') ||
+      low.contains('no active tunnels') ||
+      low.contains('tunnel failed:')) {
+    return 'Psiphon: tunnel interrupted, re-establishing';
+  }
   return m;
 }
 
@@ -1789,7 +1798,7 @@ class Store extends ChangeNotifier {
   void _maybeSnapshotPsiSession() {
     if (psiphon.state.phase != PsiphonPhase.connected) return;
     if (DateTime.now().difference(_lastPsiSnapshotAt) <
-        const Duration(seconds: 5)) {
+        const Duration(seconds: 15)) {
       return;
     }
     final before = _lastPsiSnapshotJson;
@@ -1813,6 +1822,7 @@ class Store extends ChangeNotifier {
 
   Timer? _notifT;
   bool _notifShown = false;
+  String _lastNotifText = '';
 
   bool get _trafficConnected =>
       engine.state.phase == Phase.connected ||
@@ -1834,13 +1844,14 @@ class Store extends ChangeNotifier {
       _notifT = null;
       if (_notifShown) {
         _notifShown = false;
+        _lastNotifText = '';
         unawaited(Native.cancelTrafficNotification());
       }
       return;
     }
     if (_notifT != null) return;
     _pushTrafficNotification();
-    _notifT = Timer.periodic(const Duration(seconds: 1), (_) {
+    _notifT = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!extra.notifTraffic || !_trafficConnected) {
         _syncTrafficNotification();
         return;
@@ -1875,6 +1886,8 @@ class Store extends ChangeNotifier {
         fa: fa,
       );
     }
+    if (_notifShown && text == _lastNotifText) return;
+    _lastNotifText = text;
     _notifShown = true;
     unawaited(Native.trafficNotification(title, text));
   }
@@ -1942,7 +1955,7 @@ class Store extends ChangeNotifier {
 
   void _maybeSnapshotSession(EngineState e) {
     if (DateTime.now().difference(_lastSnapshotAt) <
-        const Duration(seconds: 5)) {
+        const Duration(seconds: 15)) {
       return;
     }
     _snapshotSession(e);
@@ -2045,6 +2058,11 @@ class Store extends ChangeNotifier {
   ];
   Map<String, int> providerLastRefresh = {};
   Map<String, Map<String, dynamic>> srcCache = {};
+  int _cacheVersion = 0;
+  int _bundlesVersion = -1;
+  List<ProviderBundle>? _bundlesCache;
+  final Map<String,int> _countCache = {};
+  int _countVersion = -1;
   final Map<String, String> providerStatus = {};
   // v10.1.12: Fast once-ever seal, keyed to its source set so a
   // changed source list (jetnox -> kahrobas) gets one fresh
@@ -2287,8 +2305,17 @@ class Store extends ChangeNotifier {
     for (final e in emitted) {
       _insertLog(e);
     }
-    notifyListeners();
+    _notifyCoalesced();
     _scheduleLogPersist();
+  }
+
+  Timer? _logNotifyT;
+  void _notifyCoalesced() {
+    if (_logNotifyT != null) return;
+    _logNotifyT = Timer(const Duration(milliseconds: 300), () {
+      _logNotifyT = null;
+      notifyListeners();
+    });
   }
 
   void _insertLog(String m) {
@@ -2315,7 +2342,7 @@ class Store extends ChangeNotifier {
   /// never one write per line.
   void _scheduleLogPersist() {
     if (!_logsPersistOk || _logSaveT != null) return;
-    _logSaveT = Timer(const Duration(seconds: 2), () {
+    _logSaveT = Timer(const Duration(seconds: 10), () {
       _logSaveT = null;
       save();
     });
@@ -2697,9 +2724,20 @@ class Store extends ChangeNotifier {
   /// reset everything. Now: notify immediately, write after
   /// 200 ms of quiet to a temp file, keep the previous good file
   /// as .bak, then rename over the main file.
+  DateTime _lastStoreWrite = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _writeInFlight = false;
+  bool _writeDirty = false;
+
   void save() {
+    // Coalesce hard: whole-store JSON (srcCache ~17k configs) must
+    // never encode back-to-back on the UI isolate (v10.1.23 ANR:
+    // log persist + snapshot + refresh saves stacked up).
+    final since = DateTime.now().difference(_lastStoreWrite);
+    final wait = since < const Duration(seconds: 3)
+        ? const Duration(seconds: 3) - since
+        : const Duration(milliseconds: 300);
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 200), _writeStore);
+    _saveTimer = Timer(wait, _writeStore);
     notifyListeners();
   }
 
@@ -2819,8 +2857,15 @@ class Store extends ChangeNotifier {
   };
 
   Future<void> _writeStore() async {
+    if (_writeInFlight) {
+      _writeDirty = true;
+      return;
+    }
+    _writeInFlight = true;
+    _lastStoreWrite = DateTime.now();
     try {
-      final text = jsonEncode(_storeJson());
+      // Encode on a background isolate: srcCache makes this MBs.
+      final text = await compute(_encodeStoreJson, _storeJson());
       final f = _file;
       final tmp = File('${f.path}.tmp');
       await tmp.writeAsString(text, flush: true);
@@ -2830,7 +2875,14 @@ class Store extends ChangeNotifier {
         }
       } catch (_) {}
       await tmp.rename(f.path);
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _writeInFlight = false;
+      if (_writeDirty) {
+        _writeDirty = false;
+        save();
+      }
+    }
   }
 
   List<String> get personalLinks =>
@@ -2988,6 +3040,18 @@ class Store extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  /// Meek/fronted transports die when the TUN comes up (network
+  /// change closes the meek connection; phone logs 2026-12-22,
+  /// same diagnostic twice). In VPN/combo mode force direct
+  /// transports (SSH/OSSH/TLS/QUIC/Shadowsocks), which re-dial
+  /// cleanly; proxy-only mode keeps the user's full choice.
+  List<String> _psiProtocols() {
+    final all = extra.effectiveProtocols();
+    if (psiMode == 'proxy') return all;
+    final direct = all.where((p) => !p.contains('MEEK')).toList();
+    return direct.isEmpty ? all : direct;
   }
 
   /// v46: the layer on top of a connected Psiphon, by mode. Proxy mode
@@ -3974,7 +4038,7 @@ class Store extends ChangeNotifier {
         await psiphon.configure(
           egressRegion: psiCountry,
           upstreamProxy: upstream,
-          protocols: extra.effectiveProtocols(),
+          protocols: _psiProtocols(),
           socksPort: extra.psiSocksPort,
           httpPort: extra.psiHttpPort,
         );
@@ -4081,7 +4145,7 @@ class Store extends ChangeNotifier {
       await psiphon.configure(
         egressRegion: psiCountry,
         upstreamProxy: _upstreamProxy(),
-        protocols: extra.effectiveProtocols(),
+        protocols: _psiProtocols(),
         socksPort: extra.psiSocksPort,
         httpPort: extra.psiHttpPort,
       );
@@ -4132,7 +4196,7 @@ class Store extends ChangeNotifier {
       await psiphon.configure(
         egressRegion: psiCountry,
         upstreamProxy: _upstreamProxy(),
-        protocols: extra.effectiveProtocols(),
+        protocols: _psiProtocols(),
         socksPort: extra.psiSocksPort,
         httpPort: extra.psiHttpPort,
       );
@@ -4253,6 +4317,7 @@ class Store extends ChangeNotifier {
     // re-ticking a provider start an update.
     final on = !(providerEnabled[id] ?? false);
     providerEnabled[id] = on;
+    _cacheVersion++;
     save();
   }
 
@@ -4260,6 +4325,7 @@ class Store extends ChangeNotifier {
     for (final id in providerOrder) {
       providerEnabled[id] = on;
     }
+    _cacheVersion++;
     save();
   }
 
@@ -4267,6 +4333,7 @@ class Store extends ChangeNotifier {
     if (to < 0 || to >= providerOrder.length) return;
     final id = providerOrder.removeAt(from);
     providerOrder.insert(to, id);
+    _cacheVersion++;
     save();
   }
 
@@ -4346,6 +4413,7 @@ class Store extends ChangeNotifier {
       return Uri.tryParse(src.url)?.host ?? src.url;
     }
     final info = r['info'] as SubInfo;
+    _cacheVersion++;
     srcCache[src.url] = {
       'label': src.label,
       'links': List<String>.from(r['links']),
@@ -4598,8 +4666,15 @@ class Store extends ChangeNotifier {
     // v10.1.14 user order: every app open updates every provider
     // and every personal subscription in the background, then
     // prewarm tests them so connect is fast.
+    // v10.1.24: force-refreshing every provider on every open
+    // (17k configs parsed + whole-store saves) froze the phone
+    // (ANR) and starved connect. Cached pool is used instantly;
+    // only stale/empty providers refresh in background.
     for (final id in providerOrder) {
-      await refreshProvider(providerById(id), force: true);
+      final p = providerById(id);
+      if (!_fresh(p) || providerConfigCount(id) == 0) {
+        await refreshProvider(p);
+      }
     }
     for (final u in List<String>.from(mySubs)) {
       await refreshOneSub(u);
@@ -4670,6 +4745,7 @@ class Store extends ChangeNotifier {
         final best = await bestOf(b.links, b.name);
         if (best != null) {
           bestByProvider[b.id] = best;
+          _cacheVersion++;
           bestAt[b.id] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
           save();
         }
@@ -4702,6 +4778,12 @@ class Store extends ChangeNotifier {
   }
 
   int providerConfigCount(String id) {
+    if (_countVersion != _cacheVersion) {
+      _countVersion = _cacheVersion;
+      _countCache.clear();
+    }
+    final hit = _countCache[id];
+    if (hit != null) return hit;
     final p = providerById(id);
     final seen = <String>{};
     if (id == 'unlimited') seen.addAll(unlimitedEmbedded);
@@ -4712,7 +4794,7 @@ class Store extends ChangeNotifier {
         seen.add(l as String);
       }
     }
-    return seen.length;
+    return _countCache[id] = seen.length;
   }
 
   DateTime? providerLastUpdated(String id) {
@@ -4743,6 +4825,9 @@ class Store extends ChangeNotifier {
   );
 
   List<ProviderBundle> buildBundles() {
+    if (_bundlesCache != null && _bundlesVersion == _cacheVersion) {
+      return _bundlesCache!;
+    }
     final out = <ProviderBundle>[];
     for (final id in providerOrder) {
       if (providerEnabled[id] != true) continue;
@@ -4793,7 +4878,8 @@ class Store extends ChangeNotifier {
     }
     // Strict user-visible provider order:
     // no last-good jumping; only best-in-provider goes first.
-    return out;
+    _bundlesVersion = _cacheVersion;
+    return _bundlesCache = out;
   }
 
   /// v10.1.2: every provider's configs, enabled or not, each link
