@@ -192,7 +192,7 @@ class MainActivity : FlutterActivity() {
      */
     private fun realDelay(configJson: String, url: String, timeoutMs: Long): Int {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        var process: Process? = null
+        var process: java.lang.Process? = null
         val file = File(noBackupFilesDir, "delay-" + UUID.randomUUID() + ".json")
         try {
             val uri = URI(url)
