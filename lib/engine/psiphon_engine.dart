@@ -105,6 +105,55 @@ class PsiphonState {
     this.upTotal = 0,
     this.geoLoading = false,
   });
+
+  // stage5: partial updates must go through copyWith. Hand-built
+  // PsiphonState(...) copies kept forgetting fields: a socksPort /
+  // httpPort event wiped exitIp, ping, connectedAt and the traffic
+  // totals, and the 1s live tick wiped geoLoading (killing the
+  // location spinner). Nullable fields use a sentinel so callers can
+  // still clear them explicitly (copyWith(exitIp: null)); omitting a
+  // field always preserves it. Fresh-session resets (connect,
+  // disconnect, restore) still construct a new state on purpose.
+  static const _unset = Object();
+  PsiphonState copyWith({
+    PsiphonPhase? phase,
+    String? message,
+    Object? socksPort = _unset,
+    Object? httpPort = _unset,
+    Object? exitIp = _unset,
+    Object? location = _unset,
+    Object? region = _unset,
+    Object? pingMs = _unset,
+    Object? connectedAt = _unset,
+    double? downSpeed,
+    double? upSpeed,
+    int? downTotal,
+    int? upTotal,
+    bool? geoLoading,
+  }) {
+    return PsiphonState(
+      phase: phase ?? this.phase,
+      message: message ?? this.message,
+      socksPort: identical(socksPort, _unset)
+          ? this.socksPort
+          : socksPort as int?,
+      httpPort: identical(httpPort, _unset) ? this.httpPort : httpPort as int?,
+      exitIp: identical(exitIp, _unset) ? this.exitIp : exitIp as String?,
+      location: identical(location, _unset)
+          ? this.location
+          : location as String?,
+      region: identical(region, _unset) ? this.region : region as String?,
+      pingMs: identical(pingMs, _unset) ? this.pingMs : pingMs as int?,
+      connectedAt: identical(connectedAt, _unset)
+          ? this.connectedAt
+          : connectedAt as DateTime?,
+      downSpeed: downSpeed ?? this.downSpeed,
+      upSpeed: upSpeed ?? this.upSpeed,
+      downTotal: downTotal ?? this.downTotal,
+      upTotal: upTotal ?? this.upTotal,
+      geoLoading: geoLoading ?? this.geoLoading,
+    );
+  }
 }
 
 class PsiphonEngine {
@@ -118,8 +167,10 @@ class PsiphonEngine {
   // Built-in public sample bootstrap (see comment above). Not private IDs.
   static const _publicSponsor = 'FFFFFFFFFFFFFFFF';
   static const _publicChannel = 'FFFFFFFFFFFFFFFF';
-  static const _publicRemoteUrl = 'https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed';
-  static const _publicRemoteKey = 'MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=';
+  static const _publicRemoteUrl =
+      'https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed';
+  static const _publicRemoteKey =
+      'MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=';
 
   String _remoteUrl = _publicRemoteUrl;
   String _remoteKey = _publicRemoteKey;
@@ -135,7 +186,6 @@ class PsiphonEngine {
       return null;
     }
   }
-
 
   StreamSubscription? _sub;
   Timer? _tick;
@@ -179,18 +229,28 @@ class PsiphonEngine {
         log('Psiphon: connecting watchdog fired, treating as failure');
         if (!await _autoRetry()) {
           _wanted = false;
-          _set(const PsiphonState(phase: PsiphonPhase.failed, message: 'Psiphon timed out'));
+          _set(
+            _s.copyWith(
+              phase: PsiphonPhase.failed,
+              message: 'Psiphon timed out',
+              geoLoading: false,
+            ),
+          );
         }
       });
     } else if (s.phase != PsiphonPhase.connecting) {
-      _watchdog?.cancel(); _watchdog = null;
+      _watchdog?.cancel();
+      _watchdog = null;
     }
     if (s.phase == PsiphonPhase.connected) _connectedOnce = true;
     _ctrl.add(s);
   }
 
   void init() {
-    _sub ??= _e.receiveBroadcastStream().listen(_onEvent, onError: (e) => log('Psiphon event error: $e'));
+    _sub ??= _e.receiveBroadcastStream().listen(
+      _onEvent,
+      onError: (e) => log('Psiphon event error: $e'),
+    );
   }
 
   Future<bool> isConfigured() async {
@@ -227,16 +287,18 @@ class PsiphonEngine {
   }) {
     _wanted = true;
     _redialAt = null;
-    _set(PsiphonState(
-      phase: PsiphonPhase.connected,
-      message: 'Connected',
-      socksPort: socksPort,
-      httpPort: httpPort,
-      exitIp: exitIp,
-      location: location,
-      region: region,
-      connectedAt: connectedAt ?? DateTime.now(),
-    ));
+    _set(
+      PsiphonState(
+        phase: PsiphonPhase.connected,
+        message: 'Connected',
+        socksPort: socksPort,
+        httpPort: httpPort,
+        exitIp: exitIp,
+        location: location,
+        region: region,
+        connectedAt: connectedAt ?? DateTime.now(),
+      ),
+    );
     _tick?.cancel();
     _tick = Timer.periodic(const Duration(seconds: 20), (_) => _recheck());
     _startLive();
@@ -249,7 +311,10 @@ class PsiphonEngine {
   int _diagCandidates = 0, _diagMissingKey = 0;
   bool _regionFallbackTried = false;
 
-  Future<void> configure({String egressRegion = '', String upstreamProxy = ''}) async {
+  Future<void> configure({
+    String egressRegion = '',
+    String upstreamProxy = '',
+  }) async {
     _region = egressRegion;
     _regionFallbackTried = false;
     final secret = _secretBootstrap();
@@ -260,8 +325,10 @@ class PsiphonEngine {
     if (secret != null) {
       s = (secret['sponsorId'] ?? '').trim();
       c = (secret['propagationChannelId'] ?? '').trim();
-      if ((secret['remoteServerListUrl'] ?? '').isNotEmpty) _remoteUrl = secret['remoteServerListUrl']!;
-      if ((secret['remoteServerListSignaturePublicKey'] ?? '').isNotEmpty) _remoteKey = secret['remoteServerListSignaturePublicKey']!;
+      if ((secret['remoteServerListUrl'] ?? '').isNotEmpty)
+        _remoteUrl = secret['remoteServerListUrl']!;
+      if ((secret['remoteServerListSignaturePublicKey'] ?? '').isNotEmpty)
+        _remoteKey = secret['remoteServerListSignaturePublicKey']!;
     }
     if (s.isEmpty && c.isEmpty) {
       s = _publicSponsor;
@@ -287,31 +354,36 @@ class PsiphonEngine {
   /// failed); false when no retry applies, in which case the caller
   /// reports the failure itself. Never sets a failure state itself.
   Future<bool> _autoRetry() async {
-    if (_retrying || !_wanted || _autoRetryCount >= 3 || _connectedOnce) return false;
+    if (_retrying || !_wanted || _autoRetryCount >= 3 || _connectedOnce)
+      return false;
     _retrying = true;
     final gen = _gen;
     try {
-    _autoRetryCount++;
-    // v10.1.15: a saved region with no reachable servers must
-    // not dead-end Psiphon; fall back to all regions once.
-    if (_region.isNotEmpty && !_regionFallbackTried) {
-      _regionFallbackTried = true;
-      log('Psiphon: region $_region failed, retrying with all regions');
-      await configure(egressRegion: '');
-      _regionFallbackTried = true;
+      _autoRetryCount++;
+      // v10.1.15: a saved region with no reachable servers must
+      // not dead-end Psiphon; fall back to all regions once.
+      if (_region.isNotEmpty && !_regionFallbackTried) {
+        _regionFallbackTried = true;
+        log('Psiphon: region $_region failed, retrying with all regions');
+        await configure(egressRegion: '');
+        _regionFallbackTried = true;
+      }
+      log(
+        'Psiphon: first dial failed, retrying automatically ($_autoRetryCount/3)',
+      );
+      _set(_s.copyWith(phase: PsiphonPhase.connecting, message: 'Retrying'));
+      if (gen != _gen || !_wanted) return false;
+      try {
+        await _m.invokeMethod('start');
+        return gen == _gen && _wanted;
+      } catch (e) {
+        if (gen == _gen) _wanted = false;
+        log('Psiphon retry start failed: $e');
+        return false;
+      }
+    } finally {
+      _retrying = false;
     }
-    log('Psiphon: first dial failed, retrying automatically ($_autoRetryCount/3)');
-    _set(const PsiphonState(phase: PsiphonPhase.connecting, message: 'Retrying'));
-    if (gen != _gen || !_wanted) return false;
-    try {
-      await _m.invokeMethod('start');
-      return gen == _gen && _wanted;
-    } catch (e) {
-      if (gen == _gen) _wanted = false;
-      log('Psiphon retry start failed: $e');
-      return false;
-    }
-    } finally { _retrying = false; }
   }
 
   Future<void> connect() async {
@@ -325,24 +397,42 @@ class PsiphonEngine {
       if (gen != _gen) return;
       _wanted = false;
       log('Psiphon: bridge reports not configured');
-      _set(const PsiphonState(phase: PsiphonPhase.needsConfig, message: 'Psiphon could not be configured. Check the build bootstrap.'));
+      _set(
+        const PsiphonState(
+          phase: PsiphonPhase.needsConfig,
+          message:
+              'Psiphon could not be configured. Check the build bootstrap.',
+        ),
+      );
       return;
     }
     if (gen != _gen || !_wanted) return;
-    _set(const PsiphonState(phase: PsiphonPhase.connecting, message: 'Starting Psiphon'));
+    _set(
+      const PsiphonState(
+        phase: PsiphonPhase.connecting,
+        message: 'Starting Psiphon',
+      ),
+    );
     try {
       await _m.invokeMethod('start');
     } on PlatformException catch (e) {
       _wanted = false;
       log('Psiphon start failed: ${e.message}');
-      _set(PsiphonState(phase: PsiphonPhase.failed, message: e.message ?? 'Could not start'));
+      _set(
+        _s.copyWith(
+          phase: PsiphonPhase.failed,
+          message: e.message ?? 'Could not start',
+          geoLoading: false,
+        ),
+      );
     }
   }
 
   Future<void> disconnect() async {
     _gen++;
     _wanted = false;
-    _watchdog?.cancel(); _watchdog = null;
+    _watchdog?.cancel();
+    _watchdog = null;
     _redialAt = null;
     _tick?.cancel();
     _liveTick?.cancel();
@@ -375,7 +465,9 @@ class PsiphonEngine {
           log('Psiphon: tunnel re-establishing, keeping session');
         } else {
           log('Psiphon: connecting');
-          _set(PsiphonState(phase: PsiphonPhase.connecting, message: 'Connecting', socksPort: _s.socksPort, httpPort: _s.httpPort));
+          _set(
+            _s.copyWith(phase: PsiphonPhase.connecting, message: 'Connecting'),
+          );
         }
         break;
       case 'waitingForNetwork':
@@ -385,14 +477,19 @@ class PsiphonEngine {
           log('Psiphon: tunnel re-establishing, keeping session');
         } else {
           log('Psiphon: waiting for network connectivity');
-          _set(PsiphonState(phase: PsiphonPhase.connecting, message: 'Waiting for network', socksPort: _s.socksPort, httpPort: _s.httpPort));
+          _set(
+            _s.copyWith(
+              phase: PsiphonPhase.connecting,
+              message: 'Waiting for network',
+            ),
+          );
         }
         break;
       case 'socksPort':
-        _s = PsiphonState(phase: _s.phase, message: _s.message, socksPort: j['port'] as int, httpPort: _s.httpPort);
+        _s = _s.copyWith(socksPort: j['port'] as int);
         break;
       case 'httpPort':
-        _s = PsiphonState(phase: _s.phase, message: _s.message, socksPort: _s.socksPort, httpPort: j['port'] as int);
+        _s = _s.copyWith(httpPort: j['port'] as int);
         break;
       case 'connected':
         // v48: late events after a user disconnect must not start a
@@ -404,7 +501,10 @@ class PsiphonEngine {
         // probing the fail-closed discard port forever.
         final sp = j['socksPort'] as int?, hp = j['httpPort'] as int?;
         if (sp != null || hp != null) {
-          _s = PsiphonState(phase: _s.phase, message: _s.message, socksPort: sp ?? _s.socksPort, httpPort: hp ?? _s.httpPort);
+          _s = _s.copyWith(
+            socksPort: sp ?? _s.socksPort,
+            httpPort: hp ?? _s.httpPort,
+          );
         }
         if (_s.phase == PsiphonPhase.connected) {
           // Re-dial or re-emit for an already verified session: one
@@ -421,13 +521,20 @@ class PsiphonEngine {
         _redialAt = null;
         log('Psiphon failed: ${j['error']}');
         if (!wasWanted) break; // late failure after manual disconnect: ignore
-        _watchdog?.cancel(); _watchdog = null;
+        _watchdog?.cancel();
+        _watchdog = null;
         // Fire-and-forget by design: _onEvent is synchronous, and
         // _autoRetry reports nothing itself when it does not retry.
         _autoRetry().then((retried) {
           if (!retried) {
             _wanted = false;
-            _set(PsiphonState(phase: PsiphonPhase.failed, message: '${j['error'] ?? 'Connection failed'}'));
+            _set(
+              _s.copyWith(
+                phase: PsiphonPhase.failed,
+                message: '${j['error'] ?? 'Connection failed'}',
+                geoLoading: false,
+              ),
+            );
           }
         });
         break;
@@ -443,7 +550,13 @@ class PsiphonEngine {
           _autoRetry().then((retried) {
             if (!retried) {
               _wanted = false;
-              _set(const PsiphonState(phase: PsiphonPhase.failed, message: 'The Psiphon tunnel stopped'));
+              _set(
+                _s.copyWith(
+                  phase: PsiphonPhase.failed,
+                  message: 'The Psiphon tunnel stopped',
+                  geoLoading: false,
+                ),
+              );
             }
           });
         }
@@ -466,15 +579,22 @@ class PsiphonEngine {
         if (msg.contains('SOCKS proxy accept error')) break;
         if (msg.startsWith('ConnectingServer:')) {
           _diagCandidates++;
-          if (_diagCandidates % 50 == 0) log('[psiphon] trying servers… $_diagCandidates candidates');
+          if (_diagCandidates % 50 == 0)
+            log('[psiphon] trying servers… $_diagCandidates candidates');
           break;
         }
         if (msg.contains('missing public key')) {
           _diagMissingKey++;
-          if (_diagMissingKey == 1) log('[psiphon] some server entries lack public keys (sample list), skipping them');
+          if (_diagMissingKey == 1)
+            log(
+              '[psiphon] some server entries lack public keys (sample list), skipping them',
+            );
           break;
         }
-        if (msg.startsWith('Info:') && !msg.contains('stopped') && !msg.contains('peak concurrent')) break;
+        if (msg.startsWith('Info:') &&
+            !msg.contains('stopped') &&
+            !msg.contains('peak concurrent'))
+          break;
         log('[psiphon] $msg');
         break;
     }
@@ -507,21 +627,14 @@ class PsiphonEngine {
       if (light) {
         final ping = await _ping();
         if (ping > 0) {
-          _set(PsiphonState(
-            phase: PsiphonPhase.connected,
-            message: 'Connected',
-            socksPort: _s.socksPort,
-            httpPort: _s.httpPort,
-            exitIp: _s.exitIp,
-            location: _s.location,
-            region: _s.region,
-            pingMs: ping,
-            connectedAt: _s.connectedAt ?? DateTime.now(),
-            downSpeed: _s.downSpeed,
-            upSpeed: _s.upSpeed,
-            downTotal: _s.downTotal,
-            upTotal: _s.upTotal,
-          ));
+          _set(
+            _s.copyWith(
+              phase: PsiphonPhase.connected,
+              message: 'Connected',
+              pingMs: ping,
+              connectedAt: _s.connectedAt ?? DateTime.now(),
+            ),
+          );
           _refreshGeo();
         }
         return;
@@ -534,20 +647,25 @@ class PsiphonEngine {
           // can hang for seconds behind a tunnel. Report connected
           // now (keeping any previously known location); the fresh
           // location arrives in the background and updates the card.
-          _set(PsiphonState(
-            phase: PsiphonPhase.connected,
-            message: 'Connected',
-            socksPort: _s.socksPort,
-            httpPort: _s.httpPort,
-            exitIp: _s.exitIp,
-            location: _s.location,
-            region: _s.region,
-            pingMs: ping,
-            connectedAt: DateTime.now(),
-          ));
+          _set(
+            _s.copyWith(
+              phase: PsiphonPhase.connected,
+              message: 'Connected',
+              pingMs: ping,
+              connectedAt: DateTime.now(),
+              downSpeed: 0,
+              upSpeed: 0,
+              downTotal: 0,
+              upTotal: 0,
+              geoLoading: false,
+            ),
+          );
           log('Psiphon CONNECTED: ping $ping ms (location follows)');
           _tick?.cancel();
-          _tick = Timer.periodic(const Duration(seconds: 20), (_) => _recheck());
+          _tick = Timer.periodic(
+            const Duration(seconds: 20),
+            (_) => _recheck(),
+          );
           _startLive();
           _refreshGeo();
           return;
@@ -557,9 +675,17 @@ class PsiphonEngine {
       // A disconnect during verification is a clean stop, not a
       // failure: never report failed over it.
       if (!_wanted) return;
-      log('Psiphon: tunnel-core connected but no traffic passed through its local proxy');
+      log(
+        'Psiphon: tunnel-core connected but no traffic passed through its local proxy',
+      );
       if (await _autoRetry()) return;
-      _set(const PsiphonState(phase: PsiphonPhase.failed, message: 'Psiphon reported connected, but no traffic passed through the tunnel'));
+      _set(
+        _s.copyWith(
+          phase: PsiphonPhase.failed,
+          message: 'Psiphon reported connected, but no traffic passed through the tunnel',
+          geoLoading: false,
+        ),
+      );
       _wanted = false;
     } finally {
       _verifying = false;
@@ -578,23 +704,7 @@ class PsiphonEngine {
   /// v1.0.7: flips only the geoLoading flag on the current state,
   /// keeping every other field (speeds, totals, ports) intact.
   void _setGeoLoading(bool v) {
-    final c = _s;
-    _set(PsiphonState(
-      phase: c.phase,
-      message: c.message,
-      socksPort: c.socksPort,
-      httpPort: c.httpPort,
-      exitIp: c.exitIp,
-      location: c.location,
-      region: c.region,
-      pingMs: c.pingMs,
-      connectedAt: c.connectedAt,
-      downSpeed: c.downSpeed,
-      upSpeed: c.upSpeed,
-      downTotal: c.downTotal,
-      upTotal: c.upTotal,
-      geoLoading: v,
-    ));
+    _set(_s.copyWith(geoLoading: v));
   }
 
   int _geoGen = 0;
@@ -612,33 +722,29 @@ class PsiphonEngine {
     var geo = await _lookupIp();
     if (geo == null) {
       await Future.delayed(const Duration(seconds: 20));
-      if (!_wanted || _s.phase != PsiphonPhase.connected || _s.connectedAt != at) {
+      if (!_wanted ||
+          _s.phase != PsiphonPhase.connected ||
+          _s.connectedAt != at) {
         clear();
         return;
       }
       geo = await _lookupIp();
     }
-    if (geo == null || !_wanted || _s.phase != PsiphonPhase.connected || _s.connectedAt != at) {
+    if (geo == null ||
+        !_wanted ||
+        _s.phase != PsiphonPhase.connected ||
+        _s.connectedAt != at) {
       clear();
       return;
     }
-    final cur = _s;
-    _set(PsiphonState(
-      phase: cur.phase,
-      message: cur.message,
-      socksPort: cur.socksPort,
-      httpPort: cur.httpPort,
-      exitIp: geo['ip'],
-      location: geo['loc'],
-      region: (geo['cc'] ?? '').isEmpty ? cur.region : geo['cc'],
-      pingMs: cur.pingMs,
-      connectedAt: cur.connectedAt,
-      downSpeed: cur.downSpeed,
-      upSpeed: cur.upSpeed,
-      downTotal: cur.downTotal,
-      upTotal: cur.upTotal,
-      geoLoading: false,
-    ));
+    _set(
+      _s.copyWith(
+        exitIp: geo['ip'],
+        location: geo['loc'],
+        region: (geo['cc'] ?? '').isEmpty ? _s.region : geo['cc'],
+        geoLoading: false,
+      ),
+    );
   }
 
   void _startLive() {
@@ -667,21 +773,14 @@ class PsiphonEngine {
             if (up < 0) up = 0;
           }
         }
-        _set(PsiphonState(
-          phase: _s.phase,
-          message: _s.message,
-          socksPort: _s.socksPort,
-          httpPort: _s.httpPort,
-          exitIp: _s.exitIp,
-          location: _s.location,
-          region: _s.region,
-          pingMs: _s.pingMs,
-          connectedAt: _s.connectedAt,
-          downSpeed: down,
-          upSpeed: up,
-          downTotal: b[0] - (_baseRx ?? b[0]),
-          upTotal: b[1] - (_baseTx ?? b[1]),
-        ));
+        _set(
+          _s.copyWith(
+            downSpeed: down,
+            upSpeed: up,
+            downTotal: b[0] - (_baseRx ?? b[0]),
+            upTotal: b[1] - (_baseTx ?? b[1]),
+          ),
+        );
       } catch (_) {}
     });
   }
@@ -691,30 +790,19 @@ class PsiphonEngine {
     // v48 safety valve for a kept-connected re-dial: if the tunnel
     // has not re-established after 60s, stop showing connected and
     // honestly show that it is still trying.
-    if (_redialAt != null && DateTime.now().difference(_redialAt!).inSeconds > 60) {
+    if (_redialAt != null &&
+        DateTime.now().difference(_redialAt!).inSeconds > 60) {
       _redialAt = null;
       log('Psiphon: tunnel still re-establishing after 60s');
-      _set(PsiphonState(phase: PsiphonPhase.connecting, message: 'Reconnecting', socksPort: _s.socksPort, httpPort: _s.httpPort));
+      _set(
+        _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
+      );
       return;
     }
     final p = await _ping();
     if (p > 0) {
       _recheckFails = 0;
-      _set(PsiphonState(
-        phase: _s.phase,
-        message: _s.message,
-        socksPort: _s.socksPort,
-        httpPort: _s.httpPort,
-        exitIp: _s.exitIp,
-        location: _s.location,
-        region: _s.region,
-        pingMs: p,
-        connectedAt: _s.connectedAt,
-        downSpeed: _s.downSpeed,
-        upSpeed: _s.upSpeed,
-        downTotal: _s.downTotal,
-        upTotal: _s.upTotal,
-      ));
+      _set(_s.copyWith(pingMs: p));
     } else {
       // v10.1.12: a dead tunnel must not show Connected forever.
       // Three failed rechecks (~60s) drop to Reconnecting.
@@ -722,7 +810,9 @@ class PsiphonEngine {
       log('Psiphon recheck failed ($_recheckFails/3)');
       if (_recheckFails >= 3) {
         _recheckFails = 0;
-        _set(PsiphonState(phase: PsiphonPhase.connecting, message: 'Reconnecting', socksPort: _s.socksPort, httpPort: _s.httpPort));
+        _set(
+          _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
+        );
       }
     }
   }
@@ -737,9 +827,12 @@ class PsiphonEngine {
       final c = _client(const Duration(seconds: 4));
       final sw = Stopwatch()..start();
       try {
-        final r = await (await c.getUrl(Uri.parse(u))).close().timeout(const Duration(seconds: 5));
+        final r = await (await c.getUrl(Uri.parse(u)))
+            .close()
+            .timeout(const Duration(seconds: 5));
         await r.drain();
-        if (r.statusCode == 204 || r.statusCode == 200) return sw.elapsedMilliseconds;
+        if (r.statusCode == 204 || r.statusCode == 200)
+          return sw.elapsedMilliseconds;
       } catch (_) {
       } finally {
         c.close(force: true);
@@ -769,7 +862,9 @@ class PsiphonEngine {
     Future<Map<String, String>?> attempt(String u) async {
       final c = _client(const Duration(seconds: 5));
       try {
-        final res = await (await c.getUrl(Uri.parse(u))).close().timeout(const Duration(seconds: 6));
+        final res = await (await c.getUrl(Uri.parse(u)))
+            .close()
+            .timeout(const Duration(seconds: 6));
         final body = await res.transform(utf8.decoder).join();
         Map<String, dynamic>? j;
         try {
@@ -780,12 +875,17 @@ class PsiphonEngine {
           if (j['success'] == false || j['status'] == 'fail') return null;
           final ip = '${j['ip'] ?? j['query'] ?? ''}';
           if (ip.isEmpty) return null;
-          final loc = [j['city'], j['country'] ?? j['country_name']].where((e) => e != null && '$e'.isNotEmpty).join(', ');
-          final cc = '${j['countryCode'] ?? j['country_code'] ?? (('${j['country']}'.length == 2) ? j['country'] : '')}';
+          final loc = [
+            j['city'],
+            j['country'] ?? j['country_name'],
+          ].where((e) => e != null && '$e'.isNotEmpty).join(', ');
+          final cc =
+              '${j['countryCode'] ?? j['country_code'] ?? (('${j['country']}'.length == 2) ? j['country'] : '')}';
           return {'ip': ip, 'loc': loc, 'cc': cc};
         }
         final plain = body.trim();
-        if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(plain)) return {'ip': plain, 'loc': '', 'cc': ''};
+        if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(plain))
+          return {'ip': plain, 'loc': '', 'cc': ''};
         return null;
       } catch (_) {
         return null;
@@ -815,7 +915,9 @@ class PsiphonEngine {
     final sw = Stopwatch()..start();
     var bytes = 0;
     try {
-      final r = await (await c.getUrl(Uri.parse('https://speed.cloudflare.com/__down?bytes=6000000'))).close().timeout(const Duration(seconds: 8));
+      final r = await (await c.getUrl(
+        Uri.parse('https://speed.cloudflare.com/__down?bytes=6000000'),
+      )).close().timeout(const Duration(seconds: 8));
       await for (final chunk in r.timeout(const Duration(seconds: 10))) {
         bytes += chunk.length;
         if (sw.elapsedMilliseconds > 8000) break;
