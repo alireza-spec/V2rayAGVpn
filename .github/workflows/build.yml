@@ -1,4 +1,4 @@
-name: build-apk
+name: Build APK
 
 on:
   workflow_dispatch: {}
@@ -7,6 +7,13 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EXPECTED_CERT_SHA256: 86841C3D85CD514427DCDA716F0F6AB2004BFFFE3CCE033FA7D727A850C97A14
 
 jobs:
   apk:
@@ -23,31 +30,37 @@ jobs:
         with:
           channel: stable
       - name: Prepare release keystore
-        # v10.1.2: when the keystore secrets exist, every release is
-        # signed with the same keystore, so users update instead of
-        # reinstalling. When they are absent (v10.1.2 shipped without
-        # stable signing), this step sets nothing and Gradle falls back
-        # to debug signing. The keystore lives only in repo secrets;
-        # it is decoded here and never printed. NOTE: secrets cannot be
-        # used in an `if:` condition (GitHub rejects the whole workflow
-        # file at parse time), so the empty-secret check lives inside
-        # the script instead.
+        # Official releases must update in place over the previous
+        # official release. Missing signing material therefore fails
+        # the workflow; there is no debug-signing fallback here.
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then echo "no keystore secret, using debug signing"; exit 0; fi
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::Missing required signing secret: $name"; missing=1; fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/app/v2rayag-release.p12
-          echo "KEYSTORE_FILE=$PWD/android/app/v2rayag-release.p12" >> $GITHUB_ENV
-          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
-          echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> $GITHUB_ENV
-          echo "V2RAYAG_RELEASE_SIGNING=true" >> $GITHUB_ENV
+          chmod 600 android/app/v2rayag-release.p12
+          ACTUAL=$(keytool -list -v -keystore android/app/v2rayag-release.p12 -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -n 1 | tr -d ': ' | tr '[:lower:]' '[:upper:]')
+          if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Release keystore certificate does not match the stable V2rayAG certificate"
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$PWD/android/app/v2rayag-release.p12" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "V2RAYAG_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+          echo "Stable release signing verified"
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
       - name: Run tests
         run: flutter test
-        continue-on-error: true
       - name: Build APK
         env:
           POOL_LIST: ${{ secrets.POOL_LIST }}
@@ -93,10 +106,9 @@ jobs:
         run: |
           mkdir -p dist
           D=build/app/outputs/flutter-apk
-          cp "$D/app-arm64-v8a-release.apk" dist/V2rayAG-arm64-v8a.apk || true
-          cp "$D/app-armeabi-v7a-release.apk" dist/V2rayAG-armeabi-v7a.apk || true
+          cp "$D/app-arm64-v8a-release.apk" dist/V2rayAG-arm64-v8a.apk
+          cp "$D/app-armeabi-v7a-release.apk" dist/V2rayAG-armeabi-v7a.apk
       - name: Build universal APK
-        continue-on-error: true
         env:
           POOL_LIST: ${{ secrets.POOL_LIST }}
           POOL_URL: ${{ secrets.POOL_URL }}
@@ -140,6 +152,25 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk dist/V2rayAG-universal.apk
       - name: List files
         run: ls -la dist
+      - name: Verify APK signing and checksums
+        run: |
+          for apk in dist/V2rayAG-arm64-v8a.apk dist/V2rayAG-armeabi-v7a.apk dist/V2rayAG-universal.apk; do
+            test -s "$apk" || { echo "::error::Missing APK: $apk"; exit 1; }
+          done
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then echo "::error::apksigner not found"; exit 1; fi
+          for apk in dist/*.apk; do
+            echo "Verifying $apk"
+            "$APKSIGNER" verify --print-certs "$apk" > /tmp/apksigner.txt
+            ACTUAL=$(sed -n 's/.*certificate SHA-256 digest: //p' /tmp/apksigner.txt | head -n 1 | tr -d ': ' | tr '[:lower:]' '[:upper:]')
+            if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::$apk is not signed with the stable V2rayAG certificate"
+              exit 1
+            fi
+          done
+          cd dist
+          sha256sum V2rayAG-arm64-v8a.apk V2rayAG-armeabi-v7a.apk V2rayAG-universal.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: V2rayAG-arm64-v8a
@@ -155,15 +186,26 @@ jobs:
           name: V2rayAG-universal
           path: dist/V2rayAG-universal.apk
           if-no-files-found: ignore
-      - name: Publish release (plain .apk downloads, no zip)
-        continue-on-error: true
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/^version: *//; s/+.*//')
-          gh release create "v$VERSION" dist/*.apk \
-            --title "V2rayAG v$VERSION" \
-            --latest \
-            --notes "V2rayAG v$VERSION.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists; keeping it unchanged."
+            exit 0
+          fi
+          NOTES="docs/releases/v$VERSION.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "v$VERSION" dist/V2rayAG-arm64-v8a.apk dist/V2rayAG-armeabi-v7a.apk dist/V2rayAG-universal.apk dist/SHA256SUMS.txt \
+              --title "V2rayAG v$VERSION" \
+              --latest \
+              --notes-file "$NOTES"
+          else
+            gh release create "v$VERSION" dist/V2rayAG-arm64-v8a.apk dist/V2rayAG-armeabi-v7a.apk dist/V2rayAG-universal.apk dist/SHA256SUMS.txt \
+              --title "V2rayAG v$VERSION" \
+              --latest \
+              --notes "V2rayAG v$VERSION.
 
-          arm64-v8a: most phones made after 2017. armeabi-v7a: older 32-bit phones. universal: works on all phones, larger file."
+          arm64-v8a: most phones made after 2017. armeabi-v7a: older 32-bit phones. universal: works on all phones, larger file. SHA256SUMS.txt verifies the downloads."
+          fi
