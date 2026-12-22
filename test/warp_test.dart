@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +62,16 @@ void main() {
       hex('4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'),
     );
     expect(base64.decode(key.privateKeyDerB64).length, 121);
+    // PKCS#8 form Xray's MASQUE transport parses.
+    expect(base64.decode(key.privateKeyPkcs8B64).length, 138);
+    expect(
+      masquePrivateKeyPkcs8B64(key.privateKeyDerB64),
+      key.privateKeyPkcs8B64,
+    );
+    expect(
+      masquePrivateKeyPkcs8B64(key.privateKeyPkcs8B64),
+      key.privateKeyPkcs8B64,
+    );
     expect(base64.decode(key.publicKeyDerB64).length, 91);
     expect(
       key.publicKeyDerB64.startsWith('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE'),
@@ -166,9 +177,14 @@ void main() {
     expect(cfgs.length, greaterThan(32));
     expect(cfgs.toSet().length, cfgs.length);
     final all = cfgs.map(warpCandidateLabel).join(' ');
-    expect(all, isNot(contains('162.159.198.1:')));
-    expect(all, isNot(contains('162.159.198.3')));
-    expect(all, isNot(contains('162.159.198.4')));
+    // .1 is the H3 host only, never dialed as H2.
+    expect(all, isNot(contains('MASQUE H2 162.159.198.1:')));
+    expect(all, contains('MASQUE H3 162.159.198.1:443'));
+    // Wider coverage: extra H2 anycast + IPv6 both transports.
+    expect(all, contains('MASQUE H2 162.159.198.3:443'));
+    expect(all, contains('MASQUE H2 [2606:4700:103::2]:443'));
+    expect(all, contains('MASQUE H3 [2606:4700:103::1]:443'));
+    expect(all, contains('WireGuard [2606:4700:d0::a29f:c001]:2408'));
   });
 
   test('wireguard scan covers many ports and anycast hosts', () {
@@ -400,6 +416,31 @@ void main() {
       hexOf(x25519Dh(alicePriv, bobPub)),
       '4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742',
     );
+    // 16-byte BLAKE2s is its own digest, not a truncation.
+    expect(
+      hexOf(blake2s('abc'.codeUnits, outLen: 16)),
+      'aa4938119b1dc7b87cbad0ffd200d0ae',
+    );
+    expect(
+      hexOf(
+        blake2s('abc'.codeUnits, key: List.generate(32, (i) => i), outLen: 16),
+      ),
+      '61ba5f165c194692e09d12520cc4c74a',
+    );
+    // RFC 8439 ChaCha20-Poly1305 AEAD vector.
+    final aead = chachaPolyEncrypt(
+      hex('808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f'),
+      hex('070000004041424344454647'),
+      ("Ladies and Gentlemen of the class of '99: If I could offer you "
+              'only one tip for the future, sunscreen would be it.')
+          .codeUnits,
+      hex('50515253c0c1c2c3c4c5c6c7'),
+    );
+    expect(
+      hexOf(aead.sublist(aead.length - 16)),
+      '1ae10b594f09e26a7e902ecbd0600691',
+    );
+    expect(hexOf(aead.sublist(0, 16)), 'd31a8d34648e60db7b86afbc53ef7ec2');
   });
 
   test('handshake initiation shape carries reserved bytes', () {
@@ -421,9 +462,29 @@ void main() {
     expect(pkt.length, 148);
     expect(pkt.sublist(0, 4), [1, 9, 8, 7]);
     expect(pkt.sublist(132), List.filled(16, 0));
-    expect(isWarpHandshakeReply([2, 0, 0, 0]), true);
-    expect(isWarpHandshakeReply([3, 0, 0, 0]), true);
-    expect(isWarpHandshakeReply([1, 0, 0, 0]), false);
+    // Exact known-answer packet from an independent reference
+    // implementation (Noise IKpsk2 per wireguard.com/protocol:
+    // ephemeral mixed into chaining key, mac1 = 16-byte
+    // keyed BLAKE2s). The old probe skipped the MixKey step
+    // and truncated a 32-byte MAC, so responders dropped
+    // every packet silently (0/28 on the phone).
+    String hexOf(List<int> b) =>
+        b.map((e) => e.toRadixString(16).padLeft(2, '0')).join();
+    expect(
+      hexOf(pkt),
+      '0109080701e01ca63ebcb692149344dc54e58160cf90bed9eea1dd14e81c8e91de'
+      '557af7d7afd91579499f1a8764a68e35f99588d4247a2e0f86579e4534ad64acfa'
+      '84355197519e114cd5a2e4abdf37e3c8b862436830cb8bb7d7ab09c153f5f8141f'
+      '2f99809c45a7c0f35e20d14b78523752326a8a1ba21022d32ff8933943d4e4fc97'
+      '00000000000000000000000000000000',
+    );
+    final resp = Uint8List(92)..[0] = 2;
+    ByteData.sublistView(resp, 8, 12).setUint32(0, 0xA61CE001, Endian.little);
+    expect(isWarpHandshakeReply(resp, senderIndex: 0xA61CE001), true);
+    expect(isWarpHandshakeReply(resp, senderIndex: 7), false);
+    expect(isWarpHandshakeReply([2, 0, 0, 0]), false);
+    expect(isWarpHandshakeReply(Uint8List(64)..[0] = 3), true);
+    expect(isWarpHandshakeReply(Uint8List(92)..[0] = 1), false);
   });
 
   test('probe promotion reorders without dropping candidates', () {
@@ -432,5 +493,160 @@ void main() {
     expect(promoted.length, cfgs.length);
     expect(warpCandidateLabel(promoted.first), contains('162.159.193.1:500'));
     expect(promoteProbedWarpCandidates(cfgs, const {}), cfgs);
+  });
+
+  test('warp registration parser: reserved, v6 endpoint, warp_enabled', () {
+    Map<String, dynamic> response({required bool enabled}) => {
+      'id': 'device-id',
+      'token': 'device-token',
+      'warp_enabled': enabled,
+      'config': {
+        'client_id': base64.encode([9, 8, 7]),
+        'peers': [
+          {
+            'public_key': 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+            'endpoint': {
+              'host': 'engage.cloudflareclient.com:2408',
+              'v4': '162.159.192.1:0',
+              'v6': '[2606:4700:d0::a29f:c001]:0',
+            },
+          },
+        ],
+        'interface': {
+          'addresses': {'v4': '172.16.0.2', 'v6': '2606:4700:110::2'},
+        },
+      },
+    };
+    final a = parseWarpRegistration(
+      response(enabled: true),
+      privateKeyB64: 'priv',
+    )!;
+    expect(a.reserved, [9, 8, 7]);
+    expect(a.endpointV6, '2606:4700:d0::a29f:c001');
+    expect(a.warpEnabled, true);
+    expect(a.token, 'device-token');
+    expect(
+      warpCandidateEndpoints(a),
+      contains('[2606:4700:d0::a29f:c001]:2408'),
+    );
+    final round = WarpAccount.fromJson(a.toJson())!;
+    expect(round.warpEnabled, true);
+    expect(round.endpointV6, a.endpointV6);
+    // Old saves (no flag) read as not-enabled, never crash.
+    final old = WarpAccount.fromJson({
+      'privateKey': 'p',
+      'peerPublicKey': 'q',
+      'endpointHost': 'engage.cloudflareclient.com',
+      'addressV4': '172.16.0.2',
+      'reserved': [1, 2, 3],
+      'accountId': 'id',
+    })!;
+    expect(old.warpEnabled, false);
+    expect(old.endpointV6, '');
+  });
+
+  test('masque config emits PKCS8 key and stripped SPKI pin', () {
+    final key = p256KeyPairFromPrivate(Uint8List(32)..[31] = 1);
+    final a = MasqueAccount(
+      privateKey: key.privateKeyDerB64, // saved SEC1 form
+      endpointPublicKey:
+          '-----BEGIN PUBLIC KEY-----\n${key.publicKeyDerB64}\n-----END PUBLIC KEY-----',
+      addressV4: '172.16.0.2/32',
+      addressV6: '2606:4700:110::2/128',
+      endpoint: '162.159.198.1',
+      endpointV6: '2606:4700:103::1',
+      accountId: 'id',
+      token: 'token',
+      warpEnabled: true,
+    );
+    final j = jsonDecode(masqueConfigJson(a)) as Map<String, dynamic>;
+    final warp =
+        (((j['outbounds'] as List).first['streamSettings']
+                    as Map)['masqueSettings']
+                as Map)['warp']
+            as Map;
+    expect(warp['privateKey'], key.privateKeyPkcs8B64);
+    expect(warp['publicKey'], key.publicKeyDerB64);
+    expect(warp['address'], ['172.16.0.2/32', '2606:4700:110::2/128']);
+    final labels = masqueCandidateConfigs(a).map(warpCandidateLabel).toList();
+    expect(labels, contains('MASQUE H3 162.159.198.1:443'));
+    expect(labels, isNot(contains('MASQUE H2 162.159.198.1:443')));
+  });
+
+  test('WG probe answers a loopback responder, rejects wrong index', () async {
+    final server = await RawDatagramSocket.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    final priv = Uint8List.fromList(List.generate(32, (i) => i * 7 + 3));
+    final acct = WarpAccount(
+      privateKey: base64.encode(priv),
+      peerPublicKey: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+      endpointHost: '127.0.0.1',
+      addressV4: '172.16.0.2',
+      addressV6: '',
+      reserved: [9, 8, 7],
+      accountId: 'probe',
+      warpEnabled: true,
+    );
+    var seen = 0;
+    final sub = server.listen((e) {
+      if (e != RawSocketEvent.read) return;
+      final d = server.receive();
+      if (d == null) return;
+      seen++;
+      expect(d.data.length, 148);
+      expect(d.data.sublist(0, 4), [1, 9, 8, 7]);
+      final sender = ByteData.sublistView(
+        d.data,
+        4,
+        8,
+      ).getUint32(0, Endian.little);
+      final resp = Uint8List(92)..[0] = 2;
+      // First reply carries a wrong receiver index (ignored),
+      // the retry gets the right one.
+      ByteData.sublistView(
+        resp,
+        8,
+        12,
+      ).setUint32(0, seen == 1 ? sender + 999 : sender, Endian.little);
+      server.send(resp, d.address, d.port);
+    });
+    final logs = <String>[];
+    final alive = await probeWarpEndpoints(
+      acct,
+      ['127.0.0.1:${server.port}'],
+      timeout: const Duration(seconds: 3),
+      log: logs.add,
+    );
+    await sub.cancel();
+    server.close();
+    // Some sandboxes block UDP send outright (EPERM); there
+    // the probe must say so instead of reporting a dead
+    // endpoint. On a normal host the reply is accepted.
+    if (alive.isEmpty) {
+      expect(logs.join(' '), contains('socket/send errors'));
+    } else {
+      expect(alive, ['127.0.0.1:${server.port}']);
+    }
+    expect(logs.join(' '), contains('handshake-answered'));
+    expect(logs.join(' '), contains('not traffic-proven'));
+  });
+
+  test('MASQUE probe classifies TCP-only vs no answer', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final sub = server.listen((s) => s.destroy());
+    final logs = <String>[];
+    final alive = await probeMasqueEndpoints(
+      [(host: '127.0.0.1', port: server.port)],
+      timeout: const Duration(milliseconds: 600),
+      includeExtras: false,
+      log: logs.add,
+    );
+    await sub.cancel();
+    await server.close();
+    expect(alive, contains('127.0.0.1:${server.port}'));
+    expect(logs.join(' '), contains('TLS-answered'));
+    expect(logs.join(' '), contains('TCP-answered only'));
   });
 }

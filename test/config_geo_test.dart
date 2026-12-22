@@ -183,5 +183,139 @@ void main() {
       expect(g['loc'], '');
       expect(g['cc'], '');
     });
+
+    test('parses an ipapi.co answer', () {
+      final g = parseGeoBody('{"ip":"203.0.113.7","city":"Istanbul","country_name":"Turkey","country_code":"TR"}');
+      expect(g, isNotNull);
+      expect(g!['loc'], 'Istanbul, Turkey');
+      expect(g['cc'], 'TR');
+    });
+  });
+
+  group('geoConsensus', () {
+    Map<String, String> at(String ip, String loc, String cc) =>
+        {'ip': ip, 'loc': loc, 'cc': cc};
+
+    test('two agreeing sources win over one direct-routed answer', () {
+      // The Tehran bug shape: one source routed direct reports
+      // the phone's real city, the tunnel sources agree on TR.
+      final g = geoConsensus([
+        at('198.51.100.1', 'Tehran, Iran', 'IR'),
+        at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+        at('203.0.113.7', 'Istanbul, TR', 'TR'),
+        null,
+      ]);
+      expect(g, isNotNull);
+      expect(g!['cc'], 'tr');
+      expect(g['ip'], '203.0.113.7');
+      expect(g['loc'], contains('Istanbul'));
+    });
+
+    test('a lone located answer is uncertain, never shown', () {
+      expect(
+        geoConsensus([at('198.51.100.1', 'Tehran, Iran', 'IR'), null, null]),
+        isNull,
+      );
+    });
+
+    test('a tie between countries is unknown, not a guess', () {
+      expect(
+        geoConsensus([
+          at('198.51.100.1', 'Tehran, Iran', 'IR'),
+          at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+        ]),
+        isNull,
+      );
+      expect(
+        geoConsensus([
+          at('198.51.100.1', 'Tehran, Iran', 'IR'),
+          at('198.51.100.1', 'Tehran, IR', 'IR'),
+          at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+          at('203.0.113.7', 'Istanbul, TR', 'TR'),
+        ]),
+        isNull,
+      );
+    });
+
+    test('no strict majority is unknown even with two agreeing', () {
+      expect(
+        geoConsensus([
+          at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+          at('203.0.113.7', 'Istanbul, TR', 'TR'),
+          at('198.51.100.1', 'Tehran, Iran', 'IR'),
+          at('192.0.2.9', 'Frankfurt, Germany', 'DE'),
+        ]),
+        isNull,
+      );
+    });
+
+    test('agreeing Iranian exit is shown when truly measured', () {
+      final g = geoConsensus([
+        at('198.51.100.1', 'Tehran, Iran', 'IR'),
+        at('198.51.100.1', 'Tehran, IR', 'IR'),
+        at('198.51.100.1', '', ''),
+      ]);
+      expect(g, isNotNull);
+      expect(g!['cc'], 'ir');
+    });
+
+    test('IP-only answers need two agreeing sources', () {
+      final g = geoConsensus([
+        at('203.0.113.7', '', ''),
+        at('203.0.113.7', '', ''),
+        null,
+      ]);
+      expect(g, isNotNull);
+      expect(g!['ip'], '203.0.113.7');
+      expect(g['loc'], '');
+      expect(geoConsensus([at('203.0.113.7', '', '')]), isNull);
+      expect(
+        geoConsensus([at('203.0.113.7', '', ''), at('192.0.2.9', '', '')]),
+        isNull,
+      );
+    });
+
+    test('empty and failed answers give unknown', () {
+      expect(geoConsensus([]), isNull);
+      expect(geoConsensus([null, null]), isNull);
+      expect(geoConsensus([at('', 'Tehran, Iran', 'IR')]), isNull);
+    });
+  });
+
+  group('httpBodyFromResponse', () {
+    test('decodes a content-length body', () {
+      final body = httpBodyFromResponse(
+        utf8.encode(
+          'HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{"a":1}extra',
+        ),
+      );
+      expect(body, '{"a":1}');
+    });
+
+    test('decodes a chunked body', () {
+      final body = httpBodyFromResponse(
+        utf8.encode(
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'
+          '5\r\n{"a":\r\n2\r\n1}\r\n0\r\n\r\n',
+        ),
+      );
+      expect(body, '{"a":1}');
+    });
+
+    test('rejects non-200 and malformed responses', () {
+      expect(
+        httpBodyFromResponse(utf8.encode('HTTP/1.1 403 Forbidden\r\n\r\nno')),
+        isNull,
+      );
+      expect(httpBodyFromResponse(utf8.encode('garbage')), isNull);
+      expect(
+        httpBodyFromResponse(
+          utf8.encode(
+            'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nx',
+          ),
+        ),
+        isNull,
+      );
+    });
   });
 }

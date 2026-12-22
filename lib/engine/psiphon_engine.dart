@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'log_filter.dart';
 import 'native.dart';
+import 'pool_engine.dart' show geoConsensus, parseGeoBody;
 import 'psiphon_wild.dart';
 
 /// Countries the app offers for Psiphon (dropdown in the UI,
@@ -1377,41 +1378,21 @@ class PsiphonEngine {
   }
 
   Future<Map<String, String>?> _lookupIp() async {
-    // v1.0.5: sources are tried concurrently; the first valid answer
-    // wins. Same URLs and timeouts as before.
-    // v1.0.6: more sources (a shared exit can be rate-limited on any
-    // single service). JSON sources first (city/country), plain-IP
-    // sources last. No direct (non-tunnel) fallback here: in proxy
-    // mode it would return the real IP, which must never be shown as
-    // the exit IP.
+    // All sources are tried concurrently through Psiphon's local
+    // proxy (_client fails closed with no proxy port) and must
+    // reach consensus: a lone or disagreeing answer is unknown,
+    // never a guessed city. No direct (non-tunnel) fallback: it
+    // would return the real IP, which must never be shown as the
+    // exit IP. JSON sources first (city/country), plain-IP last.
     Future<Map<String, String>?> attempt(String u) async {
       final c = _client(const Duration(seconds: 5));
       try {
         final res = await (await c.getUrl(Uri.parse(u)))
             .close()
             .timeout(const Duration(seconds: 6));
+        if (res.statusCode != 200) return null;
         final body = await res.transform(utf8.decoder).join();
-        Map<String, dynamic>? j;
-        try {
-          final d = jsonDecode(body);
-          if (d is Map<String, dynamic>) j = d;
-        } catch (_) {}
-        if (j != null) {
-          if (j['success'] == false || j['status'] == 'fail') return null;
-          final ip = '${j['ip'] ?? j['query'] ?? ''}';
-          if (ip.isEmpty) return null;
-          final loc = [
-            j['city'],
-            j['country'] ?? j['country_name'],
-          ].where((e) => e != null && '$e'.isNotEmpty).join(', ');
-          final cc =
-              '${j['countryCode'] ?? j['country_code'] ?? (('${j['country']}'.length == 2) ? j['country'] : '')}';
-          return {'ip': ip, 'loc': loc, 'cc': cc};
-        }
-        final plain = body.trim();
-        if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(plain))
-          return {'ip': plain, 'loc': '', 'cc': ''};
-        return null;
+        return parseGeoBody(body);
       } catch (_) {
         return null;
       } finally {
@@ -1423,15 +1404,13 @@ class PsiphonEngine {
       attempt('http://ip-api.com/json'),
       attempt('https://ipwho.is/'),
       attempt('https://ipinfo.io/json'),
+      attempt('https://ipapi.co/json/'),
       attempt('https://api.ipify.org?format=json'),
       attempt('https://api64.ipify.org?format=json'),
       attempt('https://checkip.amazonaws.com'),
       attempt('https://ifconfig.me/ip'),
     ]);
-    for (final r in results) {
-      if (r != null) return r;
-    }
-    return null;
+    return geoConsensus(results);
   }
 
   /// Real download speed through Psiphon's local proxy, bounded to ~8s / ~6MB.

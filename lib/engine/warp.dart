@@ -104,31 +104,54 @@ class WarpAccount {
   final String privateKey;
   final String peerPublicKey;
   final String endpointHost;
+
+  /// Registered IPv6 endpoint host (no port), '' when the
+  /// registration did not return one / old saved identity.
+  final String endpointV6;
   final String addressV4;
   final String addressV6;
   final List<int> reserved;
   final String accountId;
   final String presharedKey;
+
+  /// Registration bearer token, kept so the device can be
+  /// re-enabled / inspected later. '' for internal setups and
+  /// identities saved before this field existed.
+  final String token;
+
+  /// True only when registration confirmed `warp_enabled`.
+  /// Registration alone leaves WARP disabled on Cloudflare's
+  /// side (wgcf PATCHes it on); a saved identity with this
+  /// false and no token can never carry traffic and must be
+  /// re-registered. Internal (pasted) setups are not judged
+  /// by this flag — their accountId is 'internal'.
+  final bool warpEnabled;
   const WarpAccount({
     required this.privateKey,
     required this.peerPublicKey,
     required this.endpointHost,
+    this.endpointV6 = '',
     required this.addressV4,
     required this.addressV6,
     required this.reserved,
     required this.accountId,
     this.presharedKey = '',
+    this.token = '',
+    this.warpEnabled = false,
   });
 
   Map<String, dynamic> toJson() => {
     'privateKey': privateKey,
     'peerPublicKey': peerPublicKey,
     'endpointHost': endpointHost,
+    'endpointV6': endpointV6,
     'addressV4': addressV4,
     'addressV6': addressV6,
     'reserved': reserved,
     'accountId': accountId,
     'presharedKey': presharedKey,
+    'token': token,
+    'warpEnabled': warpEnabled,
   };
 
   static WarpAccount? fromJson(Object? j) {
@@ -151,11 +174,14 @@ class WarpAccount {
         privateKey: '${j['privateKey']}',
         peerPublicKey: '${j['peerPublicKey']}',
         endpointHost: '${j['endpointHost']}',
+        endpointV6: _cleanAddr(warpEndpointHost('${j['endpointV6'] ?? ''}')),
         addressV4: '${j['addressV4']}',
         addressV6: _cleanAddr('${j['addressV6']}'),
         reserved: res,
         accountId: '${j['accountId']}',
         presharedKey: '${j['presharedKey'] ?? ''}',
+        token: '${j['token'] ?? ''}',
+        warpEnabled: j['warpEnabled'] == true,
       );
     } catch (_) {
       return null;
@@ -450,56 +476,30 @@ String _uuid() {
   return '${h(0)}${h(1)}${h(2)}${h(3)}-${h(4)}${h(5)}-${h(6)}${h(7)}-${h(8)}${h(9)}-${h(10)}${h(11)}${h(12)}${h(13)}${h(14)}${h(15)}';
 }
 
-/// Registers a fresh free WARP account. Returns null on any
-/// failure (network filtered, API change) — the caller logs it
-/// and the mode reports honestly instead of faking a tunnel.
-Future<WarpAccount?> registerWarp({void Function(String)? log}) async {
-  final r = Random.secure();
-  final priv = Uint8List.fromList(
-    List<int>.generate(32, (_) => r.nextInt(256)),
-  );
-  // Pure-Dart BigInt keygen is a long main-isolate block on a weak
-  // phone; run it on a background isolate (sync API kept for tests).
-  final pub = await Isolate.run(() => x25519PublicKey(priv));
-  final c = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+/// Parses a WireGuard registration response (flat or
+/// result-wrapped). Pure, so the wgcf response shape is
+/// unit-testable. [privateKeyB64] is the locally generated
+/// key the public half was registered with.
+WarpAccount? parseWarpRegistration(
+  Object? json, {
+  required String privateKeyB64,
+  String token = '',
+  void Function(String)? log,
+}) {
+  final j = _unwrapReg(json);
+  if (j == null) return null;
   try {
-    final req = await c.postUrl(
-      Uri.parse('https://api.cloudflareclient.com/v0a2158/reg'),
-    );
-    req.headers.set('User-Agent', 'okhttp/3.12.1');
-    req.headers.set('CF-Client-Version', 'a-6.10-2158');
-    req.headers.contentType = ContentType.json;
-    req.write(
-      jsonEncode({
-        'key': base64.encode(pub),
-        'install_id': '',
-        'fcm_token': '',
-        'tos': DateTime.now().toUtc().toIso8601String(),
-        'model': 'PC',
-        'serial_number': _uuid(),
-        'locale': 'en_US',
-      }),
-    );
-    final res = await req.close().timeout(const Duration(seconds: 15));
-    final body = await res
-        .transform(utf8.decoder)
-        .join()
-        .timeout(const Duration(seconds: 15));
-    if (res.statusCode != 200 && res.statusCode != 201) {
-      log?.call('WARP registration failed: HTTP ${res.statusCode}');
-      return null;
-    }
-    final j = _unwrapReg(jsonDecode(body));
-    if (j == null) return null;
     final cfg = Map<String, dynamic>.from(j['config'] as Map);
     final peer = Map<String, dynamic>.from((cfg['peers'] as List).first as Map);
     final endpoint = Map<String, dynamic>.from(peer['endpoint'] as Map);
     final iface = Map<String, dynamic>.from(cfg['interface'] as Map);
     final addrs = Map<String, dynamic>.from(iface['addresses'] as Map);
     // Reserved bytes are the first 3 bytes of the base64
-    // client_id. A missing/short client_id must not crash the
-    // registration or silently produce a short reserved list
-    // the core rejects: fall back to [0,0,0] and say so.
+    // client_id (wgcf format). A missing/short client_id must
+    // not crash the registration or silently produce a short
+    // reserved list the core rejects: fall back to [0,0,0]
+    // and say so — Cloudflare routes by these bytes, so a
+    // defaulted reserved is a likely no-traffic cause.
     var reserved = const [0, 0, 0];
     try {
       final clientId = base64.decode(base64.normalize('${cfg['client_id']}'));
@@ -514,19 +514,163 @@ Future<WarpAccount?> registerWarp({void Function(String)? log}) async {
       log?.call('WARP: client_id was not base64; reserved defaults to 0,0,0');
     }
     final host = '${endpoint['host'] ?? endpoint['v4'] ?? ''}'.trim();
+    // endpoint.v6 arrives as '[2606:4700:d0::a29f:c001]:0';
+    // keep the bare host, candidates add the port.
+    final v6Host = _cleanAddr(warpEndpointHost('${endpoint['v6'] ?? ''}'));
+    final peerKey = '${peer['public_key'] ?? ''}'.trim();
+    var peerKeyOk = false;
+    try {
+      peerKeyOk = base64.decode(base64.normalize(peerKey)).length == 32;
+    } catch (_) {}
     final account = WarpAccount(
-      privateKey: base64.encode(priv),
-      peerPublicKey: '${peer['public_key']}',
+      privateKey: privateKeyB64,
+      peerPublicKey: peerKey,
       endpointHost: host.isEmpty ? 'engage.cloudflareclient.com' : host,
+      endpointV6: v6Host.contains(':') ? v6Host : '',
       addressV4: _cleanAddr('${addrs['v4']}'),
       addressV6: _cleanAddr('${addrs['v6']}'),
       reserved: reserved,
-      accountId: '${j['id']}',
+      accountId: '${j['id'] ?? ''}',
+      token: token.isNotEmpty ? token : '${j['token'] ?? ''}',
+      warpEnabled: j['warp_enabled'] == true,
     );
-    if (account.peerPublicKey.isEmpty || account.addressV4.isEmpty) {
+    if (!peerKeyOk || account.addressV4.isEmpty) {
       log?.call('WARP registration failed: final config was incomplete');
       return null;
     }
+    return account;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<Map<String, dynamic>?> _warpApi(
+  HttpClient client,
+  String method,
+  String path, {
+  Map<String, dynamic>? body,
+  String token = '',
+  void Function(String)? log,
+}) async {
+  final req = await client.openUrl(
+    method,
+    Uri.parse('https://api.cloudflareclient.com$path'),
+  );
+  req.headers.set('User-Agent', 'okhttp/3.12.1');
+  req.headers.set('CF-Client-Version', 'a-6.10-2158');
+  req.headers.contentType = ContentType.json;
+  if (token.isNotEmpty) req.headers.set('Authorization', 'Bearer $token');
+  if (body != null) req.write(jsonEncode(body));
+  final res = await req.close().timeout(const Duration(seconds: 15));
+  final text = await res
+      .transform(utf8.decoder)
+      .join()
+      .timeout(const Duration(seconds: 15));
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    log?.call('WARP registration step failed: HTTP ${res.statusCode}');
+    return null;
+  }
+  return _unwrapReg(jsonDecode(text));
+}
+
+/// Registers a fresh free WARP account, wgcf-style: POST /reg,
+/// then PATCH {"warp_enabled": true}, then GET the final
+/// config. The PATCH is not optional — registration alone
+/// leaves warp_enabled=false on Cloudflare's side and such a
+/// device carries no traffic (phone log 2026-12-22: every
+/// candidate, and the re-registered identity too, was dead;
+/// the old code never enabled WARP). Returns null on any
+/// failure, including an identity Cloudflare would not
+/// enable, instead of burning connect rounds on it.
+Future<WarpAccount?> registerWarp({void Function(String)? log}) async {
+  final r = Random.secure();
+  final priv = Uint8List.fromList(
+    List<int>.generate(32, (_) => r.nextInt(256)),
+  );
+  // Clamp like wgcf/WireGuard key generation, so the stored
+  // private key is the canonical form every core derives the
+  // registered public key from.
+  priv[0] &= 248;
+  priv[31] &= 127;
+  priv[31] |= 64;
+  // Pure-Dart BigInt keygen is a long main-isolate block on a weak
+  // phone; run it on a background isolate (sync API kept for tests).
+  final pub = await Isolate.run(() => x25519PublicKey(priv));
+  final c = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  try {
+    final created = await _warpApi(
+      c,
+      'POST',
+      '/v0a2158/reg',
+      log: log,
+      body: {
+        'key': base64.encode(pub),
+        'install_id': '',
+        'fcm_token': '',
+        'tos': DateTime.now().toUtc().toIso8601String(),
+        'model': 'PC',
+        'serial_number': _uuid(),
+        'locale': 'en_US',
+      },
+    );
+    final id = '${created?['id'] ?? ''}';
+    final token = '${created?['token'] ?? ''}';
+    if (id.isEmpty || token.isEmpty) {
+      log?.call('WARP registration failed: no device id/token returned');
+      return null;
+    }
+    final enabled = await _warpApi(
+      c,
+      'PATCH',
+      '/v0a2158/reg/$id',
+      token: token,
+      log: log,
+      body: {'warp_enabled': true},
+    );
+    if (enabled == null) return null;
+    final fin = await _warpApi(
+      c,
+      'GET',
+      '/v0a2158/reg/$id',
+      token: token,
+      log: log,
+    );
+    final account = parseWarpRegistration(
+      fin ?? enabled,
+      privateKeyB64: base64.encode(priv),
+      token: token,
+      log: log,
+    );
+    if (account == null) return null;
+    if (!account.warpEnabled) {
+      // The PATCH response is authoritative when the GET shape
+      // omits the flag; only a confirmed-false identity fails.
+      if (enabled['warp_enabled'] != true) {
+        log?.call(
+          'WARP registration failed: Cloudflare did not enable WARP for this device',
+        );
+        return null;
+      }
+      log?.call('WARP: warp_enabled confirmed by PATCH response');
+      return WarpAccount(
+        privateKey: account.privateKey,
+        peerPublicKey: account.peerPublicKey,
+        endpointHost: account.endpointHost,
+        endpointV6: account.endpointV6,
+        addressV4: account.addressV4,
+        addressV6: account.addressV6,
+        reserved: account.reserved,
+        accountId: account.accountId,
+        token: account.token,
+        warpEnabled: true,
+      );
+    }
+    log?.call(
+      'WARP: identity registered and warp_enabled '
+      '(endpoint ${account.endpointHost}'
+      '${account.endpointV6.isEmpty ? '' : ', IPv6 ${account.endpointV6}'}, '
+      'reserved ${account.reserved.join(',')})',
+    );
     return account;
   } catch (e) {
     log?.call('WARP registration failed: ${e.runtimeType}');
@@ -647,6 +791,22 @@ const kWarpWgHosts = [
   '162.159.192.3',
 ];
 
+/// IPv6 forms of the same anycast ingress: engage's AAAA is
+/// 2606:4700:d0::a29f:c001 (162.159.192.1 in hex), and the
+/// registration endpoint.v6 follows the same pattern
+/// (…:d0::a29f:c006 for 162.159.192.6). IPv6 transport
+/// survives networks that filter the IPv4 ranges, and vice
+/// versa; candidates carry both.
+const kWarpWgHostsV6 = [
+  '2606:4700:d0::a29f:c001', // 162.159.192.1
+  '2606:4700:d0::a29f:c101', // 162.159.193.1
+  '2606:4700:d0::a29f:c301', // 162.159.195.1
+  '2606:4700:d0::bc72:6001', // 188.114.96.1
+  '2606:4700:d0::bc72:6101', // 188.114.97.1
+  '2606:4700:d0::bc72:6201', // 188.114.98.1
+  '2606:4700:d0::bc72:6301', // 188.114.99.1
+];
+
 /// Candidate endpoints for one WARP account, port-major: the
 /// registered/internal endpoint first, then every port on a
 /// rotating host, so the first attempts already cover many
@@ -669,11 +829,29 @@ List<String> warpCandidateEndpoints(
     add(formatWarpEndpoint(options.ip.trim(), options.port));
   }
   add(formatWarpEndpoint(host, 2408));
+  // Registered IPv6 endpoint early: on an IPv6-capable phone
+  // it is a genuinely different path from every IPv4 host.
+  if (a.endpointV6.isNotEmpty) {
+    add(formatWarpEndpoint(a.endpointV6, 2408));
+  }
   for (var i = 0; i < kWarpWgPorts.length; i++) {
     add('${kWarpWgHosts[i % kWarpWgHosts.length]}:${kWarpWgPorts[i]}');
     // Second host on the most survivable ports, interleaved.
     if (i < 10) {
       add('${kWarpWgHosts[(i + 3) % kWarpWgHosts.length]}:${kWarpWgPorts[i]}');
+    }
+    // IPv6 anycast on the survivable ports, interleaved so
+    // the probe window and early rounds already cover it.
+    if (i < kWarpWgHostsV6.length) {
+      add(formatWarpEndpoint(kWarpWgHostsV6[i], kWarpWgPorts[i]));
+    }
+    if (i == 3) {
+      // 4500/4443/8443 over IPv6 too (i indexes 2408..4500
+      // above only reaches the first four ports per host).
+      for (final v6 in kWarpWgHostsV6.take(3)) {
+        add(formatWarpEndpoint(v6, 4500));
+        add(formatWarpEndpoint(v6, 8443));
+      }
     }
   }
   add(formatWarpEndpoint(host, 500));
@@ -816,10 +994,26 @@ class P256KeyPair {
   final Uint8List publicY;
   const P256KeyPair(this.privateKey, this.publicX, this.publicY);
 
+  /// SEC1 ECPrivateKey DER (what usque/mihomo store).
   String get privateKeyDerB64 => base64.encode([
     ..._hexBytes('30770201010420'),
     ...privateKey,
     ..._hexBytes('a00a06082a8648ce3d030107a14403420004'),
+    ...publicX,
+    ...publicY,
+  ]);
+
+  /// PKCS#8 DER — the form Xray's MASQUE transport parses
+  /// (x509.ParsePKCS8PrivateKey). Emitting SEC1 relied on the
+  /// config layer converting it; a core that passes the key
+  /// through raw then fails every MASQUE dial with the VPN
+  /// up and no traffic. New identities store this form.
+  String get privateKeyPkcs8B64 => base64.encode([
+    ..._hexBytes(
+      '308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420',
+    ),
+    ...privateKey,
+    ..._hexBytes('a14403420004'),
     ...publicX,
     ...publicY,
   ]);
@@ -917,16 +1111,25 @@ class MasqueAccount {
   final String addressV4;
   final String addressV6;
   final String endpoint;
+
+  /// Registered IPv6 endpoint host, '' when absent / old save.
+  final String endpointV6;
   final String accountId;
   final String token;
+
+  /// Confirmed `warp_enabled` at registration (see
+  /// [WarpAccount.warpEnabled]); false on old saves.
+  final bool warpEnabled;
   const MasqueAccount({
     required this.privateKey,
     required this.endpointPublicKey,
     required this.addressV4,
     required this.addressV6,
     required this.endpoint,
+    this.endpointV6 = '',
     required this.accountId,
     required this.token,
+    this.warpEnabled = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -935,8 +1138,10 @@ class MasqueAccount {
     'addressV4': addressV4,
     'addressV6': addressV6,
     'endpoint': endpoint,
+    'endpointV6': endpointV6,
     'accountId': accountId,
     'token': token,
+    'warpEnabled': warpEnabled,
   };
 
   static MasqueAccount? fromJson(Object? j) {
@@ -948,8 +1153,10 @@ class MasqueAccount {
         addressV4: '${j['addressV4']}',
         addressV6: '${j['addressV6']}',
         endpoint: '${j['endpoint']}',
+        endpointV6: _cleanAddr(warpEndpointHost('${j['endpointV6'] ?? ''}')),
         accountId: '${j['accountId']}',
         token: '${j['token']}',
+        warpEnabled: j['warpEnabled'] == true,
       );
       if ([
         a.privateKey,
@@ -958,8 +1165,9 @@ class MasqueAccount {
         a.endpoint,
         a.accountId,
         a.token,
-      ].any((v) => v.isEmpty || v == 'null'))
+      ].any((v) => v.isEmpty || v == 'null')) {
         return null;
+      }
       return a;
     } catch (_) {
       return null;
@@ -979,6 +1187,47 @@ String _stripPem(String value) => value
     .replaceAll('-----BEGIN PUBLIC KEY-----', '')
     .replaceAll('-----END PUBLIC KEY-----', '')
     .replaceAll(RegExp(r'\s+'), '');
+
+/// Normalizes a stored MASQUE private key to base64 PKCS#8
+/// DER for the Xray outbound. Saved identities hold SEC1
+/// (121-byte) keys; those are rewrapped around the same
+/// scalar+point so an already-enrolled device works without
+/// re-registering. Anything unrecognized passes through
+/// PEM-stripped — the core then judges it, not us.
+String masquePrivateKeyPkcs8B64(String stored) {
+  final b64 = stored
+      .replaceAll(RegExp(r'-----BEGIN [^-]+-----'), '')
+      .replaceAll(RegExp(r'-----END [^-]+-----'), '')
+      .replaceAll(RegExp(r'\s+'), '');
+  try {
+    final der = base64.decode(base64.normalize(b64));
+    // Already PKCS#8 P-256 (138 bytes, 30 81 87 02 01 00 …).
+    if (der.length == 138 &&
+        der[0] == 0x30 &&
+        der[1] == 0x81 &&
+        der[2] == 0x87) {
+      return base64.encode(der);
+    }
+    // SEC1 as generated here / by openssl ec: 30 77 02 01 01
+    // 04 20 <scalar:32> a0 0a … a1 44 03 42 00 04 <point:64>.
+    if (der.length == 121 &&
+        der[0] == 0x30 &&
+        der[1] == 0x77 &&
+        der[5] == 0x04 &&
+        der[6] == 0x20 &&
+        der[56] == 0x04) {
+      return base64.encode([
+        ..._hexBytes(
+          '308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420',
+        ),
+        ...der.sublist(7, 39),
+        ..._hexBytes('a14403420004'),
+        ...der.sublist(57, 121),
+      ]);
+    }
+  } catch (_) {}
+  return b64;
+}
 
 /// Parses the final registration response. Kept pure so the flat
 /// and result-wrapped response shapes are unit-testable without
@@ -1001,17 +1250,24 @@ MasqueAccount? parseMasqueRegistration(
     // a bare IPv6 ending in :0 is an address, not host:port.
     final parsedEp = parseWarpEndpoint(ep);
     if (parsedEp.port == 0) ep = parsedEp.host;
+    final v6Host = _cleanAddr(warpEndpointHost('${endpoint['v6'] ?? ''}'));
     final account = MasqueAccount(
       privateKey: privateKeyDerB64,
+      // Endpoint public key: PEM SPKI from the API, stored as
+      // bare base64 DER — the exact bytes Xray pins against
+      // the leaf certificate's RawSubjectPublicKeyInfo.
       endpointPublicKey: _stripPem('${peer['public_key']}'),
-      addressV4: '${addrs['v4']}',
-      addressV6: '${addrs['v6'] ?? ''}',
+      addressV4: _cleanAddr('${addrs['v4']}'),
+      addressV6: _cleanAddr('${addrs['v6'] ?? ''}'),
       endpoint: ep,
+      endpointV6: v6Host.contains(':') ? v6Host : '',
       accountId: '${j['id'] ?? ''}',
       token: token.isNotEmpty ? token : '${j['token'] ?? ''}',
+      warpEnabled: j['warp_enabled'] == true,
     );
-    if (account.endpointPublicKey.isEmpty || account.addressV4.isEmpty)
+    if (account.endpointPublicKey.isEmpty || account.addressV4.isEmpty) {
       return null;
+    }
     return account;
   } catch (_) {
     return null;
@@ -1120,11 +1376,24 @@ Future<MasqueAccount?> registerMasque({void Function(String)? log}) async {
     );
     final account = parseMasqueRegistration(
       fin ?? enabled,
-      privateKeyDerB64: key.privateKeyDerB64,
+      privateKeyDerB64: key.privateKeyPkcs8B64,
       token: token,
     );
-    if (account == null)
+    if (account == null) {
       log?.call('MASQUE registration failed: final config was incomplete');
+      return null;
+    }
+    if (!account.warpEnabled && enabled['warp_enabled'] != true) {
+      log?.call(
+        'MASQUE registration failed: Cloudflare did not enable WARP for this device',
+      );
+      return null;
+    }
+    log?.call(
+      'MASQUE: identity enrolled and warp_enabled '
+      '(endpoint ${account.endpoint}'
+      '${account.endpointV6.isEmpty ? '' : ', IPv6 ${account.endpointV6}'})',
+    );
     return account;
   } catch (e) {
     log?.call('MASQUE registration failed: ${e.runtimeType}');
@@ -1166,8 +1435,10 @@ String masqueConfigJson(
           'method': 'masque',
           'masqueSettings': {
             'warp': {
-              'privateKey': a.privateKey,
-              'publicKey': a.endpointPublicKey,
+              // PKCS#8 for Xray's transport; saved SEC1 keys
+              // are rewrapped here (see masquePrivateKeyPkcs8B64).
+              'privateKey': masquePrivateKeyPkcs8B64(a.privateKey),
+              'publicKey': _stripPem(a.endpointPublicKey),
               'address': [
                 '${_cleanAddr(a.addressV4)}/32',
                 if (_cleanAddr(a.addressV6).isNotEmpty)
@@ -1225,12 +1496,27 @@ String masqueConfigJson(
   });
 }
 
-/// MASQUE H2 ports that complete the handshake on the consumer
-/// edge (Xray docs). Hosts: ONLY 162.159.198.2 (+ the registered
-/// endpoint when it differs, + .10 late). The old list tried
-/// .1/.3/.4, which serve a different certificate and always
-/// fail the public-key pin — phone log 2026-12-22 burned half
-/// its attempts on hosts that could never connect.
+/// MASQUE consumer edge (usque/Hiddify defaults): HTTP/2
+/// over TCP on 162.159.198.2 (the whole 198.0/24 answers H2
+/// except .1, which is a plain CDN edge on TCP), HTTP/3 over
+/// QUIC on 162.159.198.1/.2; IPv6 2606:4700:103::1 (H3) and
+/// ::2 (H2). Ports 443/500/1701/4443/4500/8095/8443. The
+/// registered endpoint from the API is the H3 host (.1) —
+/// the old list dialed it as H2 second, where it can never
+/// complete MASQUE; it now enters as H3. Extra H2 hosts
+/// (.3/.4/.10, 199.2) ride late: same pinned endpoint key,
+/// different anycast addresses when .2 is filtered.
+const kMasqueH2Hosts = [
+  '162.159.198.2',
+  '162.159.198.10',
+  '162.159.198.3',
+  '162.159.198.4',
+  '162.159.199.2',
+];
+const kMasquePorts = [443, 8443, 8095, 4443, 500, 1701, 4500];
+const kMasqueH2HostV6 = '2606:4700:103::2';
+const kMasqueH3HostV6 = '2606:4700:103::1';
+
 List<String> masqueCandidateConfigs(
   MasqueAccount a, {
   WarpOptions options = const WarpOptions(),
@@ -1241,31 +1527,58 @@ List<String> masqueCandidateConfigs(
     if (seen.add(cfg)) out.add(cfg);
   }
 
-  add(masqueConfigJson(a, options: options));
-  final ep = a.endpoint.trim();
-  if (ep.isNotEmpty && ep != '162.159.198.2') {
-    final host = warpEndpointHost(ep);
-    if (host.isNotEmpty) {
-      add(masqueConfigJson(a, address: host, options: options));
-    }
-  }
+  add(masqueConfigJson(a, options: options)); // H2 .2:443
   add(masqueConfigJson(a, port: 8443, options: options));
   add(masqueConfigJson(a, fragment: true, options: options));
   add(masqueConfigJson(a, port: 8095, options: options));
   add(masqueConfigJson(a, port: 4443, options: options));
+  // Registered endpoint: H3 host from the API (.1 by
+  // default); a non-standard registered host also gets H2.
+  final epHost = warpEndpointHost(a.endpoint.trim());
+  if (epHost.isNotEmpty && epHost != '162.159.198.2') {
+    add(masqueConfigJson(a, address: epHost, h3: true, options: options));
+    if (epHost != '162.159.198.1') {
+      add(masqueConfigJson(a, address: epHost, options: options));
+    }
+  }
+  add(
+    masqueConfigJson(a, address: '162.159.198.1', h3: true, options: options),
+  );
+  add(masqueConfigJson(a, h3: true, options: options)); // H3 .2:443
   add(masqueConfigJson(a, port: 500, options: options));
   add(masqueConfigJson(a, port: 1701, options: options));
   add(masqueConfigJson(a, port: 4500, options: options));
-  add(masqueConfigJson(a, h3: true, options: options));
-  add(masqueConfigJson(a, address: '162.159.198.10', options: options));
+  // IPv6: registered host first, then the known 103:: pair.
+  if (a.endpointV6.isNotEmpty) {
+    add(masqueConfigJson(a, address: a.endpointV6, h3: true, options: options));
+  }
+  add(masqueConfigJson(a, address: kMasqueH2HostV6, options: options)); // H2 v6
   add(
-    masqueConfigJson(
-      a,
-      address: '162.159.198.10',
-      port: 8443,
-      options: options,
-    ),
+    masqueConfigJson(a, address: kMasqueH3HostV6, h3: true, options: options),
   );
+  add(
+    masqueConfigJson(a, address: kMasqueH2HostV6, port: 8443, options: options),
+  );
+  // Extra H2 anycast hosts, then alt ports on the best ones.
+  for (final host in kMasqueH2Hosts.skip(1)) {
+    add(masqueConfigJson(a, address: host, options: options));
+  }
+  for (final host in kMasqueH2Hosts.skip(1).take(2)) {
+    add(masqueConfigJson(a, address: host, port: 8443, options: options));
+    add(masqueConfigJson(a, address: host, port: 8095, options: options));
+  }
+  // H3 alt ports (UDP 443 is often blocked; the others ride).
+  for (final port in const [8443, 8095, 4443, 500, 1701, 4500]) {
+    add(
+      masqueConfigJson(
+        a,
+        address: '162.159.198.1',
+        port: port,
+        h3: true,
+        options: options,
+      ),
+    );
+  }
   return out;
 }
 
@@ -1357,7 +1670,7 @@ String warpCandidateLabel(String cfgJson) {
             ((ss['tlsSettings'] as Map)['alpn'] as List).first as String;
         final frag = ss['finalmask'] != null && alpn == 'h2';
         return 'MASQUE ${alpn.toUpperCase()}${frag ? '+fragment' : ''} '
-            '${s['address']}:${s['port']}';
+            '${formatWarpEndpoint('${s['address']}', (s['port'] as num).toInt())}';
       }
     }
   } catch (_) {}
@@ -1403,10 +1716,16 @@ const _blake2sSigma = [
 
 int _rotr32(int x, int n) => ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF;
 
-/// BLAKE2s-256 (RFC 7693), unkeyed or keyed (key <= 32 bytes).
-Uint8List blake2s256(List<int> data, {List<int> key = const []}) {
+/// BLAKE2s (RFC 7693), unkeyed or keyed (key <= 32 bytes),
+/// [outLen] 16 or 32. The digest length is part of the
+/// parameter block: a 16-byte digest is NOT a truncation of
+/// the 32-byte one. WireGuard's MAC is Keyed-BLAKE2s(…, 16);
+/// truncating a 256-bit digest made every probe packet fail
+/// mac1 verification and the responder silently drop it
+/// (phone log 2026-12-22: 0/28 answered).
+Uint8List blake2s(List<int> data, {List<int> key = const [], int outLen = 32}) {
   final h = [..._blake2sIv];
-  h[0] ^= 0x01010000 ^ (key.length << 8) ^ 32;
+  h[0] ^= 0x01010000 ^ (key.length << 8) ^ outLen;
   final blocks = <Uint8List>[];
   var input = Uint8List.fromList(data);
   if (key.isNotEmpty) {
@@ -1466,16 +1785,18 @@ Uint8List blake2s256(List<int> data, {List<int> key = const []}) {
     if (isLast) break;
     offset += 64;
   }
-  final out = Uint8List(32);
-  for (var i = 0; i < 8; i++) {
-    ByteData.sublistView(
-      out,
-      i * 4,
-      i * 4 + 4,
-    ).setUint32(0, h[i], Endian.little);
+  final out = Uint8List(outLen);
+  for (var i = 0; i * 4 < outLen; i++) {
+    final word = ByteData(4)..setUint32(0, h[i], Endian.little);
+    final n = outLen - i * 4 > 4 ? 4 : outLen - i * 4;
+    out.setRange(i * 4, i * 4 + n, word.buffer.asUint8List());
   }
   return out;
 }
+
+/// BLAKE2s-256 (WireGuard HASH).
+Uint8List blake2s256(List<int> data, {List<int> key = const []}) =>
+    blake2s(data, key: key);
 
 Uint8List _hmacBlake2s(List<int> key, List<int> data) {
   final k = key.length > 32 ? blake2s256(key) : Uint8List.fromList(key);
@@ -1498,6 +1819,10 @@ Uint8List _hmacBlake2s(List<int> key, List<int> data) {
   final out2 = _hmacBlake2s(temp, [...out1, 0x02]);
   return (out1, out2);
 }
+
+/// WireGuard KDF1: ck' = HMAC(HMAC(ck, input), 0x01).
+List<int> _wgKdf1(List<int> ck, List<int> input) =>
+    _hmacBlake2s(_hmacBlake2s(ck, input), [0x01]);
 
 int _rotl32(int x, int n) => ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF;
 
@@ -1650,6 +1975,12 @@ Uint8List warpHandshakeInitiation(
   ]);
   hash = blake2s256([...hash, ...peerPub]);
   hash = blake2s256([...hash, ...ephPub]);
+  // Noise "e" token also mixes the ephemeral public key into
+  // the chaining key (WireGuard protocol, first message:
+  // temp = HMAC(ck, ephemeral); ck = HMAC(temp, 0x1)). The
+  // old probe skipped this, so encrypted_static never
+  // decrypted on the responder — silent drop, 0/28.
+  ck = Uint8List.fromList(_wgKdf1(ck, ephPub));
   final (ck1, k1) = _wgKdf2(ck, x25519Dh(ephPriv, Uint8List.fromList(peerPub)));
   ck = Uint8List.fromList(ck1);
   final nonce = Uint8List(12);
@@ -1670,7 +2001,7 @@ Uint8List warpHandshakeInitiation(
     ts,
     8,
     12,
-  ).setUint32(0, (t.millisecond % 1000) * 1000000, Endian.big);
+  ).setUint32(0, (t.millisecond * 1000 + t.microsecond) * 1000, Endian.big);
   final encTs = chachaPolyEncrypt(k2, nonce, ts, hash);
 
   final reserved = account.reserved.length == 3
@@ -1687,51 +2018,114 @@ Uint8List warpHandshakeInitiation(
     ..add(encStatic)
     ..add(encTs);
   final mac1Key = blake2s256([...utf8.encode('mac1----'), ...peerPub]);
-  final mac1 = blake2s256(packet.toBytes(), key: mac1Key).sublist(0, 16);
+  // MAC(key, input) = Keyed-BLAKE2s(key, input, 16) — a
+  // 16-byte digest, not the first half of a 32-byte one.
+  final mac1 = blake2s(packet.toBytes(), key: mac1Key, outLen: 16);
   packet
     ..add(mac1)
     ..add(Uint8List(16)); // mac2: no cookie yet
   return packet.toBytes();
 }
 
-/// True when [data] is a WireGuard handshake response or cookie
-/// reply (the endpoint answered our initiation).
-bool isWarpHandshakeReply(List<int> data) =>
-    data.length >= 4 && (data[0] == 2 || data[0] == 3);
+/// True when [data] is a WireGuard handshake response
+/// (type 2, 92 bytes) or cookie reply (type 3, 64 bytes)
+/// addressed to [senderIndex] when given. Length + receiver
+/// index are checked so stray UDP noise cannot promote a
+/// dead endpoint.
+bool isWarpHandshakeReply(List<int> data, {int? senderIndex}) {
+  if (data.length < 12) return false;
+  final type = data[0];
+  if (type == 2 && data.length != 92) return false;
+  if (type == 3 && data.length != 64) return false;
+  if (type != 2 && type != 3) return false;
+  if (senderIndex != null) {
+    final receiver = ByteData.sublistView(
+      Uint8List.fromList(data),
+      8,
+      12,
+    ).getUint32(0, Endian.little);
+    if (receiver != senderIndex) return false;
+  }
+  return true;
+}
 
-/// Probes WireGuard [endpoints] in parallel with real handshake
-/// initiations. Returns the endpoints that answered, in input
-/// order. Bounded: at most [maxEndpoints], one [timeout] total.
+/// Probes WireGuard [endpoints] in parallel with real
+/// handshake initiations. Returns the endpoints that
+/// answered, in input order. Bounded: at most
+/// [maxEndpoints], one [timeout] total.
+///
+/// Each endpoint gets its OWN initiation (fresh ephemeral,
+/// sender index, strictly increasing TAI64N timestamp): the
+/// responder discards timestamps <= the greatest seen for
+/// this static key, so spraying one identical packet at
+/// many anycast addresses that land on the same server made
+/// all but the first look dead. Handshake-answered proves
+/// the endpoint accepts this identity; it is NOT
+/// traffic-proven — the engine still proves real traffic.
 Future<List<String>> probeWarpEndpoints(
   WarpAccount account,
   List<String> endpoints, {
   Duration timeout = const Duration(milliseconds: 2500),
-  int maxEndpoints = 28,
+  int maxEndpoints = 40,
   void Function(String)? log,
 }) async {
   final targets = endpoints.take(maxEndpoints).toList();
   if (targets.isEmpty) return const [];
-  Uint8List packet;
+  if (!account.warpEnabled && account.accountId != 'internal') {
+    log?.call(
+      'WARP probe: saved identity has no confirmed warp_enabled '
+      '(registered before the enable fix, or enable failed); '
+      'handshake may answer but traffic will not — re-register if all candidates fail',
+    );
+  }
+  final baseIndex = 0xA61CE000 + Random.secure().nextInt(0x1000);
+  // Timestamps end at "now" and increase per endpoint, so no
+  // probe packet is future-dated against the core's own
+  // handshake that follows.
+  final baseTime = DateTime.now().subtract(
+    Duration(milliseconds: targets.length),
+  );
+  List<Uint8List> packets;
   try {
-    packet = await Isolate.run(() => warpHandshakeInitiation(account));
+    packets = await Isolate.run(
+      () => [
+        for (var i = 0; i < targets.length; i++)
+          warpHandshakeInitiation(
+            account,
+            senderIndex: baseIndex + i,
+            now: baseTime.add(Duration(milliseconds: i)),
+          ),
+      ],
+    );
   } catch (e) {
     log?.call('WARP probe: could not build handshake (${e.runtimeType})');
     return const [];
   }
   final answered = <String>{};
+  var socketErrors = 0;
   final sockets = <RawDatagramSocket>[];
   try {
     await Future.wait([
-      for (final ep in targets)
+      for (var i = 0; i < targets.length; i++)
         () async {
+          final ep = targets[i];
+          final packet = packets[i];
+          final senderIndex = baseIndex + i;
           final parsed = parseWarpEndpoint(ep);
           final port = parsed.port ?? 2408;
           try {
             final addrs = await InternetAddress.lookup(parsed.host)
                 .timeout(timeout);
             if (addrs.isEmpty) return;
+            // Prefer the family the endpoint names: a bracketed
+            // IPv6 host must not silently become IPv4.
+            final wantV6 = parsed.host.contains(':');
             final addr = addrs.firstWhere(
-              (a) => a.type == InternetAddressType.IPv4,
+              (a) =>
+                  a.type ==
+                  (wantV6
+                      ? InternetAddressType.IPv6
+                      : InternetAddressType.IPv4),
               orElse: () => addrs.first,
             );
             final socket = await RawDatagramSocket.bind(
@@ -1742,23 +2136,47 @@ Future<List<String>> probeWarpEndpoints(
             );
             sockets.add(socket);
             final done = socket
+                .handleError((Object _) {
+                  socketErrors++;
+                })
                 .where((e) => e == RawSocketEvent.read)
                 .map((_) => socket.receive())
-                .where((d) => d != null && isWarpHandshakeReply(d.data))
+                .where(
+                  (d) =>
+                      d != null &&
+                      d.port == port &&
+                      d.address.address == addr.address &&
+                      isWarpHandshakeReply(d.data, senderIndex: senderIndex),
+                )
                 .first
                 .timeout(timeout, onTimeout: () => null);
-            socket.send(packet, addr, port);
-            // One resend halfway: UDP loss must not bury a live
-            // endpoint, but the probe stays bounded.
-            Timer(timeout ~/ 2, () {
+            var replied = false;
+            if (socket.send(packet, addr, port) == 0) socketErrors++;
+            // One resend halfway with a FRESH packet (new
+            // timestamp): resending the identical initiation
+            // is a replay the responder discards if the first
+            // copy arrived. Built lazily on the timer.
+            Timer(timeout ~/ 2, () async {
+              if (replied) return;
               try {
-                socket.send(packet, addr, port);
+                final retry = await Isolate.run(
+                  () => warpHandshakeInitiation(
+                    account,
+                    senderIndex: senderIndex,
+                    now: DateTime.now(),
+                  ),
+                );
+                if (socket.send(retry, addr, port) == 0) socketErrors++;
               } catch (_) {}
             });
-            if (await done != null) answered.add(ep);
+            if (await done != null) {
+              replied = true;
+              answered.add(ep);
+            }
           } catch (_) {
-            // Unresolvable / unbindable endpoint: not answered,
-            // stays in the candidate line regardless.
+            // Unresolvable / unbindable / send-blocked endpoint:
+            // not answered, stays in the candidate line.
+            socketErrors++;
           }
         }(),
     ]);
@@ -1772,50 +2190,99 @@ Future<List<String>> probeWarpEndpoints(
       if (answered.contains(ep)) ep,
   ];
   log?.call(
-    'WARP probe: ${out.length}/${targets.length} WireGuard endpoints answered the handshake'
+    'WARP probe: ${out.length}/${targets.length} WireGuard endpoints '
+    'handshake-answered (identity accepted; not traffic-proven)'
+    '${socketErrors > 0 ? ', $socketErrors socket/send errors (local UDP blocked?)' : ''}'
     '${out.isEmpty ? '' : ' (${out.take(4).join(', ')})'}',
   );
   return out;
 }
 
-/// Probes MASQUE endpoints with a TLS handshake (SNI + h2 ALPN,
-/// certificate not verified: the core pins the public key, the
-/// probe only proves reachability). Returns 'host:port' strings
-/// that answered, in input order.
+/// Extra MASQUE endpoints probed alongside the caller's list
+/// (the store passes four .2 ports): the H2 anycast hosts,
+/// IPv6 pair and alt ports, so promotion can lift a working
+/// host the caller did not name. Returned strings match
+/// [warpCandidateLabel] endpoint tokens (IPv6 bracketed).
+const kMasqueProbeEndpoints = <({String host, int port})>[
+  (host: '162.159.198.2', port: 500),
+  (host: '162.159.198.2', port: 1701),
+  (host: '162.159.198.2', port: 4500),
+  (host: '162.159.198.10', port: 443),
+  (host: '162.159.198.3', port: 443),
+  (host: '162.159.198.4', port: 443),
+  (host: '162.159.199.2', port: 443),
+  (host: kMasqueH2HostV6, port: 443),
+  (host: kMasqueH2HostV6, port: 8443),
+];
+
+/// Probes MASQUE endpoints: TCP connect, then a TLS
+/// handshake (SNI + h2 ALPN, certificate not verified — the
+/// core pins the public key). The edge requires a client
+/// certificate, so a bare probe often ends in a TLS alert
+/// (certificate_required) even on a healthy endpoint: that
+/// is classified TCP-answered/TLS-alert, still promoted,
+/// and logged distinctly from TLS-answered. Neither is
+/// traffic-proven. Returns 'host:port' (IPv6 bracketed)
+/// strings that answered at least TCP, TLS-answered first
+/// within input order.
 Future<List<String>> probeMasqueEndpoints(
   List<({String host, int port})> endpoints, {
   Duration timeout = const Duration(milliseconds: 2500),
+  bool includeExtras = true,
   void Function(String)? log,
 }) async {
-  final answered = <String>{};
+  final targets = <({String host, int port})>[];
+  final seen = <String>{};
+  for (final ep in [
+    ...endpoints,
+    if (includeExtras) ...kMasqueProbeEndpoints,
+  ]) {
+    if (seen.add(formatWarpEndpoint(ep.host, ep.port))) targets.add(ep);
+  }
+  final tlsAnswered = <String>{};
+  final tcpOnly = <String>{};
   await Future.wait([
-    for (final ep in endpoints)
+    for (final ep in targets)
       () async {
+        final label = formatWarpEndpoint(ep.host, ep.port);
         Socket? raw;
         try {
           raw = await Socket.connect(ep.host, ep.port, timeout: timeout);
-          final secure = await SecureSocket.secure(
-            raw,
-            host: 'consumer-masque.cloudflareclient.com',
-            supportedProtocols: ['h2'],
-            onBadCertificate: (_) => true,
-          ).timeout(timeout);
-          answered.add('${ep.host}:${ep.port}');
-          secure.destroy();
+          try {
+            final secure = await SecureSocket.secure(
+              raw,
+              host: 'consumer-masque.cloudflareclient.com',
+              supportedProtocols: ['h2'],
+              onBadCertificate: (_) => true,
+            ).timeout(timeout);
+            tlsAnswered.add(label);
+            secure.destroy();
+          } catch (_) {
+            // TCP answered; TLS alerted/timed out (client-cert
+            // requirement or SNI filtering). Still a live edge.
+            tcpOnly.add(label);
+          }
           raw = null;
         } catch (_) {
-          // Filtered/refused: stays in line, just not promoted.
+          // No TCP answer: filtered/refused. Stays in line.
         } finally {
           raw?.destroy();
         }
       }(),
   ]);
   final out = [
-    for (final ep in endpoints)
-      if (answered.contains('${ep.host}:${ep.port}')) '${ep.host}:${ep.port}',
+    for (final ep in targets)
+      if (tlsAnswered.contains(formatWarpEndpoint(ep.host, ep.port)))
+        formatWarpEndpoint(ep.host, ep.port),
+    for (final ep in targets)
+      if (tcpOnly.contains(formatWarpEndpoint(ep.host, ep.port)))
+        formatWarpEndpoint(ep.host, ep.port),
   ];
   log?.call(
-    'WARP probe: ${out.length}/${endpoints.length} MASQUE endpoints answered TLS'
+    'WARP probe: ${tlsAnswered.length}/${targets.length} MASQUE endpoints '
+    'TLS-answered, ${tcpOnly.length} TCP-answered only '
+    '(TLS alert — client cert required, or SNI filtered; '
+    'neither is traffic-proven)'
     '${out.isEmpty ? '' : ' (${out.take(4).join(', ')})'}',
   );
   return out;

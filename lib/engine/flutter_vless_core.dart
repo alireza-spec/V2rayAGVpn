@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_vless/flutter_vless.dart';
 
+import 'native.dart';
 import 'vpn_core.dart';
 
 /// This app's own package. In Psiphon VPN mode it MUST be in
@@ -172,6 +173,25 @@ String? hardenPsiphonSocksConfig(String config) {
 /// Adapter for the flutter_vless plugin. Method names follow the
 /// flutter_v2ray family of plugins. If your installed version differs,
 /// this is the ONLY file to adjust.
+/// Plugin remark decoding mangles raw (non-percent-encoded)
+/// UTF-8 fragments: 'CF中转_x' arrived as 'CF���_x' in phone
+/// logs. Re-derive the remark from the link fragment as UTF-8
+/// whenever the plugin's version contains replacement chars.
+String repairRemark(String link, String pluginRemark) {
+  if (!pluginRemark.contains('\uFFFD')) return pluginRemark;
+  final hash = link.lastIndexOf('#');
+  if (hash < 0 || hash + 1 >= link.length) return pluginRemark;
+  var frag = link.substring(hash + 1);
+  try {
+    frag = Uri.decodeComponent(frag);
+  } catch (_) {
+    try {
+      frag = utf8.decode(frag.codeUnits);
+    } catch (_) {}
+  }
+  return frag.trim().isEmpty ? pluginRemark : frag;
+}
+
 class FlutterVlessCore implements VpnCore {
   final _ctrl = StreamController<CoreStatus>.broadcast();
   late final FlutterVless _v = FlutterVless(
@@ -220,7 +240,7 @@ class FlutterVlessCore implements VpnCore {
     try {
       final u = FlutterVless.parseFromURL(link);
       return ParsedConfig(
-        u.remark,
+        repairRemark(link, u.remark),
         _injectLinkParams(link, u.getFullConfiguration()),
       );
     } catch (_) {
@@ -308,6 +328,15 @@ class FlutterVlessCore implements VpnCore {
   }
 
   Future<int> _delayOnce(String config, String url, Duration timeout) async {
+    // Own throwaway-core measurement first (see Native.realDelay):
+    // bounded, cancellable by deadline, never queues behind an
+    // abandoned job, and never disturbs a live session (own UID
+    // is excluded from the TUN; disconnected it dials direct).
+    final own = await Native.realDelay(config, url, timeout);
+    if (own != null) {
+      if (own == -2) _err = 'delay test timed out (unknown)';
+      return own;
+    }
     try {
       return await _v.getServerDelay(config: config, url: url).timeout(timeout);
     } on TimeoutException {
@@ -347,6 +376,13 @@ class FlutterVlessCore implements VpnCore {
     // through Psiphon instead of raw UDP into a TCP-only
     // SOCKS listener. Every other config (normal V2Ray, combo
     // chained through Psiphon, proxy-only) is unchanged.
+    // Re-assert the notification icon on every start: the plugin
+    // keeps it in a static set by initializeVless, which is lost
+    // on process restart / init race and fell back to the generic
+    // 'i' icon on the phone. initializeVless is idempotent.
+    try {
+      await init();
+    } catch (_) {}
     final hardened = proxyOnly ? null : hardenPsiphonSocksConfig(config);
     if (hardened != null) {
       await _v.startVless(

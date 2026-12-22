@@ -59,7 +59,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.26';
+const kAppVersion = '10.1.27';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -4604,6 +4604,16 @@ class Store extends ChangeNotifier {
       masqueAccount = await registerMasque(log: log);
       if (masqueAccount != null) log('WARP: MASQUE identity registered');
     }
+    // Saved identity from before warp_enabled was set at
+    // registration is disabled server-side and tokenless: it can
+    // never connect. Treat as missing so first connect registers
+    // an enabled identity instead of burning all rounds on it.
+    if (warpAccount != null &&
+        !warpAccount!.warpEnabled &&
+        !options.hasInternal) {
+      log('WARP: saved identity was never enabled; registering a fresh one');
+      warpAccount = null;
+    }
     if (warpAccount == null && !options.hasInternal) {
       log('WARP: registering WireGuard identity');
       warpAccount = await registerWarp(log: log);
@@ -5727,7 +5737,7 @@ class Store extends ChangeNotifier {
     // every config gets a final verdict: ms, failed, or
     // timeout. The raw parsed config is tested; the batch
     // sanitizes routing/DNS for the measurement itself.
-    await engine.testRealDelayBatch(
+    final batchResults = await engine.testRealDelayBatch(
       ordered,
       configOf: (l) =>
           l.startsWith('json:') ? decodeJsonLink(l) : core.parse(l)?.config,
@@ -5759,6 +5769,12 @@ class Store extends ChangeNotifier {
         notifyListeners();
       },
     );
+    // Counts from the batch's final verdicts, not onResult
+    // tallies: cancelled-before-retry timeouts and untested
+    // configs were dropped by the tally (0/0/0 phone log).
+    verified = batchResults.where((r) => r.verdict == RealDelayVerdict.ok).length;
+    failed = batchResults.where((r) => r.verdict == RealDelayVerdict.failed).length;
+    timedOut = batchResults.where((r) => r.verdict == RealDelayVerdict.timeout).length;
     if (failed > 0 || verified > 0 || timedOut > 0) save();
     testing = false;
     notifyListeners();

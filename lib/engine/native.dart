@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -17,6 +18,36 @@ class Native {
   static Future<bool?> vpnActive() async {
     try {
       return await _c.invokeMethod<bool>('vpnActive');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Own real-delay measurement (MainActivity): throwaway Xray
+  /// core on a free SOCKS port + HTTP through it, hard deadline,
+  /// process always destroyed. Returns ms > 0, -1 failed,
+  /// -2 timeout, or null when the native side is unavailable
+  /// (caller may fall back). Replaces flutter_vless
+  /// getServerDelay, whose single-thread executor queued every
+  /// call behind abandoned 20-retry jobs: one blackholed config
+  /// made every later config time out at exactly the Dart
+  /// deadline, including known-good ones (phone log 2026-12-22).
+  static Future<int?> realDelay(
+    String config,
+    String url,
+    Duration timeout,
+  ) async {
+    try {
+      final r = await _c
+          .invokeMethod<int>('realDelay', {
+            'config': config,
+            'url': url,
+            'timeoutMs': timeout.inMilliseconds,
+          })
+          .timeout(timeout + const Duration(seconds: 3));
+      return r;
+    } on TimeoutException {
+      return -2;
     } catch (_) {
       return null;
     }

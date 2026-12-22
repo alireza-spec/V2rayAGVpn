@@ -189,7 +189,10 @@ String delayTestConfig(String cfg) {
     };
     final oldDns = d['dns'];
     d['dns'] = {
-      'servers': ['localhost'],
+      // Same resolver shape as a connected config: TCP DNS first
+      // (localhost-only left server-hostname resolution to the
+      // filtered system resolver and every delay timed out).
+      'servers': ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost'],
       'queryStrategy': 'UseIPv4',
       if (oldDns is Map && oldDns['hosts'] != null) 'hosts': oldDns['hosts'],
     };
@@ -227,7 +230,7 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
   String url = 'http://cp.cloudflare.com/',
   Duration perConfig = const Duration(seconds: 10),
   Duration retryTimeout = const Duration(seconds: 6),
-  Duration drainWait = const Duration(seconds: 5),
+  Duration drainWait = Duration.zero,
   bool Function()? cancelled,
   void Function(int done, int total)? onProgress,
   void Function(T item, RealDelayResult result)? onResult,
@@ -283,8 +286,23 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
     log?.call('Real delay ${labelOf(item)}: ${r.label} (retry)');
     onResult?.call(item, r);
   }
+  for (final i in timedOut) {
+    if (results[i] == null) {
+      // Cancelled before the retry: the first-pass timeout is a
+      // measured verdict, count/report it instead of dropping it
+      // (phone log: '0 verified, 0 failed, 0 timeout' after 3
+      // timeouts because pending retries vanished on cancel).
+      final r = RealDelayResult(-2, RealDelayVerdict.timeout);
+      results[i] = r;
+      onResult?.call(items[i], r);
+    }
+  }
   for (var i = 0; i < items.length; i++) {
-    results[i] ??= const RealDelayResult(-2, RealDelayVerdict.cancelled);
+    if (results[i] == null) {
+      final r = RealDelayResult(-2, RealDelayVerdict.cancelled);
+      results[i] = r;
+      onResult?.call(items[i], r);
+    }
   }
   final ok = results.where((r) => r!.verdict == RealDelayVerdict.ok).length;
   final failed = results
@@ -293,8 +311,12 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
   final timeout = results
       .where((r) => r!.verdict == RealDelayVerdict.timeout)
       .length;
+  final cancelledCount = results
+      .where((r) => r!.verdict == RealDelayVerdict.cancelled)
+      .length;
   log?.call(
-    'Real test finished: $ok verified, $failed failed, $timeout timeout',
+    'Real test finished: $ok verified, $failed failed, $timeout timeout'
+    '${cancelledCount > 0 ? ', $cancelledCount not tested (cancelled)' : ''}',
   );
   return [for (final r in results) r!];
 }
@@ -438,8 +460,8 @@ bool configLooksValid(String cfg) {
   }
 }
 
-/// v10.1.6: the server host of a share link, for server-side geo
-/// (see _lookupServerGeo). vmess links carry base64 JSON; the
+/// The server host of a share link, for display and testing.
+/// vmess links carry base64 JSON; the
 /// rest parse as URLs.
 String? serverHostFromLink(String link) {
   try {
@@ -728,8 +750,8 @@ String leakVerdict({required bool connected, String? realIp, String? exitIp}) {
   return r == e ? 'leak_warn' : 'leak_ok';
 }
 
-/// v10.1.6: shared geo-body parser for _lookupIp and
-/// _lookupServerGeo. JSON sources carry city/country; plain-IP
+/// Shared geo-body parser for the tunnel exit lookup.
+/// JSON sources carry city/country; plain-IP
 /// sources answer the IP only. A failure status is never an
 /// answer (it would otherwise poison the card with an empty
 /// location).
@@ -753,6 +775,139 @@ Map<String, String>? parseGeoBody(String body) {
   if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(plain))
     return {'ip': plain, 'loc': '', 'cc': ''};
   return null;
+}
+
+String _geoMode(Iterable<String> xs) {
+  final counts = <String, int>{};
+  var best = '';
+  var bestN = 0;
+  for (final x in xs) {
+    final n = (counts[x] ?? 0) + 1;
+    counts[x] = n;
+    if (n > bestN) {
+      best = x;
+      bestN = n;
+    }
+  }
+  return best;
+}
+
+/// Exit-location consensus over independent geo sources, all
+/// fetched THROUGH the tunnel. A location is shown only when at
+/// least two sources agree on the country and they form a strict
+/// majority of the located answers: one source can be routed
+/// direct by a config's own rules (Iran-direct, geo rules) and
+/// then reports the phone's real city — Tehran for a Turkish
+/// tunnel was exactly that shape of wrong answer, and a single
+/// first-answer-wins lookup had no way to notice. Disagreement,
+/// a tie, or a lone located answer is uncertain and returns
+/// null, so the card shows unknown instead of a wrong city.
+/// IP-only answers (no place) need two agreeing sources too.
+Map<String, String>? geoConsensus(List<Map<String, String>?> answers) {
+  final located = <Map<String, String>>[];
+  final plainIps = <String, int>{};
+  for (final a in answers) {
+    if (a == null) continue;
+    final ip = (a['ip'] ?? '').trim();
+    if (ip.isEmpty) continue;
+    final cc = (a['cc'] ?? '').trim().toLowerCase();
+    final loc = (a['loc'] ?? '').trim();
+    if (cc.length == 2 && loc.isNotEmpty) {
+      located.add({'ip': ip, 'loc': loc, 'cc': cc});
+    } else {
+      plainIps[ip] = (plainIps[ip] ?? 0) + 1;
+    }
+  }
+  if (located.isNotEmpty) {
+    final byCc = <String, List<Map<String, String>>>{};
+    for (final a in located) {
+      byCc.putIfAbsent(a['cc']!, () => []).add(a);
+    }
+    final groups = byCc.values.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final top = groups.first;
+    if (top.length < 2 || top.length * 2 <= located.length) return null;
+    return {
+      'ip': _geoMode(top.map((e) => e['ip']!)),
+      'loc': _geoMode(top.map((e) => e['loc']!)),
+      'cc': top.first['cc']!,
+    };
+  }
+  String? best;
+  var bestN = 0;
+  var tie = false;
+  plainIps.forEach((ip, n) {
+    if (n > bestN) {
+      best = ip;
+      bestN = n;
+      tie = false;
+    } else if (n == bestN) {
+      tie = true;
+    }
+  });
+  if (best == null || bestN < 2 || tie) return null;
+  return {'ip': best!, 'loc': '', 'cc': ''};
+}
+
+/// Body of a raw HTTP/1.1 response (the SOCKS geo path speaks
+/// HTTP itself, there is no HttpClient over SOCKS). Only a 200
+/// counts; chunked and content-length bodies are both decoded.
+/// Null on anything malformed — never guess at a partial body.
+String? httpBodyFromResponse(List<int> bytes) {
+  final headEnd = _indexOfDoubleCrlf(bytes);
+  if (headEnd < 0) return null;
+  final head = utf8.decode(bytes.sublist(0, headEnd), allowMalformed: true);
+  final lines = head.split('\r\n');
+  if (lines.isEmpty || !lines.first.contains(' 200')) return null;
+  final headers = <String, String>{};
+  for (final line in lines.skip(1)) {
+    final i = line.indexOf(':');
+    if (i > 0) {
+      headers[line.substring(0, i).trim().toLowerCase()] =
+          line.substring(i + 1).trim().toLowerCase();
+    }
+  }
+  var body = bytes.sublist(headEnd + 4);
+  if ((headers['transfer-encoding'] ?? '').contains('chunked')) {
+    final out = <int>[];
+    var pos = 0;
+    while (true) {
+      final eol = _indexOfCrlf(body, pos);
+      if (eol < 0) return null;
+      final size = int.tryParse(
+        utf8.decode(body.sublist(pos, eol)).trim().split(';').first,
+        radix: 16,
+      );
+      if (size == null) return null;
+      if (size == 0) break;
+      final start = eol + 2;
+      if (start + size > body.length) return null;
+      out.addAll(body.sublist(start, start + size));
+      pos = start + size + 2; // chunk + trailing CRLF
+      if (pos > body.length) return null;
+    }
+    body = out;
+  } else {
+    final len = int.tryParse(headers['content-length'] ?? '');
+    if (len != null && body.length > len) body = body.sublist(0, len);
+  }
+  return utf8.decode(body, allowMalformed: true);
+}
+
+int _indexOfCrlf(List<int> b, int from) {
+  for (var i = from; i + 1 < b.length; i++) {
+    if (b[i] == 13 && b[i + 1] == 10) return i;
+  }
+  return -1;
+}
+
+int _indexOfDoubleCrlf(List<int> b) {
+  for (var i = 0; i + 3 < b.length; i++) {
+    if (b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 // Compiled once: these run over multi-MB subscription bodies, and a
@@ -875,10 +1030,10 @@ class EngineState {
   // a flag emoji + name) so the button never has to parse text.
   final String? countryCode;
   final bool tunOk;
-  // v10.1.12: true only when exitIp was measured THROUGH the
-  // tunnel's local proxy. False when it is the server host's own
-  // IP from geo fallback — that must never pass a leak test or
-  // be labelled "exit IP".
+  // True only when exitIp was measured THROUGH the tunnel
+  // (local HTTP proxy or SOCKS, multi-source consensus). There
+  // is no server-host geo fallback any more: an unmeasured exit
+  // stays unknown and must never pass a leak test.
   final bool exitIpMeasured;
   // v1.0.7: true while the background geo lookup for the current
   // session is still running. The card shows a small spinner in
@@ -1545,6 +1700,13 @@ class PoolEngine {
         _emit();
       }
     } catch (_) {}
+    // No consensus yet: keep the saved card for now, but retry in
+    // the background so a stale saved location is replaced by a
+    // measured one as soon as the tunnel lookup can prove it.
+    if ((_loc ?? '').isEmpty || !_ipMeasured) {
+      final link = _restoredLink;
+      if (link != null && link.isNotEmpty) _refreshGeoInBackground(link);
+    }
     _refreshSub();
     return true;
   }
@@ -2180,27 +2342,25 @@ class PoolEngine {
   /// to the session that requested it: if a failover already moved
   /// to another server, the stale answer is dropped instead of
   /// overwriting the new session's location.
-  /// v10.1.6: the location is recorded AFTER the connection, from
-  /// the connected server — never from the requester's own network.
-  /// Two paths, in order: (1) the true exit IP through the
-  /// tunnel's local HTTP proxy, when the session has one; (2) the
-  /// connected server's own location, by asking a geo service
-  /// about the SERVER's IP (see _lookupServerGeo). A plain
-  /// requester-IP lookup (/json with no IP) is NEVER used: since
-  /// v10.1.3 the app's own traffic bypasses its own tunnel, so
-  /// that lookup returns the REAL IP — which is exactly how
-  /// v10.1.5 showed Tehran for every server. If both paths fail,
-  /// it retries once after 20s instead of leaving the card blank
-  /// forever. The verify speedup from v1.0.5 is untouched: this
+  /// The exit is measured THROUGH the tunnel only (local HTTP
+  /// proxy, else local SOCKS — see _lookupIp), with multi-source
+  /// consensus. There is deliberately no server-host fallback:
+  /// the connected server's own IP geolocates its ingress, not
+  /// the exit, and a Turkish tunnel whose relay host sits in
+  /// Tehran showed "Tehran, Iran" as the exit location. A plain
+  /// requester-IP lookup is likewise never used: the app's own
+  /// traffic bypasses its own tunnel, so that returns the REAL
+  /// IP. When the tunnel lookup cannot reach consensus the card
+  /// stays unknown ("-") and one retry runs after 20s. This
   /// still never blocks "Connected".
   Future<void> _refreshGeoInBackground(String link) async {
-    Future<(Map<String, String>?, bool)> fetch() async {
-      if (_proxyPort != null) {
-        final g = await _lookupIp();
-        if (g != null) return (g, true);
-      }
-      return (await _lookupServerGeo(link), false);
-    }
+    Future<(Map<String, String>?, bool)> fetch() async =>
+        (await _lookupIp(), true);
+    // A restored session has no _cur; its link is _restoredLink.
+    bool stale() =>
+        !_wanted ||
+        _phase != Phase.connected ||
+        (_cur?.link ?? _restoredLink) != link;
 
     // v1.0.7: geoLoading drives the card's spinner. The generation
     // guard keeps a stale lookup (failover moved on) from clearing a
@@ -2219,16 +2379,13 @@ class PoolEngine {
     if (geo == null) {
       _emitLog('Location lookup failed, retrying in 20s');
       await Future.delayed(const Duration(seconds: 20));
-      if (!_wanted || _phase != Phase.connected || _cur?.link != link) {
+      if (stale()) {
         clear();
         return;
       }
       (geo, measured) = await fetch();
     }
-    if (geo == null ||
-        !_wanted ||
-        _phase != Phase.connected ||
-        _cur?.link != link) {
+    if (geo == null || stale()) {
       clear();
       return;
     }
@@ -2237,7 +2394,11 @@ class PoolEngine {
     _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc'] ?? ''}'.trim();
     _cc = _normCc(geo['cc']);
     _geoLoading = false;
-    _emitLog('Location: $_loc');
+    _emitLog(
+      (_loc ?? '').isEmpty
+          ? 'Location: unknown (exit IP ${geo['ip']}, no geo consensus)'
+          : 'Location: $_loc',
+    );
     _emit();
   }
 
@@ -3303,144 +3464,246 @@ class PoolEngine {
     return null;
   }
 
-  /// True exit IP and place, through the tunnel's local HTTP
-  /// proxy only. v10.1.6: when the session has no local HTTP
-  /// proxy this returns null immediately — it NEVER falls back
-  /// to a direct requester-IP lookup, because since v10.1.3 the
-  /// app's own traffic bypasses its own tunnel and a direct
-  /// lookup would report the REAL IP as the exit location (the
-  /// v10.1.5 Tehran-for-every-server bug).
+  /// True exit IP and place, measured THROUGH the tunnel only:
+  /// the local HTTP proxy when the session has one, else the
+  /// local SOCKS inbound. It NEVER falls back to a direct
+  /// requester-IP lookup (the app's own traffic bypasses its own
+  /// tunnel, so direct reports the REAL IP — Tehran) and never
+  /// to the server host's geo (ingress, not exit). All sources
+  /// are asked concurrently and must reach consensus (see
+  /// geoConsensus); disagreement or a lone answer returns null
+  /// and the card shows unknown, not a guessed city. In VPN
+  /// mode the plugin locks its inbounds with random credentials,
+  /// so both paths can fail closed there — unknown is the honest
+  /// answer in that case, never the server's city.
   Future<Map<String, String>?> _lookupIp() async {
-    if (_proxyPort == null) return null;
-    // v1.0.5: all sources are tried concurrently; the first valid
-    // answer wins. Same URLs and timeouts as before.
-    // v1.0.6: more sources, because one shared tunnel exit can be
-    // rate-limited or blocked on any single service. JSON sources
-    // first (they carry city/country), plain-IP sources last (they
-    // answer the IP but no location).
+    // JSON sources first (city/country), plain-IP sources last
+    // (IP only). Four located sources, because one shared tunnel
+    // exit can be rate-limited on any single service and
+    // consensus needs at least two located answers.
     const urls = [
       'http://ip-api.com/json',
       'https://ipwho.is/',
       'https://ipinfo.io/json',
+      'https://ipapi.co/json/',
       'https://api.ipify.org?format=json',
       'https://api64.ipify.org?format=json',
       'https://checkip.amazonaws.com',
       'https://ifconfig.me/ip',
     ];
-    Future<Map<String, String>?> attempt(String u) async {
-      final c = _client(const Duration(seconds: 4));
-      try {
-        final res = await (await c.getUrl(Uri.parse(u)))
-            .close()
-            .timeout(const Duration(seconds: 5));
-        final body = await res.transform(utf8.decoder).join();
-        return parseGeoBody(body);
-      } catch (_) {
-        return null;
-      } finally {
-        c.close(force: true);
-      }
+    Map<String, String>? ipOnly;
+    final httpPort = _proxyPort;
+    if (httpPort != null) {
+      final answers = await Future.wait(
+        urls.map((u) => _geoViaHttpProxy(httpPort, u)),
+      );
+      final geo = geoConsensus(answers);
+      if (geo != null && (geo['loc'] ?? '').isNotEmpty) return geo;
+      ipOnly = geo;
     }
-
-    final results = await Future.wait(urls.map(attempt));
-    for (final r in results) {
-      if (r != null) return r;
+    // SOCKS path: the proven port first, then the config's own
+    // SOCKS inbound, then the plugin defaults. Only a no-auth
+    // greeting can work; an auth-locked inbound fails closed.
+    final socksCands = <int>{
+      if (_socksPort != null) _socksPort!,
+      if (_cur != null && inboundPort(_cur!.cfg, 'socks') != null)
+        inboundPort(_cur!.cfg, 'socks')!,
+      10808,
+      10807,
+    };
+    for (final p in socksCands) {
+      if (!await _portOpen(p)) continue;
+      final answers = await Future.wait(urls.map((u) => _geoViaSocks(p, u)));
+      if (!answers.any((a) => a != null)) continue;
+      _socksPort = p;
+      final geo = geoConsensus(answers);
+      if (geo != null && (geo['loc'] ?? '').isNotEmpty) return geo;
+      ipOnly ??= geo;
+      break;
     }
-    return null;
+    return ipOnly;
   }
 
-  /// v10.1.6: the connected server's own IP and place. The geo
-  /// services are asked about the SERVER's IP (ip-api.com/json/
-  /// <ip>, ipwho.is/<ip>, ipinfo.io/<ip>/json), so the request
-  /// itself may go over the direct network: the answer describes
-  /// the queried server, never the requester, and the real IP
-  /// can never leak into the card through this path. The server
-  /// host comes from the connected link (falling back to the
-  /// session config's outbound address); a domain is resolved
-  /// first, because the services need a literal IP. For
-  /// CDN-fronted configs the resolved address is the front edge,
-  /// which is the best location available for that session.
-  Future<Map<String, String>?> _lookupServerGeo(String link) async {
-    var host = serverHostFromLink(link);
-    host ??= _cur != null && _cur!.link == link
-        ? _serverHostFromCfg(_cur!.cfg)
-        : null;
-    if (host == null || host.isEmpty) return null;
-    String? ip;
-    if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host) ||
-        host.contains(':')) {
-      ip = host;
-    } else {
-      try {
-        final addrs = await InternetAddress.lookup(host);
-        if (addrs.isEmpty) return null;
-        final v4 = addrs.where((a) => a.type == InternetAddressType.IPv4);
-        ip = (v4.isNotEmpty ? v4.first : addrs.first).address;
-      } catch (_) {
-        return null;
-      }
-    }
-    final urls = [
-      'http://ip-api.com/json/$ip',
-      'https://ipwho.is/$ip',
-      'https://ipinfo.io/$ip/json',
-    ];
-    Future<Map<String, String>?> attempt(String u) async {
-      final c = HttpClient()..connectionTimeout = const Duration(seconds: 4);
-      try {
-        final res = await (await c.getUrl(Uri.parse(u)))
-            .close()
-            .timeout(const Duration(seconds: 5));
-        final body = await res.transform(utf8.decoder).join();
-        return parseGeoBody(body);
-      } catch (_) {
-        return null;
-      } finally {
-        c.close(force: true);
-      }
-    }
-
-    final results = await Future.wait(urls.map(attempt));
-    for (final r in results) {
-      if (r != null) return r;
-    }
-    return null;
-  }
-
-  String? _serverHostFromCfg(String cfg) {
+  Future<Map<String, String>?> _geoViaHttpProxy(int port, String url) async {
+    final c = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    c.findProxy = (_) => 'PROXY 127.0.0.1:$port';
     try {
-      final d = jsonDecode(cfg);
-      if (d is! Map<String, dynamic>) return null;
-      final obs = d['outbounds'];
-      if (obs is! List || obs.isEmpty) return null;
-      for (final o in obs) {
-        if (o is! Map<String, dynamic>) continue;
-        final proto = '${o['protocol'] ?? ''}'.toLowerCase();
-        if (proto == 'freedom' || proto == 'blackhole') continue;
-        final s = o['settings'];
-        if (s is! Map<String, dynamic>) return null;
-        final vn = s['vnext'];
-        if (vn is List && vn.isNotEmpty && vn.first is Map<String, dynamic>) {
-          final a = '${(vn.first as Map<String, dynamic>)['address'] ?? ''}';
-          if (a.isNotEmpty) return a;
-        }
-        final a = '${s['address'] ?? ''}';
-        if (a.isNotEmpty) return a;
-        final servers = s['servers'];
-        if (servers is List &&
-            servers.isNotEmpty &&
-            servers.first is Map<String, dynamic>) {
-          final sa =
-              '${(servers.first as Map<String, dynamic>)['address'] ?? ''}';
-          if (sa.isNotEmpty) return sa;
-        }
-        return null;
-      }
-      return null;
+      final res = await (await c.getUrl(Uri.parse(url)))
+          .close()
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return null;
+      final body = await res.transform(utf8.decoder).join();
+      return parseGeoBody(body);
     } catch (_) {
       return null;
+    } finally {
+      c.close(force: true);
     }
   }
+
+  /// One geo source fetched through the local SOCKS5 inbound:
+  /// SOCKS CONNECT to the source, TLS on top for https, then a
+  /// raw HTTP/1.1 GET. The request rides the tunnel end to end,
+  /// so the answer describes the exit, never the phone.
+  Future<Map<String, String>?> _geoViaSocks(int port, String url) async {
+    Socket? raw;
+    Socket? sock;
+    _BufferedSocket? reader;
+    try {
+      final uri = Uri.parse(url);
+      final host = uri.host;
+      final targetPort = uri.hasPort
+          ? uri.port
+          : (uri.scheme == 'https' ? 443 : 80);
+      raw = await Socket.connect(
+        '127.0.0.1',
+        port,
+        timeout: const Duration(seconds: 4),
+      );
+      reader = _BufferedSocket(raw);
+      raw.add([0x05, 0x01, 0x00]);
+      final greet = await reader
+          .read(2)
+          .timeout(const Duration(seconds: 4), onTimeout: () => null);
+      if (greet == null || greet[0] != 0x05 || greet[1] != 0x00) return null;
+      final hostBytes = utf8.encode(host);
+      raw.add([
+        0x05,
+        0x01,
+        0x00,
+        0x03,
+        hostBytes.length,
+        ...hostBytes,
+        targetPort >> 8,
+        targetPort & 0xff,
+      ]);
+      final head = await reader
+          .read(4)
+          .timeout(const Duration(seconds: 5), onTimeout: () => null);
+      if (head == null || head[0] != 0x05 || head[1] != 0x00) return null;
+      final atyp = head[3];
+      final boundLen = atyp == 0x01
+          ? 6
+          : atyp == 0x04
+          ? 18
+          : atyp == 0x03
+          ? -1
+          : -2;
+      if (boundLen == -2) return null;
+      if (boundLen == -1) {
+        final lenByte = await reader
+            .read(1)
+            .timeout(const Duration(seconds: 5), onTimeout: () => null);
+        if (lenByte == null) return null;
+        if (await reader
+                .read(lenByte[0] + 2)
+                .timeout(const Duration(seconds: 5), onTimeout: () => null) ==
+            null) {
+          return null;
+        }
+      } else if (await reader
+              .read(boundLen)
+              .timeout(const Duration(seconds: 5), onTimeout: () => null) ==
+          null) {
+        return null;
+      }
+      // Client-first protocols: nothing may be buffered past the
+      // SOCKS reply. Leftover bytes would corrupt the TLS
+      // handshake, so https fails closed; plain HTTP keeps them
+      // as the head of the response.
+      final leftover = reader.leftover;
+      await reader.cancel();
+      reader = null;
+      if (uri.scheme == 'https') {
+        if (leftover.isNotEmpty) return null;
+        sock = await SecureSocket.secure(
+          raw,
+          host: host,
+        ).timeout(const Duration(seconds: 5));
+      } else {
+        sock = raw;
+      }
+      final path =
+          '${uri.path.isEmpty ? '/' : uri.path}'
+          '${uri.hasQuery ? '?${uri.query}' : ''}';
+      sock.add(
+        utf8.encode(
+          'GET $path HTTP/1.1\r\n'
+          'Host: $host\r\n'
+          'User-Agent: V2rayAG\r\n'
+          'Accept: application/json\r\n'
+          'Connection: close\r\n\r\n',
+        ),
+      );
+      final bytes = <int>[...leftover];
+      await for (final chunk in sock.timeout(const Duration(seconds: 5))) {
+        bytes.addAll(chunk);
+        if (bytes.length > 65536) break;
+      }
+      final body = httpBodyFromResponse(bytes);
+      return body == null ? null : parseGeoBody(body);
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await reader?.cancel();
+      } catch (_) {}
+      try {
+        sock?.destroy();
+      } catch (_) {}
+      try {
+        raw?.destroy();
+      } catch (_) {}
+    }
+  }
+}
+
+/// Buffered reader for the SOCKS handshake: greeting and reply
+/// may arrive split or coalesced, so exact-length reads are
+/// served from one subscription's buffer.
+class _BufferedSocket {
+  final List<int> _buf = [];
+  late final StreamSubscription<List<int>> _sub;
+  Completer<void>? _waiter;
+  bool _done = false;
+
+  _BufferedSocket(Socket s) {
+    _sub = s.listen(
+      (chunk) {
+        _buf.addAll(chunk);
+        _wake();
+      },
+      onError: (_) {
+        _done = true;
+        _wake();
+      },
+      onDone: () {
+        _done = true;
+        _wake();
+      },
+    );
+  }
+
+  void _wake() {
+    final w = _waiter;
+    _waiter = null;
+    w?.complete();
+  }
+
+  Future<List<int>?> read(int n) async {
+    while (_buf.length < n) {
+      if (_done) return null;
+      _waiter = Completer<void>();
+      await _waiter!.future;
+    }
+    final out = _buf.sublist(0, n);
+    _buf.removeRange(0, n);
+    return out;
+  }
+
+  List<int> get leftover => List.of(_buf);
+
+  Future<void> cancel() => _sub.cancel();
 }
 
 /// Country flag emoji from a two-letter country code ('' if unknown).

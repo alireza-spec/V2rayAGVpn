@@ -192,7 +192,7 @@ void main() {
       final rules = (d['routing'] as Map)['rules'] as List;
       expect(rules, hasLength(1));
       expect(rules.single['outboundTag'], 'proxy');
-      expect((d['dns'] as Map)['servers'], ['localhost']);
+      expect((d['dns'] as Map)['servers'], ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost']);
       // Untagged proxy outbound gets a tag the rule can point at.
       final d2 = jsonDecode(
         delayTestConfig(
@@ -274,6 +274,30 @@ void main() {
       expect(out.first.verdict, RealDelayVerdict.ok);
       expect(out[1].verdict, RealDelayVerdict.cancelled);
       expect(out[2].verdict, RealDelayVerdict.cancelled);
+    });
+
+    test('cancel before retry: timeout verdict counted, not 0/0/0', () async {
+      var cancel = false;
+      final logs = <String>[];
+      final seen = <RealDelayVerdict>[];
+      final out = await runRealDelayBatch<String>(
+        ['a', 'b', 'c'],
+        configOf: cfg,
+        labelOf: (x) => x,
+        measure: (a, b, c) async {
+          cancel = true; // user taps connect after first timeout
+          return -2;
+        },
+        drainWait: Duration.zero,
+        sleep: (_) async {},
+        cancelled: () => cancel,
+        onResult: (_, r) => seen.add(r.verdict),
+        log: logs.add,
+      );
+      expect(out.first.verdict, RealDelayVerdict.timeout);
+      expect(seen, contains(RealDelayVerdict.timeout));
+      expect(logs.last, contains('1 timeout'));
+      expect(logs.last, contains('2 not tested'));
     });
   });
 

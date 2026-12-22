@@ -1136,8 +1136,8 @@ class _CodecState extends State<CodecPage> {
 /// IP is fetched directly: the app itself bypasses its own
 /// tunnel (it is in the blocked-apps list), so this fetch
 /// always shows the phone's real IP, connected or not. The
-/// exit IP comes from the engine session (proxy geo or
-/// server-IP geo), never from this direct fetch. The verdict
+/// exit IP comes from the engine session (tunnel-measured geo
+/// only), never from this direct fetch. The verdict
 /// is IP-based only (see leakVerdict); the DNS section only
 /// lists what the connected config declares. The kill switch
 /// itself is Android's system setting — the page opens that
@@ -1215,10 +1215,9 @@ class _LeakState extends State<LeakTestPage> {
           final exitLoc = engOn
               ? (e.location ?? '')
               : (psiOn ? (s.psiphon.state.location ?? '') : '');
-          // v10.1.12: only an exit IP measured THROUGH the tunnel
-          // can pass. Server-host geo (fallback) proves nothing
-          // about what other apps' traffic exits as, so the
-          // verdict stays unknown instead of a fake pass.
+          // Only an exit IP measured THROUGH the tunnel can
+          // pass; an unknown exit stays unknown, never a fake
+          // pass.
           final measuredExit = engOn
               ? (e.exitIpMeasured ? exitIp : '')
               : exitIp;
