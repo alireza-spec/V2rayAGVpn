@@ -33,6 +33,38 @@ import 'theme_colors.dart';
 
 String _tr(Store s, String en, String fa) => s.fa ? fa : en;
 
+/// Perf: coalesces scanner-progress rebuilds (see the same
+/// helper in net_tools.dart). Scanners complete dozens of
+/// probes a second; each one used to setState + re-sort +
+/// rebuild the whole results list.
+class _RebuildThrottle {
+  Timer? _timer;
+  bool _pending = false;
+
+  void poke(VoidCallback rebuild) {
+    if (_timer?.isActive ?? false) {
+      _pending = true;
+      return;
+    }
+    rebuild();
+    _arm(rebuild);
+  }
+
+  void _arm(VoidCallback rebuild) {
+    _timer = Timer(const Duration(milliseconds: 200), () {
+      if (_pending) {
+        _pending = false;
+        rebuild();
+        _arm(rebuild);
+      } else {
+        _timer = null;
+      }
+    });
+  }
+
+  void dispose() => _timer?.cancel();
+}
+
 /// Probes ride the active tunnel when one is up, which would
 /// measure the tunnel, not the scanned IP/DNS. Warn, never hide.
 void _warnIfTunnelUp(BuildContext context, Store s) {
@@ -1145,6 +1177,7 @@ class DnsScannerPage extends StatefulWidget {
 }
 
 class _DnsScannerState extends State<DnsScannerPage> {
+  final _throttle = _RebuildThrottle();
   Store get s => widget.s;
   final _input = TextEditingController(
     text:
@@ -1160,6 +1193,7 @@ class _DnsScannerState extends State<DnsScannerPage> {
   @override
   void dispose() {
     _cancel = true;
+    _throttle.dispose();
     _input.dispose();
     super.dispose();
   }
@@ -1187,17 +1221,22 @@ class _DnsScannerState extends State<DnsScannerPage> {
       while (i < ips.length && !_cancel) {
         final ip = ips[i++];
         out.add(await probeDnsServer(ip));
-        if (mounted) {
-          setState(() {
-            _done++;
-            _results = sortDnsResults(out);
-          });
-        }
+        _done++;
+        // Sort+rebuild at most every 200 ms, not per probe
+        // (32 workers, up to 1024 results).
+        _throttle.poke(() {
+          if (mounted) setState(() => _results = sortDnsResults(out));
+        });
       }
     }
 
     await Future.wait(List.generate(min(32, ips.length), (_) => worker()));
-    if (mounted) setState(() => _scanning = false);
+    if (mounted) {
+      setState(() {
+        _results = sortDnsResults(out);
+        _scanning = false;
+      });
+    }
   }
 
   @override
@@ -1205,147 +1244,173 @@ class _DnsScannerState extends State<DnsScannerPage> {
     final best = _results.where((r) => r.ok).firstOrNull;
     return Scaffold(
       appBar: AppBar(title: Text(_tr(s, 'DNS Scanner', 'اسکنر DNS'))),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _section(
-            context,
-            s,
-            Icons.dns_outlined,
-            'Servers to scan',
-            'سرورهای اسکن',
-            [
-              _hint(
+      // Lazy result rows: up to 1024 GlassCards were built and
+      // laid out at once by the plain ListView.
+      body: CustomScrollView(
+        cacheExtent: 250,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: _section(
+                context,
                 s,
-                'IPs or CIDRs (max 1024). Each answer is validated; a private-IP answer for a public name is flagged suspicious, not healthy.',
-                'آی‌پی یا رنج (حداکثر ۱۰۲۴). هر پاسخ بررسی می‌شود؛ جواب آی‌پی خصوصی برای اسم عمومی مشکوک علامت می‌خورد، نه سالم.',
-              ),
-              TextField(
-                controller: _input,
-                minLines: 4,
-                maxLines: 10,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              if (_scanning) ...[
-                LinearProgressIndicator(
-                  value: _total == 0 ? null : _done / _total,
-                ),
-                const SizedBox(height: 6),
-                Text('$_done / $_total'),
-                const SizedBox(height: 6),
-              ],
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    icon: const Icon(Icons.radar, size: 18),
-                    label: Text(_tr(s, 'Scan', 'اسکن')),
-                    onPressed: _scanning ? null : _run,
+                Icons.dns_outlined,
+                'Servers to scan',
+                'سرورهای اسکن',
+                [
+                  _hint(
+                    s,
+                    'IPs or CIDRs (max 1024). Each answer is validated; a private-IP answer for a public name is flagged suspicious, not healthy.',
+                    'آی‌پی یا رنج (حداکثر ۱۰۲۴). هر پاسخ بررسی می‌شود؛ جواب آی‌پی خصوصی برای اسم عمومی مشکوک علامت می‌خورد، نه سالم.',
                   ),
-                  if (_scanning)
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                      label: Text(s.t('stop')),
-                      onPressed: () => setState(() => _cancel = true),
+                  TextField(
+                    controller: _input,
+                    minLines: 4,
+                    maxLines: 10,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
                     ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.clear_all, size: 18),
-                    label: Text(_tr(s, 'Clear', 'پاک کردن')),
-                    onPressed: _scanning
-                        ? null
-                        : () => setState(() => _results = []),
                   ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.data_object_outlined, size: 18),
-                    label: Text(_tr(s, 'Copy JSON', 'کپی JSON')),
-                    onPressed: _results.isEmpty
-                        ? null
-                        : () => copyText(
-                            context,
-                            s,
-                            const JsonEncoder.withIndent(
-                              '  ',
-                            ).convert([for (final r in _results) r.toJson()]),
-                          ),
-                  ),
-                  if (best != null)
-                    FilledButton.icon(
-                      icon: const Icon(Icons.check_circle_outline, size: 18),
-                      label: Text(
-                        '${_tr(s, 'Use best', 'استفاده از بهترین')}: ${best.ip}',
+                  const SizedBox(height: 10),
+                  if (_scanning) ...[
+                    LinearProgressIndicator(
+                      value: _total == 0 ? null : _done / _total,
+                    ),
+                    const SizedBox(height: 6),
+                    Text('$_done / $_total'),
+                    const SizedBox(height: 6),
+                  ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        icon: const Icon(Icons.radar, size: 18),
+                        label: Text(_tr(s, 'Scan', 'اسکن')),
+                        onPressed: _scanning ? null : _run,
                       ),
-                      onPressed: () {
-                        s.extra.customDns = best.ip;
-                        s.dnsMode = 'custom';
-                        s.save();
-                        toast(
-                          context,
-                          _tr(
-                            s,
-                            'DNS set to ${best.ip} (applies on next connect)',
-                            'DNS روی ${best.ip} تنظیم شد (از اتصال بعدی)',
+                      if (_scanning)
+                        OutlinedButton.icon(
+                          icon: const Icon(
+                            Icons.stop_circle_outlined,
+                            size: 18,
                           ),
-                        );
-                      },
-                    ),
+                          label: Text(s.t('stop')),
+                          onPressed: () => setState(() => _cancel = true),
+                        ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.clear_all, size: 18),
+                        label: Text(_tr(s, 'Clear', 'پاک کردن')),
+                        onPressed: _scanning
+                            ? null
+                            : () => setState(() => _results = []),
+                      ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.data_object_outlined, size: 18),
+                        label: Text(_tr(s, 'Copy JSON', 'کپی JSON')),
+                        onPressed: _results.isEmpty
+                            ? null
+                            : () => copyText(
+                                context,
+                                s,
+                                const JsonEncoder.withIndent('  ').convert([
+                                  for (final r in _results) r.toJson(),
+                                ]),
+                              ),
+                      ),
+                      if (best != null)
+                        FilledButton.icon(
+                          icon: const Icon(
+                            Icons.check_circle_outline,
+                            size: 18,
+                          ),
+                          label: Text(
+                            '${_tr(s, 'Use best', 'استفاده از بهترین')}: ${best.ip}',
+                          ),
+                          onPressed: () {
+                            s.extra.customDns = best.ip;
+                            s.dnsMode = 'custom';
+                            s.save();
+                            toast(
+                              context,
+                              _tr(
+                                s,
+                                'DNS set to ${best.ip} (applies on next connect)',
+                                'DNS روی ${best.ip} تنظیم شد (از اتصال بعدی)',
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
                 ],
               ),
-            ],
-          ),
-          for (final r in _results)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: GlassCard(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      r.ok
-                          ? Icons.check_circle
-                          : (r.suspicious
-                                ? Icons.warning_amber_outlined
-                                : Icons.cancel_outlined),
-                      size: 18,
-                      color: r.ok
-                          ? connectedGreenColor(context)
-                          : (r.suspicious
-                                ? warningColor(context)
-                                : dangerColor(context)),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            r.ip,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          if (r.answers.isNotEmpty)
-                            Text(
-                              '${r.answers.join(', ')}'
-                              '${r.suspicious ? ' · ${_tr(s, 'suspicious answer', 'پاسخ مشکوک')}' : ''}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: mutedColor(context),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      r.ms >= 0 ? '${r.ms} ms' : '—',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ],
-                ),
-              ),
             ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverList.builder(
+              itemCount: _results.length,
+              addAutomaticKeepAlives: false,
+              itemBuilder: (_, i) {
+                final r = _results[i];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: GlassCard(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          r.ok
+                              ? Icons.check_circle
+                              : (r.suspicious
+                                    ? Icons.warning_amber_outlined
+                                    : Icons.cancel_outlined),
+                          size: 18,
+                          color: r.ok
+                              ? connectedGreenColor(context)
+                              : (r.suspicious
+                                    ? warningColor(context)
+                                    : dangerColor(context)),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                r.ip,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (r.answers.isNotEmpty)
+                                Text(
+                                  '${r.answers.join(', ')}'
+                                  '${r.suspicious ? ' · ${_tr(s, 'suspicious answer', 'پاسخ مشکوک')}' : ''}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: mutedColor(context),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          r.ms >= 0 ? '${r.ms} ms' : '—',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
@@ -1365,6 +1430,7 @@ class IpScannerPage extends StatefulWidget {
 }
 
 class _IpScannerState extends State<IpScannerPage> {
+  final _throttle = _RebuildThrottle();
   Store get s => widget.s;
   late String _type = kScannerTypes.contains(widget.initialType)
       ? widget.initialType
@@ -1382,6 +1448,7 @@ class _IpScannerState extends State<IpScannerPage> {
   @override
   void dispose() {
     _cancel = true;
+    _throttle.dispose();
     _sniCtl.dispose();
     _portCtl.dispose();
     _customCtl.dispose();
@@ -1534,7 +1601,12 @@ class _IpScannerState extends State<IpScannerPage> {
           httpRequired: _type != 'Masque',
         ),
         onProgress: (d, t) {
-          if (mounted) setState(() => _done = d);
+          // Progress ticks per probe (up to 300): batch the
+          // page rebuilds instead of one per completion.
+          _done = d;
+          _throttle.poke(() {
+            if (mounted) setState(() {});
+          });
         },
         cancelled: () => _cancel,
       );
@@ -1561,256 +1633,279 @@ class _IpScannerState extends State<IpScannerPage> {
     final matched = _results.where((r) => r.matched).length;
     return Scaffold(
       appBar: AppBar(title: Text(_tr(s, 'IP Scanner', 'اسکنر آی‌پی'))),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _section(
-            context,
-            s,
-            Icons.travel_explore_outlined,
-            'Scan clean IPs',
-            'اسکن آی‌پی تمیز',
-            [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final t in kScannerTypes)
-                    ChoiceChip(
-                      label: Text(t),
-                      selected: _type == t,
-                      onSelected: _scanning
-                          ? null
-                          : (_) => setState(() {
-                              _type = t;
-                              _sniCtl.text = defaultSniFor(t);
-                            }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              _hint(
+      // Lazy result rows (up to 300), same as the DNS scanner.
+      body: CustomScrollView(
+        cacheExtent: 250,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: _section(
+                context,
                 s,
-                _type == 'WARP'
-                    ? 'WARP endpoints are UDP: each candidate is proven with a real core delay test through a WARP config (max 30, sequential). No ping is presented as proof.'
-                    : 'Matched = TLS certificate validates for the SNI and the edge answers. Cert-mismatch IPs are shown with the certificate they presented, never counted as matched.',
-                _type == 'WARP'
-                    ? 'نقطه‌های WARP از نوع UDP هستند: هر کاندیدا با تست تأخیر واقعی هسته از داخل کانفیگ WARP اثبات می‌شود (حداکثر ۳۰، یکی‌یکی). هیچ پینگی به‌عنوان اثبات نشان داده نمی‌شود.'
-                    : 'همخوان یعنی گواهی TLS برای SNI معتبر است و لبه جواب می‌دهد. آی‌پی‌های با گواهی ناهمخوان با همان گواهی‌ای که نشان دادند نمایش داده می‌شوند و همخوان حساب نمی‌شوند.',
-              ),
-              if (_type != 'WARP')
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: TextField(
-                        controller: _sniCtl,
-                        decoration: const InputDecoration(
-                          labelText: 'SNI',
-                          border: OutlineInputBorder(),
+                Icons.travel_explore_outlined,
+                'Scan clean IPs',
+                'اسکن آی‌پی تمیز',
+                [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final t in kScannerTypes)
+                        ChoiceChip(
+                          label: Text(t),
+                          selected: _type == t,
+                          onSelected: _scanning
+                              ? null
+                              : (_) => setState(() {
+                                  _type = t;
+                                  _sniCtl.text = defaultSniFor(t);
+                                }),
                         ),
-                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  _hint(
+                    s,
+                    _type == 'WARP'
+                        ? 'WARP endpoints are UDP: each candidate is proven with a real core delay test through a WARP config (max 30, sequential). No ping is presented as proof.'
+                        : 'Matched = TLS certificate validates for the SNI and the edge answers. Cert-mismatch IPs are shown with the certificate they presented, never counted as matched.',
+                    _type == 'WARP'
+                        ? 'نقطه‌های WARP از نوع UDP هستند: هر کاندیدا با تست تأخیر واقعی هسته از داخل کانفیگ WARP اثبات می‌شود (حداکثر ۳۰، یکی‌یکی). هیچ پینگی به‌عنوان اثبات نشان داده نمی‌شود.'
+                        : 'همخوان یعنی گواهی TLS برای SNI معتبر است و لبه جواب می‌دهد. آی‌پی‌های با گواهی ناهمخوان با همان گواهی‌ای که نشان دادند نمایش داده می‌شوند و همخوان حساب نمی‌شوند.',
+                  ),
+                  if (_type != 'WARP')
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _sniCtl,
+                            decoration: const InputDecoration(
+                              labelText: 'SNI',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: _portCtl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Port',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _portCtl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Port',
-                          border: OutlineInputBorder(),
-                        ),
+                  if (_type == 'Custom') ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _customCtl,
+                      minLines: 3,
+                      maxLines: 8,
+                      decoration: InputDecoration(
+                        labelText: _tr(s, 'IPs or CIDRs', 'آی‌پی یا رنج'),
+                        border: const OutlineInputBorder(),
                       ),
                     ),
                   ],
-                ),
-              if (_type == 'Custom') ...[
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _customCtl,
-                  minLines: 3,
-                  maxLines: 8,
-                  decoration: InputDecoration(
-                    labelText: _tr(s, 'IPs or CIDRs', 'آی‌پی یا رنج'),
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Text('${_tr(s, 'Count', 'تعداد')}: $_count'),
-                  Expanded(
-                    child: Slider(
-                      value: _count.toDouble(),
-                      min: 10,
-                      max: 300,
-                      divisions: 29,
-                      onChanged: _scanning
-                          ? null
-                          : (v) => setState(() => _count = v.round()),
-                    ),
-                  ),
-                ],
-              ),
-              if (_scanning) ...[
-                LinearProgressIndicator(
-                  value: _total == 0 ? null : _done / _total,
-                ),
-                const SizedBox(height: 6),
-                Text('$_stage $_done / $_total'),
-                const SizedBox(height: 6),
-              ],
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.icon(
-                    icon: const Icon(Icons.radar, size: 18),
-                    label: Text(_tr(s, 'Scan', 'اسکن')),
-                    onPressed: _scanning ? null : _run,
-                  ),
-                  if (_scanning)
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                      label: Text(s.t('stop')),
-                      onPressed: () => setState(() => _cancel = true),
-                    ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.clear_all, size: 18),
-                    label: Text(_tr(s, 'Clear', 'پاک کردن')),
-                    onPressed: _scanning
-                        ? null
-                        : () => setState(() => _results = []),
-                  ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.sort, size: 18),
-                    label: Text(
-                      _tr(s, 'Sort by latency', 'مرتب‌سازی با تأخیر'),
-                    ),
-                    onPressed: _results.isEmpty
-                        ? null
-                        : () => setState(
-                            () => _results = sortProbeResults(_results),
-                          ),
-                  ),
-                ],
-              ),
-              if (_results.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Text(
-                  '$matched ${_tr(s, 'matched', 'همخوان')} / ${_results.length}',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.copy_all_outlined, size: 18),
-                      label: Text(
-                        _tr(s, 'Copy matched IPs', 'کپی آی‌پی‌های همخوان'),
-                      ),
-                      onPressed: matched == 0
-                          ? null
-                          : () => copyText(
-                              context,
-                              s,
-                              exportMatchedIps(_results),
-                            ),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.data_object_outlined, size: 18),
-                      label: Text(_tr(s, 'Copy JSON', 'کپی JSON')),
-                      onPressed: () =>
-                          copyText(context, s, exportProbeJson(_results)),
-                    ),
-                    FilledButton.icon(
-                      icon: const Icon(Icons.playlist_add, size: 18),
-                      label: Text(
-                        _tr(
-                          s,
-                          'Fill CDN IPs list (max 64)',
-                          'پر کردن لیست آی‌پی CDN (حداکثر ۶۴)',
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Text('${_tr(s, 'Count', 'تعداد')}: $_count'),
+                      Expanded(
+                        child: Slider(
+                          value: _count.toDouble(),
+                          min: 10,
+                          max: 300,
+                          divisions: 29,
+                          onChanged: _scanning
+                              ? null
+                              : (v) => setState(() => _count = v.round()),
                         ),
                       ),
-                      onPressed: matched == 0
-                          ? null
-                          : () {
-                              s.extra.cdnIps = parseCdnIps(
-                                exportMatchedIps(_results),
-                              );
-                              if (ExtraSettings.kCdnTypes.contains(_type)) {
-                                s.extra.cdnType = _type;
-                              }
-                              s.save();
-                              toast(
-                                context,
-                                '${s.extra.cdnIps.length} ${_tr(s, 'IPs saved to CDN list', 'آی‌پی در لیست CDN ذخیره شد')}',
-                              );
-                            },
+                    ],
+                  ),
+                  if (_scanning) ...[
+                    LinearProgressIndicator(
+                      value: _total == 0 ? null : _done / _total,
                     ),
+                    const SizedBox(height: 6),
+                    Text('$_stage $_done / $_total'),
+                    const SizedBox(height: 6),
                   ],
-                ),
-              ],
-            ],
-          ),
-          for (final r in _results)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: GlassCard(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      r.matched
-                          ? Icons.check_circle
-                          : (r.certStatus == 'invalid'
-                                ? Icons.warning_amber_outlined
-                                : Icons.cancel_outlined),
-                      size: 18,
-                      color: r.matched
-                          ? connectedGreenColor(context)
-                          : (r.certStatus == 'invalid'
-                                ? warningColor(context)
-                                : dangerColor(context)),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            r.ip,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            [
-                              _certLabel(r),
-                              if (r.httpStatus > 0) 'HTTP ${r.httpStatus}',
-                              if (r.detail.isNotEmpty) r.detail,
-                              if (r.certSubject.isNotEmpty) r.certSubject,
-                            ].join(' · '),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: mutedColor(context),
-                            ),
-                          ),
-                        ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        icon: const Icon(Icons.radar, size: 18),
+                        label: Text(_tr(s, 'Scan', 'اسکن')),
+                        onPressed: _scanning ? null : _run,
                       ),
-                    ),
+                      if (_scanning)
+                        OutlinedButton.icon(
+                          icon: const Icon(
+                            Icons.stop_circle_outlined,
+                            size: 18,
+                          ),
+                          label: Text(s.t('stop')),
+                          onPressed: () => setState(() => _cancel = true),
+                        ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.clear_all, size: 18),
+                        label: Text(_tr(s, 'Clear', 'پاک کردن')),
+                        onPressed: _scanning
+                            ? null
+                            : () => setState(() => _results = []),
+                      ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.sort, size: 18),
+                        label: Text(
+                          _tr(s, 'Sort by latency', 'مرتب‌سازی با تأخیر'),
+                        ),
+                        onPressed: _results.isEmpty
+                            ? null
+                            : () => setState(
+                                () => _results = sortProbeResults(_results),
+                              ),
+                      ),
+                    ],
+                  ),
+                  if (_results.isNotEmpty) ...[
+                    const SizedBox(height: 10),
                     Text(
-                      r.ms >= 0 ? '${r.ms} ms' : '—',
+                      '$matched ${_tr(s, 'matched', 'همخوان')} / ${_results.length}',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.copy_all_outlined, size: 18),
+                          label: Text(
+                            _tr(s, 'Copy matched IPs', 'کپی آی‌پی‌های همخوان'),
+                          ),
+                          onPressed: matched == 0
+                              ? null
+                              : () => copyText(
+                                  context,
+                                  s,
+                                  exportMatchedIps(_results),
+                                ),
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(
+                            Icons.data_object_outlined,
+                            size: 18,
+                          ),
+                          label: Text(_tr(s, 'Copy JSON', 'کپی JSON')),
+                          onPressed: () =>
+                              copyText(context, s, exportProbeJson(_results)),
+                        ),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.playlist_add, size: 18),
+                          label: Text(
+                            _tr(
+                              s,
+                              'Fill CDN IPs list (max 64)',
+                              'پر کردن لیست آی‌پی CDN (حداکثر ۶۴)',
+                            ),
+                          ),
+                          onPressed: matched == 0
+                              ? null
+                              : () {
+                                  s.extra.cdnIps = parseCdnIps(
+                                    exportMatchedIps(_results),
+                                  );
+                                  if (ExtraSettings.kCdnTypes.contains(_type)) {
+                                    s.extra.cdnType = _type;
+                                  }
+                                  s.save();
+                                  toast(
+                                    context,
+                                    '${s.extra.cdnIps.length} ${_tr(s, 'IPs saved to CDN list', 'آی‌پی در لیست CDN ذخیره شد')}',
+                                  );
+                                },
+                        ),
+                      ],
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverList.builder(
+              itemCount: _results.length,
+              addAutomaticKeepAlives: false,
+              itemBuilder: (_, i) {
+                final r = _results[i];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: GlassCard(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          r.matched
+                              ? Icons.check_circle
+                              : (r.certStatus == 'invalid'
+                                    ? Icons.warning_amber_outlined
+                                    : Icons.cancel_outlined),
+                          size: 18,
+                          color: r.matched
+                              ? connectedGreenColor(context)
+                              : (r.certStatus == 'invalid'
+                                    ? warningColor(context)
+                                    : dangerColor(context)),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                r.ip,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                [
+                                  _certLabel(r),
+                                  if (r.httpStatus > 0) 'HTTP ${r.httpStatus}',
+                                  if (r.detail.isNotEmpty) r.detail,
+                                  if (r.certSubject.isNotEmpty) r.certSubject,
+                                ].join(' · '),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: mutedColor(context),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          r.ms >= 0 ? '${r.ms} ms' : '—',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );

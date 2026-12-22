@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +19,7 @@ import 'extra_pages.dart';
 import 'flag_sprite.dart';
 import 'logo.dart';
 import 'net_tools.dart';
+import 'qr_studio.dart';
 import 'share_links.dart';
 import 'share_vpn.dart';
 import 'smart_tools_page.dart';
@@ -30,6 +30,18 @@ const kTelegram = 'https://t.me/V2rayAG';
 
 final _logoBytes = base64Decode(kLogoB64);
 
+/// Perf: the logo asset is 512x512 but is only ever shown at
+/// 32-60 logical px. cacheWidth caps the decode (one shared
+/// 160 px bitmap for all three spots instead of a 1 MB decode
+/// per size).
+Widget _logo(double size) => Image.memory(
+  _logoBytes,
+  width: size,
+  height: size,
+  cacheWidth: 160,
+  gaplessPlayback: true,
+);
+
 /// Real flag rendering (sprite) in a rounded chip — replaces
 /// old-style emoji flags in pickers and lists.
 class FlagChip extends StatelessWidget {
@@ -37,25 +49,27 @@ class FlagChip extends StatelessWidget {
   final String code;
   final double width;
   @override
-  Widget build(BuildContext context) => Container(
-    width: width,
-    height: width * 0.68,
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(5),
-      border: Border.all(
-        color: Theme.of(context).colorScheme.onSurface.withOpacity(.18),
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withOpacity(.18),
-          blurRadius: 4,
-          offset: const Offset(0, 1),
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: Container(
+      width: width,
+      height: width * 0.68,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: Theme.of(context).colorScheme.onSurface.withOpacity(.18),
         ),
-      ],
-    ),
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: FlagSprite(code: code.toLowerCase()),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(.18),
+            blurRadius: 4,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: FlagSprite(code: code.toLowerCase()),
+      ),
     ),
   );
 }
@@ -114,14 +128,35 @@ void copyText(BuildContext c, Store s, String t) {
 
 final _linkInfoCache = <String, Map<String, String>>{};
 
+/// Parsed link facts, computed once per link and cached:
+/// p protocol, n name, h host:port, plus the derived values
+/// rows/search used to recompute on every build/keystroke —
+/// 'title' (name with flag emoji stripped), 'cc' (claimed
+/// country from the name, '' when none), 's' (lowercase
+/// name+host search haystack) and 'sp' (lowercase protocol).
 Map<String, String> linkInfo(String l) {
   final hit = _linkInfoCache[l];
   if (hit != null) return hit;
   final r = _linkInfoUncached(l);
-  if (_linkInfoCache.length > 5000) _linkInfoCache.clear();
+  final name = r['n'] ?? '';
+  final host = r['h'] ?? '';
+  r['title'] = (name.isEmpty ? host : name).replaceAll(_flagEmojiRe, '').trim();
+  r['cc'] = claimedCcOf(name) ?? '';
+  r['s'] = '${name.toLowerCase()}\n${host.toLowerCase()}';
+  r['sp'] = (r['p'] ?? '').toLowerCase();
+  if (_linkInfoCache.length > 6000) {
+    // Evict the oldest chunk, not everything: a clear-all made
+    // the next list build re-parse thousands of links at once.
+    for (final k in _linkInfoCache.keys.take(1500).toList()) {
+      _linkInfoCache.remove(k);
+    }
+  }
   _linkInfoCache[l] = r;
   return r;
 }
+
+final _flagEmojiRe = RegExp(r'[\u{1F1E6}-\u{1F1FF}]{2}', unicode: true);
+final _ccRe = RegExp(r'^[A-Z]{2}$');
 
 Map<String, String> _linkInfoUncached(String l) {
   try {
@@ -334,7 +369,7 @@ Future<void> showAboutDialogGlass(BuildContext ctx, Store s) {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(16),
-                  child: Image.memory(_logoBytes, width: 60, height: 60),
+                  child: _logo(60),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -414,6 +449,53 @@ Future<void> showAboutDialogGlass(BuildContext ctx, Store s) {
 /// that tab is hidden, so store notifies (log lines, busy pulse,
 /// Psiphon 1 s ticks) cannot rebuild a hidden tab at all.
 final _neverNotify = ChangeNotifier();
+
+/// Perf: search-field debounce (~200 ms). Typing used to
+/// re-filter a possibly thousand-row list and rebuild the
+/// whole page on every keystroke; now the filter runs once
+/// when typing pauses. The field itself is uncontrolled, so
+/// characters still appear instantly.
+class _Debouncer {
+  Timer? _timer;
+  void run(VoidCallback f) {
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 200), f);
+  }
+
+  void cancel() => _timer?.cancel();
+  void dispose() => _timer?.cancel();
+}
+
+/// Perf: coalesces high-frequency rebuilds (probe results).
+/// First poke paints at once, later ones batch into one
+/// rebuild per 150 ms.
+class _RebuildThrottle {
+  Timer? _timer;
+  bool _pending = false;
+
+  void poke(VoidCallback rebuild) {
+    if (_timer?.isActive ?? false) {
+      _pending = true;
+      return;
+    }
+    rebuild();
+    _arm(rebuild);
+  }
+
+  void _arm(VoidCallback rebuild) {
+    _timer = Timer(const Duration(milliseconds: 150), () {
+      if (_pending) {
+        _pending = false;
+        rebuild();
+        _arm(rebuild);
+      } else {
+        _timer = null;
+      }
+    });
+  }
+
+  void dispose() => _timer?.cancel();
+}
 
 /// Stage 5 rebuild gate for one IndexedStack tab (or the drawer).
 /// The child is built lazily on first activation, rebuilt on
@@ -584,10 +666,7 @@ class _ShellState extends State<Shell> {
       appBar: AppBar(
         title: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(9),
-              child: Image.memory(_logoBytes, width: 32, height: 32),
-            ),
+            ClipRRect(borderRadius: BorderRadius.circular(9), child: _logo(32)),
             const SizedBox(width: 10),
             const Text(
               'V2rayAG',
@@ -744,11 +823,7 @@ class _ShellState extends State<Shell> {
                               children: [
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(14),
-                                  child: Image.memory(
-                                    _logoBytes,
-                                    width: 52,
-                                    height: 52,
-                                  ),
+                                  child: _logo(52),
                                 ),
                                 const SizedBox(width: 12),
                                 Column(
@@ -1211,8 +1286,15 @@ class _ShellState extends State<Shell> {
 
 // ---------------------------------------------------------------- home
 
-/// Stage 3 glass surface: soft blur, translucent fill, hairline
-/// border. Used on Home mode bar and speed cards.
+/// Stage 3 glass surface: translucent fill, hairline border.
+/// Used on Home mode bar, speed cards, scanner rows.
+/// Perf: this used to BackdropFilter-blur (sigma 14) behind
+/// every card. The backdrop is the shell's smooth gradient
+/// (or a list of sibling cards), so the blur was visually
+/// near-identical to the plain translucent fill — but it
+/// forced a full backdrop readback+blur per card per frame,
+/// worst in the scanner result lists. Fill/gradient/border/
+/// shadow are unchanged.
 class GlassCard extends StatelessWidget {
   const GlassCard({
     super.key,
@@ -1228,35 +1310,32 @@ class GlassCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          padding: padding,
-          decoration: BoxDecoration(
-            color: cs.surface.withOpacity(isLightTheme(context) ? .94 : .55),
-            borderRadius: BorderRadius.circular(radius),
-            border: Border.all(color: cardBorderColor(context)),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                cs.onSurface.withOpacity(isLightTheme(context) ? .03 : .08),
-                cs.onSurface.withOpacity(isLightTheme(context) ? .0 : .02),
-              ],
-            ),
-            boxShadow: isLightTheme(context)
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(.10),
-                      blurRadius: 12,
-                      offset: const Offset(0, 3),
-                    ),
-                  ]
-                : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        padding: padding,
+        decoration: BoxDecoration(
+          color: cs.surface.withOpacity(isLightTheme(context) ? .94 : .55),
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: cardBorderColor(context)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              cs.onSurface.withOpacity(isLightTheme(context) ? .03 : .08),
+              cs.onSurface.withOpacity(isLightTheme(context) ? .0 : .02),
+            ],
           ),
-          child: child,
+          boxShadow: isLightTheme(context)
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(.10),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : null,
         ),
+        child: child,
       ),
     );
   }
@@ -1691,11 +1770,11 @@ class _HomeState extends State<HomePage> {
                         ),
                       ),
                       if (e.countryCode != null &&
-                          claimedCcOf(e.configName ?? '') != null &&
-                          claimedCcOf(e.configName ?? '') != e.countryCode)
+                          _claimedCc(e.configName) != null &&
+                          _claimedCc(e.configName) != e.countryCode)
                         infoRow(
                           '',
-                          '${flagOf(claimedCcOf(e.configName ?? '')!)} ${s.t('locmismatch')}',
+                          '${flagOf(_claimedCc(e.configName)!)} ${s.t('locmismatch')}',
                         ),
                       infoRow(
                         s.t('ping'),
@@ -2098,11 +2177,22 @@ class _HomeState extends State<HomePage> {
   );
 }
 
+String? _claimedCcCacheName;
+String? _claimedCcCacheValue;
+
+/// claimedCcOf memoized on the config name: Home rebuilds on
+/// every engine tick with the same name.
+String? _claimedCc(String? name) {
+  if (name == _claimedCcCacheName) return _claimedCcCacheValue;
+  _claimedCcCacheName = name;
+  return _claimedCcCacheValue = claimedCcOf(name ?? '');
+}
+
 /// Flag emoji for a 2-letter ISO country code, '' when unknown.
 String flagOf(String? cc) {
   if (cc == null || cc.length != 2) return '';
   final up = cc.toUpperCase();
-  if (!RegExp(r'^[A-Z]{2}$').hasMatch(up)) return '';
+  if (!_ccRe.hasMatch(up)) return '';
   return String.fromCharCodes(up.runes.map((c) => 0x1F1E6 + c - 65));
 }
 
@@ -2144,10 +2234,23 @@ void showPsiphonInfo(BuildContext ctx, Store s) {
   );
 }
 
-class ProvidersPanel extends StatelessWidget {
+class ProvidersPanel extends StatefulWidget {
   const ProvidersPanel({super.key, required this.s, required this.locked});
   final Store s;
   final bool locked;
+  @override
+  State<ProvidersPanel> createState() => _ProvidersPanelState();
+}
+
+class _ProvidersPanelState extends State<ProvidersPanel> {
+  Store get s => widget.s;
+  bool get locked => widget.locked;
+  // Perf: AnimatedCrossFade builds both children, so the
+  // collapsed panel used to construct every provider row on
+  // every Home rebuild (engine/Psiphon ticks). Rows are only
+  // built once the panel has been opened; after that the
+  // crossfade behaves exactly as before.
+  bool _everOpened = false;
 
   String _ago(DateTime? d, String never) {
     if (d == null) return never;
@@ -2162,6 +2265,7 @@ class ProvidersPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final open = s.providersExpanded;
+    if (open) _everOpened = true;
     final onCount = s.providerOrder
         .where((id) => s.providerEnabled[id] == true)
         .length;
@@ -2225,64 +2329,72 @@ class ProvidersPanel extends StatelessWidget {
                 ? CrossFadeState.showSecond
                 : CrossFadeState.showFirst,
             firstChild: const SizedBox(width: double.infinity),
-            secondChild: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 2),
-                Text(
-                  s.t('providers_h'),
-                  style: TextStyle(color: mutedColor(context), fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    TextButton.icon(
-                      onPressed: locked
-                          ? null
-                          : () => s.refreshEnabledProviders(force: true),
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: Text(
-                        s.t('updateselected'),
-                        style: const TextStyle(fontSize: 12),
+            secondChild: !_everOpened
+                ? const SizedBox(width: double.infinity)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 2),
+                      Text(
+                        s.t('providers_h'),
+                        style: TextStyle(
+                          color: mutedColor(context),
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    TextButton.icon(
-                      onPressed: locked
-                          ? null
-                          : () => s.refreshAllProviders(force: true),
-                      icon: const Icon(Icons.cloud_sync_outlined, size: 16),
-                      label: Text(
-                        s.t('updateall'),
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: locked
-                          ? null
-                          : () => s.selectAllProviders(
-                              !(s.providerOrder.isNotEmpty &&
-                                  s.providerOrder.every(
-                                    (id) => s.providerEnabled[id] == true,
-                                  )),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: locked
+                                ? null
+                                : () => s.refreshEnabledProviders(force: true),
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: Text(
+                              s.t('updateselected'),
+                              style: const TextStyle(fontSize: 12),
                             ),
-                      icon: const Icon(Icons.select_all, size: 16),
-                      label: Text(
-                        (s.providerOrder.isNotEmpty &&
-                                s.providerOrder.every(
-                                  (id) => s.providerEnabled[id] == true,
-                                ))
-                            ? s.t('deselectall')
-                            : s.t('selectall'),
-                        style: const TextStyle(fontSize: 12),
+                          ),
+                          TextButton.icon(
+                            onPressed: locked
+                                ? null
+                                : () => s.refreshAllProviders(force: true),
+                            icon: const Icon(
+                              Icons.cloud_sync_outlined,
+                              size: 16,
+                            ),
+                            label: Text(
+                              s.t('updateall'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: locked
+                                ? null
+                                : () => s.selectAllProviders(
+                                    !(s.providerOrder.isNotEmpty &&
+                                        s.providerOrder.every(
+                                          (id) => s.providerEnabled[id] == true,
+                                        )),
+                                  ),
+                            icon: const Icon(Icons.select_all, size: 16),
+                            label: Text(
+                              (s.providerOrder.isNotEmpty &&
+                                      s.providerOrder.every(
+                                        (id) => s.providerEnabled[id] == true,
+                                      ))
+                                  ? s.t('deselectall')
+                                  : s.t('selectall'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
-                for (var i = 0; i < s.providerOrder.length; i++)
-                  _row(context, accent, i),
-              ],
-            ),
+                      for (var i = 0; i < s.providerOrder.length; i++)
+                        _row(context, accent, i),
+                    ],
+                  ),
           ),
         ],
       ),
@@ -3342,13 +3454,21 @@ class _PBState extends State<PowerButton>
             height: 320,
             child: AnimatedBuilder(
               animation: c,
-              builder: (_, __) => CustomPaint(
+              // Cached child: the disc/flag/mark subtree is built
+              // once per state change, not once per frame; the
+              // RepaintBoundary keeps its layer while the rings
+              // repaint behind it every frame.
+              builder: (_, child) => CustomPaint(
                 painter: _Rings(
                   _cycles + c.value,
                   col,
                   st,
                   light: isLightTheme(context),
                 ),
+                isComplex: true,
+                child: child,
+              ),
+              child: RepaintBoundary(
                 child: Center(
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 350),
@@ -4264,10 +4384,9 @@ Widget cfgTile(
   int? dragIndex,
 }) {
   final inf = linkInfo(l);
-  final cc = claimedCcOf(inf['n'] ?? '');
-  final title = (inf['n']!.isEmpty ? inf['h']! : inf['n']!)
-      .replaceAll(RegExp(r'[\u{1F1E6}-\u{1F1FF}]{2}', unicode: true), '')
-      .trim();
+  // Cached in linkInfo: no regex compile / flag scan per row.
+  final cc = (inf['cc'] ?? '').isEmpty ? null : inf['cc'];
+  final title = inf['title'] ?? '';
   final used = s.single == l && s.mode == 'personal';
   return selectable(
     s,
@@ -4387,19 +4506,20 @@ Widget cfgTile(
                   }
                 }
                 if (v == 'qr') {
+                  // Built once: dialog rebuilds reuse the identical
+                  // widget instead of regenerating the QR matrix.
+                  final qr = RepaintBoundary(
+                    child: Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(12),
+                      child: QrImageView(data: l, version: QrVersions.auto),
+                    ),
+                  );
                   showDialog(
                     context: ctx,
                     builder: (_) => AlertDialog(
                       title: Text(s.t('qr_share')),
-                      content: SizedBox(
-                        width: 260,
-                        height: 260,
-                        child: Container(
-                          color: Colors.white,
-                          padding: const EdgeInsets.all(12),
-                          child: QrImageView(data: l, version: QrVersions.auto),
-                        ),
-                      ),
+                      content: SizedBox(width: 260, height: 260, child: qr),
                     ),
                   );
                 }
@@ -4488,7 +4608,14 @@ class FavoritesPage extends StatefulWidget {
 
 class _FavoritesState extends State<FavoritesPage> {
   String query = '';
+  final _deb = _Debouncer();
   Store get s => widget.s;
+
+  @override
+  void dispose() {
+    _deb.dispose();
+    super.dispose();
+  }
 
   Future<void> _importFavoritesDialog(BuildContext ctx) async {
     final ctl = TextEditingController();
@@ -4568,13 +4695,13 @@ class _FavoritesState extends State<FavoritesPage> {
     listenable: s,
     builder: (ctx, _) {
       final q = query.trim().toLowerCase();
-      final list = [...s.favorites].where((l) {
-        if (q.isEmpty) return true;
-        final inf = linkInfo(l);
-        return (inf['n'] ?? '').toLowerCase().contains(q) ||
-            (inf['h'] ?? '').toLowerCase().contains(q) ||
-            (inf['p'] ?? '').toLowerCase().contains(q);
-      }).toList();
+      final list = q.isEmpty
+          ? [...s.favorites]
+          : s.favorites.where((l) {
+              final inf = linkInfo(l);
+              return (inf['s'] ?? '').contains(q) ||
+                  (inf['sp'] ?? '').contains(q);
+            }).toList();
       Widget favTile(int i) {
         final l = list[i];
         final inf = linkInfo(l);
@@ -4704,7 +4831,9 @@ class _FavoritesState extends State<FavoritesPage> {
                   isDense: true,
                   border: const OutlineInputBorder(),
                 ),
-                onChanged: (v) => setState(() => query = v),
+                onChanged: (v) => _deb.run(() {
+                  if (mounted) setState(() => query = v);
+                }),
               ),
             ),
             if (list.isEmpty)
@@ -4825,11 +4954,14 @@ class _FavoritesState extends State<FavoritesPage> {
                 child: q.isEmpty
                     ? ReorderableListView.builder(
                         buildDefaultDragHandles: false,
+                        cacheExtent: 250,
                         itemCount: list.length,
                         onReorderItem: s.reorderFavorites,
                         itemBuilder: (_, i) => favTile(i),
                       )
                     : ListView.builder(
+                        cacheExtent: 250,
+                        addAutomaticKeepAlives: false,
                         itemCount: list.length,
                         itemBuilder: (_, i) => favTile(i),
                       ),
@@ -4910,7 +5042,12 @@ class _ServersHubState extends State<ServersHubPage> {
         Expanded(
           child: IndexedStack(
             index: seg,
-            children: [ServersPage(s), SubsPage(s)],
+            // Hidden segment: tickers muted (its page also
+            // unsubscribes from the store, see below).
+            children: [
+              TickerMode(enabled: seg == 0, child: ServersPage(s)),
+              TickerMode(enabled: seg == 1, child: SubsPage(s)),
+            ],
           ),
         ),
       ],
@@ -4927,23 +5064,28 @@ class ServersPage extends StatefulWidget {
 
 class _ServersState extends State<ServersPage> {
   String query = '';
+  final _deb = _Debouncer();
   Store get s => widget.s;
 
   @override
+  void dispose() {
+    _deb.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
-    // Hidden tab: unsubscribed from the store entirely; the
-    // _Gated transition rebuild re-subscribes on return.
-    listenable: s.tab == 1 ? s : _neverNotify,
+    // Hidden tab OR hidden segment: unsubscribed from the
+    // store entirely; the _Gated/segment transition rebuild
+    // re-subscribes on return. (Before, Subs rebuilt on every
+    // store notify while Configs was showing, and vice versa.)
+    listenable: s.tab == 1 && s.serversSegment == 0 ? s : _neverNotify,
     builder: (ctx, _) {
       final all = [...s.myLinks];
       final q = query.trim().toLowerCase();
       final list = q.isEmpty
           ? all
-          : all.where((l) {
-              final inf = linkInfo(l);
-              return (inf['n'] ?? '').toLowerCase().contains(q) ||
-                  (inf['h'] ?? '').toLowerCase().contains(q);
-            }).toList();
+          : all.where((l) => (linkInfo(l)['s'] ?? '').contains(q)).toList();
       final chosen = list.where(s.sel.contains).toList();
       // v10.1.9: two rows of four equal buttons instead of a
       // wrapping pile, so the toolbar stays compact.
@@ -4995,6 +5137,16 @@ class _ServersState extends State<ServersPage> {
                         }
                       },
                     ),
+                    btn(Icons.qr_code_scanner, 'QR', () async {
+                      final text = await pickQrText();
+                      if (text == null) {
+                        if (ctx.mounted)
+                          toast(ctx, _tr2(s, 'No QR code found', 'QR پیدا نشد'));
+                        return;
+                      }
+                      final r = await s.addText(text);
+                      if (ctx.mounted) toast(ctx, '${s.t('added')}: $r');
+                    }),
                     btn(
                       s.testing ? Icons.stop : Icons.speed,
                       s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('test'),
@@ -5089,7 +5241,9 @@ class _ServersState extends State<ServersPage> {
                       isDense: true,
                       border: const OutlineInputBorder(),
                     ),
-                    onChanged: (v) => setState(() => query = v),
+                    onChanged: (v) => _deb.run(() {
+                      if (mounted) setState(() => query = v);
+                    }),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -5200,6 +5354,7 @@ class _ServersState extends State<ServersPage> {
                 : q.isEmpty
                 ? ReorderableListView.builder(
                     buildDefaultDragHandles: false,
+                    cacheExtent: 250,
                     itemCount: list.length,
                     onReorderItem: s.reorderMyLinks,
                     itemBuilder: (_, i) => KeyedSubtree(
@@ -5208,6 +5363,8 @@ class _ServersState extends State<ServersPage> {
                     ),
                   )
                 : ListView.builder(
+                    cacheExtent: 250,
+                    addAutomaticKeepAlives: false,
                     itemCount: list.length,
                     itemBuilder: (_, i) => cfgTile(ctx, s, list[i]),
                   ),
@@ -5233,18 +5390,25 @@ class SubsPage extends StatefulWidget {
 
 class _SubsState extends State<SubsPage> {
   String query = '';
+  final _deb = _Debouncer();
+  // Subs whose config rows have been built at least once.
+  // ExpansionTile children are constructed eagerly by the
+  // caller, so a never-opened sub used to build up to 40
+  // cfgTiles on every rebuild for nothing.
+  final _everExpanded = <String>{};
+  // Sub URL -> display host, parsed once (Uri.tryParse ran
+  // per sub per rebuild before).
+  final _hostCache = <String, String>{};
   Store get s => widget.s;
 
-  bool _subMatches(String u, String q) {
-    if (q.isEmpty) return true;
-    final host = (s.subNames[u] ?? Uri.tryParse(u)?.host ?? u).toLowerCase();
-    if (host.contains(q)) return true;
-    return (s.subLinks[u] ?? []).any((l) {
-      final inf = linkInfo(l);
-      return (inf['n'] ?? '').toLowerCase().contains(q) ||
-          (inf['h'] ?? '').toLowerCase().contains(q);
-    });
+  @override
+  void dispose() {
+    _deb.dispose();
+    super.dispose();
   }
+
+  String _hostOf(String u) =>
+      s.subNames[u] ?? (_hostCache[u] ??= Uri.tryParse(u)?.host ?? u);
 
   Widget _bars(SubInfo? i, String u) {
     if (i == null)
@@ -5318,196 +5482,241 @@ class _SubsState extends State<SubsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: s.tab == 1 ? s : _neverNotify,
-    builder: (ctx, _) => ListView(
-      padding: const EdgeInsets.only(top: 8, bottom: 24),
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Wrap(
-            spacing: 8,
-            children: [
-              FilledButton.icon(
-                icon: const Icon(Icons.add_link),
-                label: Text(s.t('addsub')),
-                onPressed: () => _addSubsDialog(ctx),
-              ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.refresh),
-                label: Text(s.t('refresh')),
-                onPressed: s.refreshSubs,
-              ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.playlist_add),
-                label: Text(s.t('createprofile')),
-                onPressed: () => _createProfileDialog(ctx),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-          child: TextField(
-            decoration: InputDecoration(
-              hintText: s.t('searchsubs'),
-              prefixIcon: const Icon(Icons.search, size: 18),
-              isDense: true,
-              border: const OutlineInputBorder(),
-            ),
-            onChanged: (v) => setState(() => query = v),
-          ),
-        ),
-        // v10.1.9: bulk actions over every subscription, shown
-        // only once at least one sub exists.
-        if (s.mySubs.isNotEmpty)
+    listenable: s.tab == 1 && s.serversSegment == 1 ? s : _neverNotify,
+    builder: (ctx, _) {
+      // One scan for the whole page. Before, _subMatches
+      // scanned every config of every sub, then _sub filtered
+      // the same configs again — and query.trim().toLowerCase()
+      // ran per sub. Semantics unchanged: a sub shows when its
+      // name/host matches or any config matches; a name match
+      // shows all its configs.
+      final q = query.trim().toLowerCase();
+      final shownSubs = <String>[];
+      final shownLinks = <String, List<String>>{};
+      for (final u in s.mySubs) {
+        final all = s.subLinks[u] ?? const <String>[];
+        if (q.isEmpty) {
+          shownSubs.add(u);
+          shownLinks[u] = all;
+          continue;
+        }
+        final nameMatch = (s.subNames[u] ?? '').toLowerCase().contains(q);
+        final links = nameMatch
+            ? all
+            : all.where((l) => (linkInfo(l)['s'] ?? '').contains(q)).toList();
+        if (nameMatch ||
+            links.isNotEmpty ||
+            _hostOf(u).toLowerCase().contains(q)) {
+          shownSubs.add(u);
+          shownLinks[u] = links;
+        }
+      }
+      return ListView(
+        padding: const EdgeInsets.only(top: 8, bottom: 24),
+        children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: Row(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Wrap(
+              spacing: 8,
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.speed, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        s.t('pingall'),
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 10,
-                      ),
-                    ),
-                    onPressed: () async {
-                      if (_pingBlocked(ctx, s)) return;
-                      for (final u in List<String>.from(s.mySubs)) {
-                        if ((s.subLinks[u] ?? []).isEmpty)
-                          await s.refreshOneSub(u);
-                        PingFeedback.begin(s, s.subLinks[u] ?? []);
-                        await s.testSub(u);
-                      }
-                    },
-                  ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.add_link),
+                  label: Text(s.t('addsub')),
+                  onPressed: () => _addSubsDialog(ctx),
                 ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.sort, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        s.t('sortall'),
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 10,
-                      ),
-                    ),
-                    onPressed: () {
-                      for (final u in s.mySubs) {
-                        s.sortSub(u);
-                      }
-                      toast(ctx, s.t('sortedall'));
-                    },
-                  ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text('QR'),
+                  onPressed: () async {
+                    final text = await pickQrText();
+                    if (text == null) {
+                      if (ctx.mounted)
+                        toast(ctx, _tr2(s, 'No QR code found', 'QR پیدا نشد'));
+                      return;
+                    }
+                    final r = await s.addText(text);
+                    if (ctx.mounted) toast(ctx, '${s.t('added')}: $r');
+                  },
                 ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.delete_sweep_outlined, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        s.t('deleteall'),
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 10,
-                      ),
-                    ),
-                    onPressed: () async {
-                      if (await confirm(ctx, s, s.t('deleteall'))) {
-                        for (final u in List<String>.from(s.mySubs)) {
-                          s.removeSub(u);
-                        }
-                      }
-                    },
-                  ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.refresh),
+                  label: Text(s.t('refresh')),
+                  onPressed: s.refreshSubs,
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.playlist_add),
+                  label: Text(s.t('createprofile')),
+                  onPressed: () => _createProfileDialog(ctx),
                 ),
               ],
             ),
           ),
-        if (s.mySubs.isEmpty)
           Padding(
-            padding: const EdgeInsets.all(32),
-            child: Text(
-              s.t('empty'),
-              textAlign: TextAlign.center,
-              style: TextStyle(color: mutedColor(context)),
-            ),
-          ),
-        for (final u in s.mySubs.where(
-          (u) => _subMatches(u, query.trim().toLowerCase()),
-        ))
-          _sub(ctx, u),
-        // v10.1.9: the "create profile from selected servers"
-        // flow is removed (it never worked well). Existing
-        // profiles stay usable and deletable; the section
-        // hides entirely when none exist.
-        if (s.profiles.isNotEmpty) ...[
-          const Divider(height: 32),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(
-              s.t('profiles'),
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-            ),
-          ),
-          for (final n in s.profiles.keys)
-            ListTile(
-              leading: Icon(
-                s.activeProfile == n
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_off,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: TextField(
+              decoration: InputDecoration(
+                hintText: s.t('searchsubs'),
+                prefixIcon: const Icon(Icons.search, size: 18),
+                isDense: true,
+                border: const OutlineInputBorder(),
               ),
-              title: Text(n),
-              subtitle: Text('${s.profiles[n]!.length}'),
-              onTap: () {
-                s.activeProfile = s.activeProfile == n ? '' : n;
-                s.save();
-              },
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
+              onChanged: (v) => _deb.run(() {
+                if (mounted) setState(() => query = v);
+              }),
+            ),
+          ),
+          // v10.1.9: bulk actions over every subscription, shown
+          // only once at least one sub exists.
+          if (s.mySubs.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Row(
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.copy),
-                    tooltip: s.t('copy'),
-                    onPressed: () =>
-                        copyText(ctx, s, s.subText(s.profiles[n]!)),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.speed, size: 16),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          s.t('pingall'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                      ),
+                      onPressed: () async {
+                        if (_pingBlocked(ctx, s)) return;
+                        for (final u in List<String>.from(s.mySubs)) {
+                          if ((s.subLinks[u] ?? []).isEmpty)
+                            await s.refreshOneSub(u);
+                          PingFeedback.begin(s, s.subLinks[u] ?? []);
+                          await s.testSub(u);
+                        }
+                      },
+                    ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: s.t('delete'),
-                    onPressed: () {
-                      s.profiles.remove(n);
-                      if (s.activeProfile == n) s.activeProfile = '';
-                      s.save();
-                    },
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.sort, size: 16),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          s.t('sortall'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                      ),
+                      onPressed: () {
+                        for (final u in s.mySubs) {
+                          s.sortSub(u);
+                        }
+                        toast(ctx, s.t('sortedall'));
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          s.t('deleteall'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                      ),
+                      onPressed: () async {
+                        if (await confirm(ctx, s, s.t('deleteall'))) {
+                          for (final u in List<String>.from(s.mySubs)) {
+                            s.removeSub(u);
+                          }
+                        }
+                      },
+                    ),
                   ),
                 ],
               ),
             ),
+          if (s.mySubs.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(32),
+              child: Text(
+                s.t('empty'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: mutedColor(context)),
+              ),
+            ),
+          for (final u in shownSubs) _sub(ctx, u, shownLinks[u]!),
+          // v10.1.9: the "create profile from selected servers"
+          // flow is removed (it never worked well). Existing
+          // profiles stay usable and deletable; the section
+          // hides entirely when none exist.
+          if (s.profiles.isNotEmpty) ...[
+            const Divider(height: 32),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                s.t('profiles'),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+            for (final n in s.profiles.keys)
+              ListTile(
+                leading: Icon(
+                  s.activeProfile == n
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_off,
+                ),
+                title: Text(n),
+                subtitle: Text('${s.profiles[n]!.length}'),
+                onTap: () {
+                  s.activeProfile = s.activeProfile == n ? '' : n;
+                  s.save();
+                },
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.copy),
+                      tooltip: s.t('copy'),
+                      onPressed: () =>
+                          copyText(ctx, s, s.subText(s.profiles[n]!)),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline),
+                      tooltip: s.t('delete'),
+                      onPressed: () {
+                        s.profiles.remove(n);
+                        if (s.activeProfile == n) s.activeProfile = '';
+                        s.save();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ],
-      ],
-    ),
+      );
+    },
   );
 
   /// v10.1.9: Add subscription now takes a whole pasted block:
@@ -5610,19 +5819,9 @@ class _SubsState extends State<SubsPage> {
     if (ctx.mounted) toast(ctx, '${s.t('added')}: $added');
   }
 
-  Widget _sub(BuildContext ctx, String u) {
+  Widget _sub(BuildContext ctx, String u, List<String> links) {
     final i = s.subInfo[u];
-    final q = query.trim().toLowerCase();
-    final allLinks = s.subLinks[u] ?? [];
-    final links = q.isEmpty
-        ? allLinks
-        : allLinks.where((l) {
-            final inf = linkInfo(l);
-            return (inf['n'] ?? '').toLowerCase().contains(q) ||
-                (inf['h'] ?? '').toLowerCase().contains(q) ||
-                (s.subNames[u] ?? '').toLowerCase().contains(q);
-          }).toList();
-    final host = s.subNames[u] ?? Uri.tryParse(u)?.host ?? u;
+    final host = _hostOf(u);
     final used = s.activeSub == u && s.mode == 'personal';
     // v10.1.9: two compact rows instead of a wrapping pile.
     Widget act(IconData ic, String t, VoidCallback? f) => Expanded(
@@ -5646,6 +5845,14 @@ class _SubsState extends State<SubsPage> {
       Theme(
         data: Theme.of(ctx).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
+          // Keyed by sub: expanded state follows the sub when
+          // search/reorder changes positions.
+          key: ValueKey('sub|$u'),
+          onExpansionChanged: (open) {
+            if (open && !_everExpanded.contains(u)) {
+              setState(() => _everExpanded.add(u));
+            }
+          },
           tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
           leading: Icon(
             i != null && !i.usable
@@ -5756,12 +5963,17 @@ class _SubsState extends State<SubsPage> {
             // A large subscription (1000+ configs) must never be built all at once: past a
             // small count this switches to a bounded, truly lazy list instead of ExpansionTile's
             // plain children (which lays out every item as soon as it is expanded).
-            if (links.isNotEmpty && links.length <= 40)
+            // Never-opened subs build no rows at all.
+            if (!_everExpanded.contains(u))
+              const SizedBox.shrink()
+            else if (links.isNotEmpty && links.length <= 40)
               for (final l in links) cfgTile(ctx, s, l, sub: u)
             else if (links.isNotEmpty)
               SizedBox(
                 height: 420,
                 child: ListView.builder(
+                  cacheExtent: 200,
+                  addAutomaticKeepAlives: false,
                   itemCount: links.length,
                   itemBuilder: (_, i) => cfgTile(ctx, s, links[i], sub: u),
                 ),
@@ -5891,6 +6103,12 @@ class _ToolsState extends State<ToolsPage> {
   late final hostCtl = TextEditingController(text: widget.s.frontHost);
   String myIp = '';
   bool hostsExpanded = false;
+  bool _hostsEverOpened = false;
+  final _throttle = _RebuildThrottle();
+  // allHosts dedupes+lowercases ~76 presets on every access;
+  // cache it, keyed by the user-host count (imports append).
+  List<String>? _hostsCache;
+  int _hostsCacheKey = -1;
   // v1.0.7: IPs imported from a .txt file (session list, like the
   // scanner hits: the chosen clean IP persists, the list itself
   // does not need to).
@@ -5965,7 +6183,11 @@ class _ToolsState extends State<ToolsPage> {
       while (i < queue.length) {
         final ip = queue[i++];
         final h = await probeIp(ip, sni);
-        if (mounted) setState(() => importedIpMs[ip] = h == null ? -1 : h.ms);
+        importedIpMs[ip] = h == null ? -1 : h.ms;
+        // 8 workers reporting: batch page rebuilds.
+        _throttle.poke(() {
+          if (mounted) setState(() {});
+        });
       }
     }
 
@@ -6005,15 +6227,55 @@ class _ToolsState extends State<ToolsPage> {
 
   @override
   void dispose() {
+    _throttle.dispose();
     ipCtl.dispose();
     hostCtl.dispose();
     super.dispose();
   }
 
+  Widget _importedTile(BuildContext context, Store s, String ip) => ListTile(
+    dense: true,
+    contentPadding: EdgeInsets.zero,
+    title: Text(ip, style: const TextStyle(fontWeight: FontWeight.w700)),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          importedIpMs[ip] == null
+              ? ''
+              : (importedIpMs[ip]! < 0
+                    ? s.t('noreply')
+                    : '${importedIpMs[ip]} ms'),
+          style: TextStyle(
+            color: importedIpMs[ip] != null && importedIpMs[ip]! < 0
+                ? dangerColor(context)
+                : null,
+          ),
+        ),
+        IconButton(
+          tooltip: s.t('useip'),
+          icon: Icon(
+            s.cleanIp == ip ? Icons.check_circle : Icons.check_circle_outline,
+          ),
+          onPressed: () {
+            ipCtl.text = ip;
+            s.cleanIp = ip;
+            s.save();
+          },
+        ),
+      ],
+    ),
+    onTap: () => copyText(context, s, ip),
+  );
+
   @override
   Widget build(BuildContext context) {
     final s = widget.s;
-    final hosts = s.allHosts;
+    if (_hostsCacheKey != s.userHosts.length) {
+      _hostsCacheKey = s.userHosts.length;
+      _hostsCache = s.allHosts;
+    }
+    final hosts = _hostsCache!;
     final healthyHosts = hosts.where((h) => (s.hostMs[h] ?? -1) > 0).toList()
       ..sort((a, b) => s.hostMs[a]!.compareTo(s.hostMs[b]!));
     final healthyImported =
@@ -6030,6 +6292,21 @@ class _ToolsState extends State<ToolsPage> {
           s.t('tools_g_connect'),
           s.t('tools_g_connect_d'),
           [
+            _toolTile(
+              context,
+              Icons.qr_code_2_outlined,
+              _tr2(s, 'QR Code studio', 'استودیو QR'),
+              _tr2(
+                s,
+                'Make a QR from any text/config, or read one from an image.',
+                'از هر متن یا کانفیگ QR بساز، یا از عکس بخون.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => QrStudioPage(s)),
+              ),
+            ),
+            const Divider(height: 28),
             _subHead(s.t('cat_fronting'), s.t('cat_fronting_d')),
             TextField(
               controller: ipCtl,
@@ -6331,47 +6608,21 @@ class _ToolsState extends State<ToolsPage> {
                   ),
                 ),
                 children: [
-                  for (final ip in importedIps)
-                    ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        ip,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                  // Up to 500 imported IPs: past a small count
+                  // this is a bounded lazy list, not 500 tiles
+                  // laid out inside the page scroll.
+                  if (importedIps.length <= 40)
+                    for (final ip in importedIps) _importedTile(context, s, ip)
+                  else
+                    SizedBox(
+                      height: 420,
+                      child: ListView.builder(
+                        cacheExtent: 200,
+                        addAutomaticKeepAlives: false,
+                        itemCount: importedIps.length,
+                        itemBuilder: (_, i) =>
+                            _importedTile(context, s, importedIps[i]),
                       ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            importedIpMs[ip] == null
-                                ? ''
-                                : (importedIpMs[ip]! < 0
-                                      ? s.t('noreply')
-                                      : '${importedIpMs[ip]} ms'),
-                            style: TextStyle(
-                              color:
-                                  importedIpMs[ip] != null &&
-                                      importedIpMs[ip]! < 0
-                                  ? dangerColor(context)
-                                  : null,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: s.t('useip'),
-                            icon: Icon(
-                              s.cleanIp == ip
-                                  ? Icons.check_circle
-                                  : Icons.check_circle_outline,
-                            ),
-                            onPressed: () {
-                              ipCtl.text = ip;
-                              s.cleanIp = ip;
-                              s.save();
-                            },
-                          ),
-                        ],
-                      ),
-                      onTap: () => copyText(context, s, ip),
                     ),
                 ],
               ),
@@ -6396,125 +6647,145 @@ class _ToolsState extends State<ToolsPage> {
                 style: TextStyle(color: mutedColor(context), fontSize: 12),
               ),
               initiallyExpanded: hostsExpanded,
-              onExpansionChanged: (v) => hostsExpanded = v,
-              children: [
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        s.t('hostgrid_d'),
-                        style: TextStyle(
-                          color: mutedColor(context),
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.icon(
-                            icon: const Icon(Icons.travel_explore),
-                            label: Text(
-                              s.hostTesting ? '...' : s.t('hosttest'),
-                            ),
-                            onPressed: s.hostTesting
-                                ? null
-                                : () async {
-                                    await s.testHosts();
-                                    hostCtl.text = s.frontHost;
-                                  },
-                          ),
-                          OutlinedButton.icon(
-                            icon: const Icon(
-                              Icons.file_upload_outlined,
-                              size: 18,
-                            ),
-                            label: Text(s.t('importfile')),
-                            onPressed: _importHosts,
-                          ),
-                          if (healthyHosts.isNotEmpty)
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.copy, size: 18),
-                              label: Text(s.t('copyhealthy')),
-                              onPressed: () =>
-                                  copyText(context, s, healthyHosts.join('\n')),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      GridView.count(
-                        crossAxisCount: 5,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        mainAxisSpacing: 6,
-                        crossAxisSpacing: 6,
-                        childAspectRatio: 0.9,
-                        children: [
-                          for (final h in hosts)
-                            InkWell(
-                              onTap: () {
-                                hostCtl.text = h;
-                                s.frontHost = h;
-                                s.save();
-                              },
-                              borderRadius: BorderRadius.circular(8),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 2,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: s.frontHost == h
-                                        ? Theme.of(context).colorScheme.primary
-                                        : Theme.of(context)
-                                              .colorScheme
-                                              .onSurface
-                                              .withValues(alpha: .15),
-                                  ),
-                                  color: s.frontHost == h
-                                      ? Theme.of(context).colorScheme.primary
-                                            .withValues(alpha: .12)
-                                      : null,
-                                ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      s.hostMs[h] == null
-                                          ? Icons.circle_outlined
-                                          : (s.hostMs[h]! < 0
-                                                ? Icons.cancel
-                                                : Icons.check_circle),
-                                      size: 14,
-                                      color: s.hostMs[h] == null
-                                          ? mutedColor(context)
-                                          : (s.hostMs[h]! < 0
-                                                ? dangerColor(context)
-                                                : connectedGreenColor(context)),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      h,
-                                      textAlign: TextAlign.center,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 9),
-                                    ),
-                                  ],
-                                ),
+              onExpansionChanged: (v) {
+                hostsExpanded = v;
+                if (v && !_hostsEverOpened) {
+                  setState(() => _hostsEverOpened = true);
+                }
+              },
+              // The grid (76+ cells) is only constructed after
+              // the section is first opened; before, every
+              // Tools rebuild built all of it while folded.
+              children: !_hostsEverOpened
+                  ? const []
+                  : [
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.t('hostgrid_d'),
+                              style: TextStyle(
+                                color: mutedColor(context),
+                                fontSize: 12,
                               ),
                             ),
-                        ],
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                FilledButton.icon(
+                                  icon: const Icon(Icons.travel_explore),
+                                  label: Text(
+                                    s.hostTesting ? '...' : s.t('hosttest'),
+                                  ),
+                                  onPressed: s.hostTesting
+                                      ? null
+                                      : () async {
+                                          await s.testHosts();
+                                          hostCtl.text = s.frontHost;
+                                        },
+                                ),
+                                OutlinedButton.icon(
+                                  icon: const Icon(
+                                    Icons.file_upload_outlined,
+                                    size: 18,
+                                  ),
+                                  label: Text(s.t('importfile')),
+                                  onPressed: _importHosts,
+                                ),
+                                if (healthyHosts.isNotEmpty)
+                                  OutlinedButton.icon(
+                                    icon: const Icon(Icons.copy, size: 18),
+                                    label: Text(s.t('copyhealthy')),
+                                    onPressed: () => copyText(
+                                      context,
+                                      s,
+                                      healthyHosts.join('\n'),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            GridView.count(
+                              crossAxisCount: 5,
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              mainAxisSpacing: 6,
+                              crossAxisSpacing: 6,
+                              childAspectRatio: 0.9,
+                              children: [
+                                for (final h in hosts)
+                                  InkWell(
+                                    onTap: () {
+                                      hostCtl.text = h;
+                                      s.frontHost = h;
+                                      s.save();
+                                    },
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 2,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: s.frontHost == h
+                                              ? Theme.of(context)
+                                                    .colorScheme
+                                                    .primary
+                                              : Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurface
+                                                    .withValues(alpha: .15),
+                                        ),
+                                        color: s.frontHost == h
+                                            ? Theme.of(context)
+                                                  .colorScheme
+                                                  .primary
+                                                  .withValues(alpha: .12)
+                                            : null,
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            s.hostMs[h] == null
+                                                ? Icons.circle_outlined
+                                                : (s.hostMs[h]! < 0
+                                                      ? Icons.cancel
+                                                      : Icons.check_circle),
+                                            size: 14,
+                                            color: s.hostMs[h] == null
+                                                ? mutedColor(context)
+                                                : (s.hostMs[h]! < 0
+                                                      ? dangerColor(context)
+                                                      : connectedGreenColor(
+                                                          context,
+                                                        )),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            h,
+                                            textAlign: TextAlign.center,
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 9),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ],
-                  ),
-                ),
-              ],
             ),
           ],
         ),
@@ -6820,6 +7091,17 @@ class AppsPage extends StatefulWidget {
 
 class _AppsState extends State<AppsPage> {
   String q = '', filter = 'user';
+  final _deb = _Debouncer();
+  // pkg -> lowercase "name\npkg" search haystack, built once
+  // per app instead of two toLowerCase() per app per rebuild
+  // (q.toLowerCase() also ran inside the filter loop).
+  final _hay = <String, String>{};
+
+  @override
+  void dispose() {
+    _deb.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -6835,14 +7117,15 @@ class _AppsState extends State<AppsPage> {
       builder: (ctx, _) {
         final accent = Theme.of(ctx).colorScheme.primary;
         final all = s.apps;
+        final k = q.trim().toLowerCase();
         final shown = all.where((a) {
           if (filter == 'user' && a.system) return false;
           if (filter == 'system' && !a.system) return false;
           if (filter == 'sel' && !s.appSet.contains(a.pkg)) return false;
-          final k = q.toLowerCase();
-          return k.isEmpty ||
-              a.name.toLowerCase().contains(k) ||
-              a.pkg.toLowerCase().contains(k);
+          if (k.isEmpty) return true;
+          final hay = _hay[a.pkg] ??=
+              '${a.name.toLowerCase()}\n${a.pkg.toLowerCase()}';
+          return hay.contains(k);
         }).toList();
         Widget mode(String m, String label, IconData ic) => Expanded(
           child: GestureDetector(
@@ -6926,7 +7209,9 @@ class _AppsState extends State<AppsPage> {
                     ),
                     isDense: true,
                   ),
-                  onChanged: (v) => setState(() => q = v),
+                  onChanged: (v) => _deb.run(() {
+                    if (mounted) setState(() => q = v);
+                  }),
                 ),
               ),
               Padding(
@@ -6974,6 +7259,8 @@ class _AppsState extends State<AppsPage> {
                         ),
                       )
                     : ListView.builder(
+                        cacheExtent: 250,
+                        addAutomaticKeepAlives: false,
                         itemCount: shown.length,
                         itemBuilder: (_, i) {
                           final a = shown[i];
@@ -7002,6 +7289,9 @@ class _AppsState extends State<AppsPage> {
                                   a.icon,
                                   width: 40,
                                   height: 40,
+                                  // Icons arrive up to 192px;
+                                  // decode near display size.
+                                  cacheWidth: 120,
                                   gaplessPlayback: true,
                                 ),
                               ),
@@ -7074,6 +7364,12 @@ class _SettingsState extends State<SettingsPage> {
   late final _ciphers = TextEditingController(text: s.cipherSuites);
 
   String _query = '';
+  String _queryLower = '';
+  final _deb = _Debouncer();
+  // Section id -> lowercase title+desc+keywords for the
+  // current language; rebuilt only when the language flips.
+  final _sectionHay = <String, String>{};
+  String _sectionHayLang = '';
   bool _dirtyConnection = false;
   bool _showCfKey = false;
   bool _warpBusy = false;
@@ -7081,6 +7377,7 @@ class _SettingsState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _deb.dispose();
     for (final c in [
       _search,
       _testUrl,
@@ -7119,9 +7416,14 @@ class _SettingsState extends State<SettingsPage> {
     }
   }
 
-  bool _matches(String words) {
-    final q = _query.trim().toLowerCase();
-    return q.isEmpty || words.toLowerCase().contains(q);
+  bool _matches(String id, String words) {
+    if (_queryLower.isEmpty) return true;
+    if (_sectionHayLang != s.lang) {
+      _sectionHayLang = s.lang;
+      _sectionHay.clear();
+    }
+    final hay = _sectionHay[id] ??= words.toLowerCase();
+    return hay.contains(_queryLower);
   }
 
   Widget _section({
@@ -7134,7 +7436,7 @@ class _SettingsState extends State<SettingsPage> {
     required List<Widget> children,
     bool expanded = false,
   }) {
-    if (!_matches('$title $desc $keywords')) return const SizedBox.shrink();
+    if (!_matches(id, '$title $desc $keywords')) return const SizedBox.shrink();
     final iconColor = readableAccent(context, color);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -8167,8 +8469,10 @@ class _SettingsState extends State<SettingsPage> {
                     if (includeSecrets &&
                         !await confirm(context, s, s.t('backup_secrets_warn')))
                       return;
-                    final text = s.backupJson(includeSecrets: includeSecrets);
-                    if (parseBackup(text) == null) {
+                    final text = await s.backupJsonAsync(
+                      includeSecrets: includeSecrets,
+                    );
+                    if (text.isEmpty) {
                       _toast(s.t('backup_empty'));
                       return;
                     }
@@ -8483,15 +8787,27 @@ class _SettingsState extends State<SettingsPage> {
                     icon: const Icon(Icons.clear),
                     tooltip: s.t('clear'),
                     onPressed: () {
+                      _deb.cancel();
                       _search.clear();
-                      setState(() => _query = '');
+                      setState(() {
+                        _query = '';
+                        _queryLower = '';
+                      });
                     },
                   ),
             hintText: s.t('set_search'),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(18)),
             filled: true,
           ),
-          onChanged: (v) => setState(() => _query = v),
+          // Debounced: rebuilding all 12 sections (hundreds of
+          // widgets) per keystroke was the settings jank.
+          onChanged: (v) => _deb.run(() {
+            if (!mounted) return;
+            setState(() {
+              _query = v;
+              _queryLower = v.trim().toLowerCase();
+            });
+          }),
         ),
         if (_dirtyConnection && _connected) ...[
           const SizedBox(height: 12),
@@ -8614,6 +8930,47 @@ class _LogsState extends State<LogsPage> {
   // bug icon shows the full detailed log, exactly as before.
   bool detailed = false;
 
+  // line -> (time, msg, tintKind, isVital), computed once.
+  final _rowCache = <String, (String, String, String, bool)>{};
+  static final _timeRe = RegExp(r'^(\d{2}:\d{2}:\d{2})\s+(.*)$');
+
+  (String, String, String, bool) _rowOf(String line) {
+    final hit = _rowCache[line];
+    if (hit != null) return hit;
+    final m = _timeRe.firstMatch(line);
+    final msg = m?.group(2) ?? line;
+    final row = (
+      m?.group(1) ?? '',
+      msg,
+      logTintKind(msg),
+      _isVitalLog(line) && !isNoiseLog(line),
+    );
+    if (_rowCache.length > 4000) {
+      for (final k in _rowCache.keys.take(1000).toList()) {
+        _rowCache.remove(k);
+      }
+    }
+    return _rowCache[line] = row;
+  }
+
+  // Memoized filtered list; logs only prepend/clear, so
+  // (detailed, length, first, last) identifies the content.
+  List<String>? _linesCache;
+  (bool, int, String, String)? _linesKey;
+
+  List<String> _lines(Store s) {
+    if (detailed) return s.logs;
+    final key = (
+      detailed,
+      s.logs.length,
+      s.logs.isEmpty ? '' : s.logs.first,
+      s.logs.isEmpty ? '' : s.logs.last,
+    );
+    if (_linesKey == key && _linesCache != null) return _linesCache!;
+    _linesKey = key;
+    return _linesCache = s.logs.where((l) => _rowOf(l).$4).toList();
+  }
+
   Future<void> _exportLogs(BuildContext ctx) async {
     final s = widget.s;
     final text = s.logs.reversed.join('\n');
@@ -8631,9 +8988,7 @@ class _LogsState extends State<LogsPage> {
     return ListenableBuilder(
       listenable: s,
       builder: (ctx, _) {
-        final lines = detailed
-            ? s.logs
-            : s.logs.where((l) => _isVitalLog(l) && !isNoiseLog(l)).toList();
+        final lines = _lines(s);
         return Scaffold(
           appBar: AppBar(
             title: Text(s.t('logs')),
@@ -8701,15 +9056,13 @@ class _LogsState extends State<LogsPage> {
                 )
               : ListView.builder(
                   padding: const EdgeInsets.all(12),
+                  cacheExtent: 250,
+                  addAutomaticKeepAlives: false,
                   itemCount: lines.length,
                   itemBuilder: (_, i) {
                     final line = lines[i];
-                    // Log lines are "HH:MM:SS  message" (see Store.log).
-                    final m = RegExp(r'^(\d{2}:\d{2}:\d{2})\s+(.*)$')
-                        .firstMatch(line);
-                    final time = m?.group(1) ?? '';
-                    final msg = m?.group(2) ?? line;
-                    final kind = logTintKind(msg);
+                    // Cached parse+tint (see _rowOf).
+                    final (time, msg, kind, _) = _rowOf(line);
                     final tint = kind == 'fail'
                         ? dangerColor(context)
                         : (kind == 'conn' ? successColor(context) : null);

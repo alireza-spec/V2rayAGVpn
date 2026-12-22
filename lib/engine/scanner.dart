@@ -18,12 +18,33 @@ const kFastlyRanges = <String>[
   '172.111.64.0/18', '185.31.16.0/22', '199.27.72.0/21', '199.232.0.0/16',
 ];
 
+/// TLS-probe concurrency cap for weak phones: 24 simultaneous
+/// handshakes saturate a 4 GB Helio (CPU, sockets, DNS) and make
+/// the whole UI stutter while scanning. Same candidates and proof
+/// rules — just fewer handshakes in flight.
+int scanConcurrency() => Platform.numberOfProcessors <= 4
+    ? 8
+    : Platform.numberOfProcessors <= 6
+    ? 12
+    : 16;
+
+// Parsed CIDRs memoised: randomIpIn runs per candidate (guard loops
+// up to 20x the scan count) and re-split/re-parsed the same range
+// strings every time.
+final _cidrCache = <String, (int, int)>{};
+
 String randomIpIn(String cidr, Random rng) {
-  final p = cidr.split('/');
-  final o = p[0].split('.').map(int.parse).toList();
-  final base = (o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3];
-  final size = 1 << (32 - int.parse(p[1]));
-  final ip = (base & (~(size - 1) & 0xFFFFFFFF)) | rng.nextInt(size);
+  var parsed = _cidrCache[cidr];
+  if (parsed == null) {
+    final p = cidr.split('/');
+    final o = p[0].split('.').map(int.parse).toList();
+    final base = (o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3];
+    final size = 1 << (32 - int.parse(p[1]));
+    parsed = (base & (~(size - 1) & 0xFFFFFFFF), size);
+    if (_cidrCache.length >= 256) _cidrCache.clear();
+    _cidrCache[cidr] = parsed;
+  }
+  final ip = parsed.$1 | rng.nextInt(parsed.$2);
   return '${(ip >> 24) & 255}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}';
 }
 
@@ -74,12 +95,17 @@ Future<void> scanRanges({
   Future<void> worker() async {
     while (i < q.length && !cancelled()) {
       final h = await probeIp(q[i++], sni);
-      onProgress(++done);
+      // Progress throttled: a callback (and UI rebuild) per probe
+      // is waste; the final count always fires.
+      if (++done % 8 == 0 || done == q.length) onProgress(done);
       if (h != null) onHit(h);
     }
   }
 
-  await Future.wait(List.generate(24, (_) => worker()));
+  final width = scanConcurrency();
+  await Future.wait(
+    List.generate(width < q.length ? width : q.length, (_) => worker()),
+  );
 }
 
 /// Current official range list straight from the provider (null if it cannot be downloaded).
@@ -129,10 +155,14 @@ Future<CdnHit?> probeCdn(String ip, String sni, {Duration timeout = const Durati
     raw = null;
     s.write('GET / HTTP/1.1\r\nHost: $sni\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n');
     final buf = StringBuffer();
+    var tail = '';
     try {
       await for (final chunk in const Utf8Decoder(allowMalformed: true).bind(s).timeout(timeout)) {
         buf.write(chunk);
-        if (buf.length > 3000 || buf.toString().contains('\r\n\r\n')) break;
+        // Header-end check on chunk+tail only: buf.toString() per
+        // chunk re-copied the whole buffer every time.
+        if (buf.length > 3000 || (tail + chunk).contains('\r\n\r\n')) break;
+        tail = chunk.length > 3 ? chunk.substring(chunk.length - 3) : chunk;
       }
     } finally {
       s.destroy();
@@ -213,12 +243,17 @@ Future<void> scanSmart({
   Future<void> w1() async {
     while (i < q.length && !cancelled()) {
       final h = await probeCdn(q[i++], sni);
-      onProgress(1, ++done, q.length);
+      if (++done % 8 == 0 || done == q.length) {
+        onProgress(1, done, q.length);
+      }
       if (h != null) found.add(h);
     }
   }
 
-  await Future.wait(List.generate(24, (_) => w1()));
+  final width = scanConcurrency();
+  await Future.wait(
+    List.generate(width < q.length ? width : q.length, (_) => w1()),
+  );
   if (cancelled() || found.isEmpty) return onResults([]);
   found.sort((a, b) => a.ms.compareTo(b.ms));
   final top = found.take(30).toList();
@@ -241,11 +276,12 @@ Future<void> scanSmart({
     }
   }
 
-  await Future.wait(List.generate(8, (_) => w2()));
+  await Future.wait(List.generate(6, (_) => w2()));
   var stable = top.where((h) => h.ok >= 3).toList();
   if (stable.isEmpty) stable = top.where((h) => h.ok >= 1).toList();
-  onResults(_rank(stable));
-  final best = _rank(stable).take(8).toList();
+  final rankedStable = _rank(stable);
+  onResults(rankedStable);
+  final best = rankedStable.take(8).toList();
   for (var k = 0; k < best.length && !cancelled(); k++) {
     if (best[k].cdn == 'Cloudflare') best[k].mbps = await speedVia(best[k].ip);
     onProgress(3, k + 1, best.length);

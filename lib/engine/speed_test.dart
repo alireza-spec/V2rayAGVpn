@@ -141,6 +141,7 @@ Future<SpeedResult> runSpeedTest(
   try {
     const total = 2 * 1024 * 1024;
     final chunk = List<int>.filled(64 * 1024, 0x41);
+    var lastProgressAt = 0;
     final c = clientFactory(const Duration(seconds: 6));
     try {
       final req = await c.postUrl(Uri.parse('https://speed.cloudflare.com/__up'));
@@ -148,7 +149,9 @@ Future<SpeedResult> runSpeedTest(
       var sent = 0;
       while (sent < total && !cancelled() && upSw.elapsedMilliseconds <= 12000) {
         final n = min(chunk.length, total - sent);
-        req.add(chunk.sublist(0, n));
+        // No 64 KB copy per chunk; only the final partial chunk
+        // needs a sublist.
+        req.add(n == chunk.length ? chunk : chunk.sublist(0, n));
         sent += n;
         upBytes = sent;
         final now = upSw.elapsedMilliseconds;
@@ -160,7 +163,13 @@ Future<SpeedResult> runSpeedTest(
         }
         await req.flush();
         upWindowBytes += n;
-        if (upWindowBytes > 0) onProgress?.call('upload', null, sent, total);
+        // Progress at most every 250 ms (was: per 64 KB chunk,
+        // a UI rebuild each) plus the final count.
+        final nowMs = upSw.elapsedMilliseconds;
+        if (sent >= total || nowMs - lastProgressAt >= 250) {
+          lastProgressAt = nowMs;
+          onProgress?.call('upload', null, sent, total);
+        }
       }
       if (cancelled()) {
         // fall through with partial data discarded

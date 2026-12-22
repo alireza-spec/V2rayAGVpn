@@ -19,6 +19,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -34,14 +35,30 @@ import 'theme_colors.dart';
 /// Strips a model's thinking trace from its reply. GLM models
 /// sometimes emit their <think>…</think> reasoning inline, and
 /// showing it looks broken and leaks internal monologue.
+final _thinkBlockRe = RegExp(
+  r'<think>.*?</think>',
+  dotAll: true,
+  caseSensitive: false,
+);
+final _thinkTagRe = RegExp(r'</?think>', caseSensitive: false);
+final _faScriptRe = RegExp(r'[\u0600-\u06FF]');
+final _latinRe = RegExp(r'[A-Za-z]');
+final _nonAlnumRe = RegExp(r'[^a-z0-9]+');
+final _latinNameRe = RegExp(r'^[a-z ]+$');
+
 String _cleanReply(String t) {
-  var out = t.replaceAll(
-    RegExp(r'<think>.*?</think>', dotAll: true, caseSensitive: false),
-    '',
-  );
-  out = out.replaceAll(RegExp(r'</?think>', caseSensitive: false), '');
+  var out = t.replaceAll(_thinkBlockRe, '');
+  out = out.replaceAll(_thinkTagRe, '');
   return out.trim();
 }
+
+/// compute() entry points: chat-history decode/encode, image
+/// base64 and request-body encode all stay off the UI isolate.
+Object? _decodeChatsJson(String text) => jsonDecode(text);
+String _encodeChatsJson(List<dynamic> v) => jsonEncode(v);
+String _b64Encode(Uint8List b) => base64Encode(b);
+Uint8List _encodeChatBody(Map<String, dynamic> body) =>
+    utf8.encode(jsonEncode(body));
 
 /// Country match tokens: code → flag, English names, Persian
 /// names. A server matches when its remark contains the flag, a
@@ -120,7 +137,7 @@ String? countryIn(String q) {
       if (token.length == 2) {
         if (RegExp('\\b$token\\b').hasMatch(low)) return e.key;
       } else if (token.length <= 4 &&
-          RegExp(r'[\u0600-\u06FF]').hasMatch(token)) {
+          _faScriptRe.hasMatch(token)) {
         // v10.1.12: short Persian names match as whole words
         // only — «چک کن» is not Czechia, «مهندس» is not India.
         final words = q.split(RegExp(r'[^\u0600-\u06FF\u200c]+'));
@@ -161,26 +178,36 @@ bool geoMatches(String location, String code) {
   final candidates = <String>{
     ...names
         .sublist(1)
-        .where((n) => RegExp(r'^[a-z ]+$').hasMatch(n) && n.length > 2),
+        .where((n) => _latinNameRe.hasMatch(n) && n.length > 2),
     ...(_geoExtraNames[code] ?? []),
   };
   return candidates.contains(countryPart);
 }
 
+/// Per-country match tokens, built once: this runs per link
+/// over the whole pool (~17k) on a country connect/find, so
+/// rebuilding token lists/sets/regexes per link was pure waste.
+final _countryMatchCache =
+    <String, ({String flag, List<String> names, Set<String> codes})>{};
+
 bool _remarkMatchesCountry(String remark, String code) {
+  final m = _countryMatchCache.putIfAbsent(code, () {
+    final tokens = _countries[code]!;
+    return (
+      flag: tokens.first,
+      names: tokens.skip(1).where((t) => t.length > 2).toList(),
+      // v10.1.12: every 2-letter token counts as a word, so
+      // "UK London" matches a UK (gb) request.
+      codes: {code, ...tokens.skip(1).where((t) => t.length == 2)},
+    );
+  });
   final low = remark.toLowerCase();
-  final tokens = _countries[code]!;
-  if (low.contains(tokens.first)) return true; // the flag
+  if (low.contains(m.flag)) return true; // the flag
   // Long names as substrings; 2-letter codes only as whole
   // words, so 'uk' never matches a remark like 'Sukuna-01'.
-  if (tokens.skip(1).where((t) => t.length > 2).any(low.contains)) {
-    return true;
-  }
-  final words = low.split(RegExp(r'[^a-z0-9]+'));
-  // v10.1.12: every 2-letter token counts as a word, so
-  // "UK London" matches a UK (gb) request.
-  final codes = {code, ...tokens.skip(1).where((t) => t.length == 2)};
-  return codes.any(words.contains);
+  if (m.names.any(low.contains)) return true;
+  final words = low.split(_nonAlnumRe);
+  return m.codes.any(words.contains);
 }
 
 class _Msg {
@@ -222,7 +249,7 @@ class _Chat {
 /// True when the text is written in Persian/Arabic script — used
 /// for per-message direction and for mirroring the reply
 /// language to the language the user actually wrote in.
-bool _isFaText(String t) => RegExp(r'[\u0600-\u06FF]').hasMatch(t);
+bool _isFaText(String t) => _faScriptRe.hasMatch(t);
 
 /// Reply language for a user message: Persian script → fa,
 /// Latin script → en, anything else → the app UI language.
@@ -230,7 +257,7 @@ bool _isFaText(String t) => RegExp(r'[\u0600-\u06FF]').hasMatch(t);
 /// Persian questions got English answers on an English UI.)
 bool _replyFa(Store s, String q) {
   if (_isFaText(q)) return true;
-  if (RegExp(r'[A-Za-z]').hasMatch(q)) return false;
+  if (_latinRe.hasMatch(q)) return false;
   return s.fa;
 }
 
@@ -251,7 +278,7 @@ String countryName(String code, bool fa) {
   if (fa) return names.last;
   final latin = names
       .sublist(1)
-      .where((n) => RegExp(r'^[a-z ]+$').hasMatch(n))
+      .where((n) => _latinNameRe.hasMatch(n))
       .toList();
   if (latin.isEmpty) return code.toUpperCase();
   var best = latin.first;
@@ -640,17 +667,10 @@ _Action? _actionFor(Store s, String q0) {
   // filterChatBundles), because an explicit connect request
   // must not be stranded by the panel's ticks.
   final fastStrong = isFastStrong(q, low);
-  final all = <ChatCand>[];
-  for (final b in s.buildBundles()) {
-    for (final l in b.links) {
-      if (code != null && !_remarkMatchesCountry(_remarkOf(l), code)) {
-        continue;
-      }
-      all.add(ChatCand(l, b.id, s.trafficFailed.contains(l), s.pings[l]));
-    }
-  }
-  final ordered = orderChatCandidates(all, fastStrong);
   if (wantsConnect) {
+    // Connect goes straight to the bundle filter: building and
+    // sorting the find-candidate list first (a remark parse +
+    // sort over ~17k links) was thrown away unused here.
     final bundles = filterChatBundles(s.allBundles(), code, fastStrong);
     if (bundles.isEmpty) {
       // No provider server for this country, but Psiphon may
@@ -670,14 +690,31 @@ _Action? _actionFor(Store s, String q0) {
       bundles: bundles,
     );
   }
-  if (ordered.isEmpty) {
+  // Find: only the top few are shown, so select them in one
+  // pass instead of sorting every candidate.
+  final top = <ChatCand>[];
+  var anyCand = false;
+  for (final b in s.buildBundles()) {
+    for (final l in b.links) {
+      if (code != null && !_remarkMatchesCountry(_remarkOf(l), code)) {
+        continue;
+      }
+      anyCand = true;
+      _keepTopCand(
+        top,
+        ChatCand(l, b.id, s.trafficFailed.contains(l), s.pings[l]),
+        fastStrong,
+      );
+    }
+  }
+  if (!anyCand) {
     return _Action(_ActionKind.find, message: s.tLang('ainofound', fa));
   }
   final lines = <String>[];
-  for (final t in ordered.where((c) => c.ms != null).take(3)) {
+  for (final t in top.where((c) => c.ms != null).take(3)) {
     lines.add('• ${_remarkOf(t.link)} — ${t.ms} ms');
   }
-  for (final l in ordered.where((c) => c.ms == null).take(3 - lines.length)) {
+  for (final l in top.where((c) => c.ms == null).take(3 - lines.length)) {
     lines.add('• ${_remarkOf(l.link)}');
   }
   return _Action(
@@ -738,18 +775,40 @@ bool isFastStrong(String q, String low) =>
 /// first inside a provider. A UDP config's 9000 ms probe sorts
 /// last inside its provider — it answered nothing measurable,
 /// so it is tried after real pings, not dropped.
+int _chatCandCompare(ChatCand a, ChatCand b, bool fastStrong) {
+  final ta = a.ms != null ? 0 : 1, tb = b.ms != null ? 0 : 1;
+  if (ta != tb) return ta - tb;
+  final ra = providerRank(a.provider, fastStrong),
+      rb = providerRank(b.provider, fastStrong);
+  if (ra != rb) return ra - rb;
+  if (a.stale != b.stale) return a.stale ? 1 : -1;
+  return (a.ms ?? 1 << 30).compareTo(b.ms ?? 1 << 30);
+}
+
 List<ChatCand> orderChatCandidates(List<ChatCand> cands, bool fastStrong) {
   final sorted = [...cands];
-  sorted.sort((a, b) {
-    final ta = a.ms != null ? 0 : 1, tb = b.ms != null ? 0 : 1;
-    if (ta != tb) return ta - tb;
-    final ra = providerRank(a.provider, fastStrong),
-        rb = providerRank(b.provider, fastStrong);
-    if (ra != rb) return ra - rb;
-    if (a.stale != b.stale) return a.stale ? 1 : -1;
-    return (a.ms ?? 1 << 30).compareTo(b.ms ?? 1 << 30);
-  });
+  sorted.sort((a, b) => _chatCandCompare(a, b, fastStrong));
   return sorted;
+}
+
+/// Keeps [top] as the best few candidates seen so far (3
+/// measured + 3 unmeasured is all the find answer can show),
+/// in _chatCandCompare order, without sorting the whole pool.
+void _keepTopCand(List<ChatCand> top, ChatCand c, bool fastStrong) {
+  var i = 0;
+  while (i < top.length && _chatCandCompare(top[i], c, fastStrong) <= 0) {
+    i++;
+  }
+  if (i >= 6) return;
+  top.insert(i, c);
+  // Bound each class separately: measured sort before
+  // unmeasured, so a plain top-6 could starve the unmeasured
+  // fillers the find answer needs when <3 measured exist.
+  var measured = 0, unmeasured = 0;
+  top.removeWhere((x) {
+    if (x.ms != null) return ++measured > 3;
+    return ++unmeasured > 3;
+  });
 }
 
 /// v10.1.2: the AI connect pool, as Automatic-mode bundles: every
@@ -834,7 +893,21 @@ const readyQuestions = [
   ['What do the Tools sections do?', 'بخش‌های ابزارها چی کار می‌کنن؟'],
 ];
 
+/// Bounded remark cache: a country connect/find parses the
+/// remark of every pool link (~17k Uri.parse + decode, vmess
+/// base64+JSON), and retries/repeats hit the same links.
+final _remarkCache = <String, String>{};
+
 String _remarkOf(String l) {
+  final hit = _remarkCache[l];
+  if (hit != null) return hit;
+  final r = _remarkOfUncached(l);
+  if (_remarkCache.length >= 4096) _remarkCache.clear();
+  _remarkCache[l] = r;
+  return r;
+}
+
+String _remarkOfUncached(String l) {
   try {
     if (l.startsWith('vmess://')) {
       final j = jsonDecode(
@@ -842,10 +915,30 @@ String _remarkOf(String l) {
       ) as Map<String, dynamic>;
       return '${j['ps'] ?? ''}';
     }
-    final u = Uri.parse(l);
-    final frag = Uri.decodeComponent(u.fragment);
-    if (frag.isNotEmpty) return frag;
-    return u.host;
+    // Fragment after '#', decoded only when percent-encoded:
+    // Uri.parse over 17k links was the slow path.
+    final hash = l.indexOf('#');
+    if (hash >= 0 && hash < l.length - 1) {
+      final frag = l.substring(hash + 1);
+      return frag.contains('%') ? Uri.decodeComponent(frag) : frag;
+    }
+    // No remark: the host, extracted by hand (userinfo and
+    // port stripped, IPv6 brackets kept whole).
+    final scheme = l.indexOf('://');
+    if (scheme < 0) return '';
+    var rest = l.substring(scheme + 3);
+    final slash = rest.indexOf('/');
+    if (slash >= 0) rest = rest.substring(0, slash);
+    final q = rest.indexOf('?');
+    if (q >= 0) rest = rest.substring(0, q);
+    final at = rest.lastIndexOf('@');
+    if (at >= 0) rest = rest.substring(at + 1);
+    if (rest.startsWith('[')) {
+      final end = rest.indexOf(']');
+      return end > 0 ? rest.substring(1, end) : rest;
+    }
+    final colon = rest.indexOf(':');
+    return colon >= 0 ? rest.substring(0, colon) : rest;
   } catch (_) {
     return l;
   }
@@ -886,12 +979,24 @@ String _snapshot(Store s) {
         .join(', '),
   );
   b.write('. ');
-  final best = s.pings.entries.where((e) => e.value > 0).toList()
-    ..sort((a, b) => a.value.compareTo(b.value));
+  // Fastest 5 in one pass: pings can hold ~17k entries and
+  // this runs for every model attempt's system prompt.
+  final best = <MapEntry<String, int>>[];
+  for (final e in s.pings.entries) {
+    if (e.value <= 0) continue;
+    var i = 0;
+    while (i < best.length && best[i].value <= e.value) {
+      i++;
+    }
+    if (i < 5) {
+      best.insert(i, e);
+      if (best.length > 5) best.removeLast();
+    }
+  }
   if (best.isNotEmpty) {
     b.write('Fastest tested servers: ');
     b.write(
-      best.take(5).map((e) => '${_remarkOf(e.key)} ${e.value} ms').join(', '),
+      best.map((e) => '${_remarkOf(e.key)} ${e.value} ms').join(', '),
     );
     b.write('.');
   }
@@ -1051,6 +1156,51 @@ class _AiChatState extends State<AiChatPage> {
   String currentChatId = '';
   String currentTitle = '';
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  // History persistence state: a large aichats.json loads
+  // async (see _loadChats); saves before it lands are held,
+  // never written over the not-yet-read history. Writes are
+  // debounced + encoded via compute() (see _saveChats).
+  bool _chatsLoaded = false;
+  bool _chatTouched = false;
+  bool _saveHeldForLoad = false;
+  Timer? _chatSaveT;
+  bool _chatWriteInFlight = false;
+  bool _chatWriteDirty = false;
+  File? _chatsFileCache;
+  // Identical MarkdownBody widgets per message text+theme:
+  // the body rebuilds on every Store notify (pulse, ticks,
+  // logs), and re-parsing markdown for every visible bubble
+  // each time was the chat's main jank. Returning the same
+  // widget instance lets Flutter skip the subtree rebuild.
+  final _mdCache = <(int, int, String), Widget>{};
+
+  Widget _markdownFor(String text, ColorScheme cs) {
+    final key = (cs.onSurface.toARGB32(), cs.primary.toARGB32(), text);
+    final hit = _mdCache[key];
+    if (hit != null) return hit;
+    if (_mdCache.length >= 60) _mdCache.clear();
+    final w = Directionality(
+      textDirection: _dirOf(text),
+      child: MarkdownBody(
+        data: text,
+        selectable: true,
+        styleSheet: MarkdownStyleSheet(
+          p: TextStyle(fontSize: 14, height: 1.45, color: cs.onSurface),
+          a: TextStyle(
+            color: cs.primary,
+            decoration: TextDecoration.underline,
+          ),
+          code: TextStyle(
+            fontSize: 13,
+            color: cs.onSurface,
+            backgroundColor: cs.onSurface.withOpacity(.10),
+          ),
+        ),
+      ),
+    );
+    _mdCache[key] = w;
+    return w;
+  }
 
   /// A new message, stamped with "now" so its bubble can show
   /// its time. Loaded history keeps its saved stamp instead.
@@ -1065,8 +1215,11 @@ class _AiChatState extends State<AiChatPage> {
     currentChatId = DateTime.now().millisecondsSinceEpoch.toString();
     _loadChats();
     // A plain open resumes the last conversation; a Logs-opened
-    // chat (attachment/autoAsk) always starts fresh.
-    if (widget.attachment == null &&
+    // chat (attachment/autoAsk) always starts fresh. (When the
+    // history file is large the load finishes async and
+    // _finishLoadChats does this resume then.)
+    if (_chatsLoaded &&
+        widget.attachment == null &&
         widget.autoAsk == null &&
         savedChats.isNotEmpty) {
       final last = savedChats.first;
@@ -1100,46 +1253,114 @@ class _AiChatState extends State<AiChatPage> {
   /// Chat history file: same directory rule as Store's own file
   /// (app-private files dir, temp dir as a fallback).
   File _chatsFile() {
+    final hit = _chatsFileCache;
+    if (hit != null) return hit;
     const d = '/data/data/com.v2rayag.v2rayag/files';
     final dir = Directory(d);
-    return File(
+    final f = File(
       '${dir.existsSync() ? d : Directory.systemTemp.path}/aichats.json',
     );
+    if (f.path.startsWith(d)) _chatsFileCache = f;
+    return f;
+  }
+
+  List<_Chat> _parseChats(Object? j) {
+    final out = <_Chat>[];
+    for (final e in (j as List)) {
+      final m = e as Map<String, dynamic>;
+      final ms = <_Msg>[];
+      for (final x in (m['msgs'] as List? ?? [])) {
+        final xm = x as Map<String, dynamic>;
+        final ts = xm['ts'];
+        ms.add(
+          _Msg(
+            xm['u'] == true,
+            '${xm['t'] ?? ''}',
+            xm['a'] as String?,
+            ts is int ? DateTime.fromMillisecondsSinceEpoch(ts) : null,
+            xm['cl'] as String?,
+          ),
+        );
+      }
+      out.add(
+        _Chat(
+          id: '${m['id'] ?? ''}',
+          title: '${m['title'] ?? ''}',
+          msgs: ms,
+          pinned: m['p'] == true,
+        ),
+      );
+    }
+    return out;
   }
 
   void _loadChats() {
     try {
       final f = _chatsFile();
-      if (!f.existsSync()) return;
-      final j = jsonDecode(f.readAsStringSync()) as List;
-      savedChats.clear();
-      for (final e in j) {
-        final m = e as Map<String, dynamic>;
-        final ms = <_Msg>[];
-        for (final x in (m['msgs'] as List? ?? [])) {
-          final xm = x as Map<String, dynamic>;
-          final ts = xm['ts'];
-          ms.add(
-            _Msg(
-              xm['u'] == true,
-              '${xm['t'] ?? ''}',
-              xm['a'] as String?,
-              ts is int ? DateTime.fromMillisecondsSinceEpoch(ts) : null,
-              xm['cl'] as String?,
-            ),
-          );
-        }
-        savedChats.add(
-          _Chat(
-            id: '${m['id'] ?? ''}',
-            title: '${m['title'] ?? ''}',
-            msgs: ms,
-            pinned: m['p'] == true,
-          ),
-        );
+      if (!f.existsSync()) {
+        _chatsLoaded = true;
+        return;
       }
+      // Small history: sync is fine and the resume is instant.
+      // Large history (20 chats x 100 long messages = MBs):
+      // read + decode async via compute(), so opening the chat
+      // never freezes on history the user may not even open.
+      if (f.lengthSync() <= 131072) {
+        savedChats.addAll(_parseChats(jsonDecode(f.readAsStringSync())));
+        _chatsLoaded = true;
+        return;
+      }
+      unawaited(_loadChatsAsync(f));
     } catch (_) {
       savedChats.clear();
+      _chatsLoaded = true;
+    }
+  }
+
+  Future<void> _loadChatsAsync(File f) async {
+    List<_Chat> loaded = [];
+    try {
+      loaded = _parseChats(await compute(_decodeChatsJson, await f.readAsString()));
+    } catch (_) {}
+    _chatsLoaded = true;
+    if (!mounted) {
+      // Page already gone: still merge + flush any held save
+      // so a message sent before closing is not lost, without
+      // touching UI state.
+      _mergeLoadedChats(loaded);
+      if (_saveHeldForLoad) {
+        _saveHeldForLoad = false;
+        _saveChats();
+        _flushChatsSave();
+      }
+      return;
+    }
+    final resume = widget.attachment == null &&
+        widget.autoAsk == null &&
+        !_chatTouched &&
+        msgs.isEmpty &&
+        loaded.isNotEmpty;
+    setState(() {
+      _mergeLoadedChats(loaded);
+      if (resume) {
+        final last = savedChats.first;
+        _applyChat(last.id, last.title, last.msgs);
+      }
+    });
+    if (_saveHeldForLoad) {
+      _saveHeldForLoad = false;
+      _saveChats();
+    }
+  }
+
+  /// Merges disk history under whatever happened while it
+  /// loaded (a fresh send, a rename): in-memory entries win
+  /// by id, disk-only chats keep their order after them.
+  void _mergeLoadedChats(List<_Chat> loaded) {
+    final have = savedChats.map((c) => c.id).toSet();
+    savedChats.addAll(loaded.where((c) => !have.contains(c.id)));
+    while (savedChats.length > 20) {
+      savedChats.removeLast();
     }
   }
 
@@ -1171,32 +1392,62 @@ class _AiChatState extends State<AiChatPage> {
           savedChats.removeLast();
         }
       }
-      _chatsFile().writeAsStringSync(
-        jsonEncode(
-          savedChats
-              .map(
-                (c) => {
-                  'id': c.id,
-                  'title': c.title,
-                  if (c.pinned) 'p': true,
-                  'msgs': c.msgs
-                      .map(
-                        (m) => {
-                          'u': m.user,
-                          't': m.text,
-                          if (m.attach != null) 'a': m.attach,
-                          if (m.time != null)
-                            'ts': m.time!.millisecondsSinceEpoch,
-                          if (m.connLink != null) 'cl': m.connLink,
-                        },
-                      )
-                      .toList(),
-                },
-              )
-              .toList(),
-        ),
-      );
+      // In-memory state above is updated synchronously (the
+      // drawer/resume logic reads it); the file write is
+      // debounced, encoded via compute() and async. The old
+      // sync encode+write of the whole history ran several
+      // times per send (user msg, reply, dispose).
+      if (!_chatsLoaded) {
+        // Never overwrite history that has not been read yet.
+        _saveHeldForLoad = true;
+        return;
+      }
+      _chatSaveT?.cancel();
+      _chatSaveT = Timer(const Duration(milliseconds: 700), _flushChatsSave);
     } catch (_) {}
+  }
+
+  Future<void> _flushChatsSave() async {
+    _chatSaveT?.cancel();
+    _chatSaveT = null;
+    if (!_chatsLoaded) {
+      _saveHeldForLoad = true;
+      return;
+    }
+    if (_chatWriteInFlight) {
+      _chatWriteDirty = true;
+      return;
+    }
+    _chatWriteInFlight = true;
+    try {
+      final data = <dynamic>[
+        for (final c in savedChats)
+          {
+            'id': c.id,
+            'title': c.title,
+            if (c.pinned) 'p': true,
+            'msgs': [
+              for (final m in c.msgs)
+                {
+                  'u': m.user,
+                  't': m.text,
+                  if (m.attach != null) 'a': m.attach,
+                  if (m.time != null) 'ts': m.time!.millisecondsSinceEpoch,
+                  if (m.connLink != null) 'cl': m.connLink,
+                },
+            ],
+          },
+      ];
+      final text = await compute(_encodeChatsJson, data);
+      await _chatsFile().writeAsString(text, flush: true);
+    } catch (_) {
+    } finally {
+      _chatWriteInFlight = false;
+      if (_chatWriteDirty) {
+        _chatWriteDirty = false;
+        unawaited(_flushChatsSave());
+      }
+    }
   }
 
   void _applyChat(String id, String title, List<_Msg> m) {
@@ -1222,12 +1473,14 @@ class _AiChatState extends State<AiChatPage> {
 
   void _switchChat(_Chat c) {
     if (busy || actionProgress != null) return;
+    _chatTouched = true;
     _saveChats();
     setState(() => _applyChat(c.id, c.title, c.msgs));
   }
 
   void _newChat() {
     if (busy || actionProgress != null) return;
+    _chatTouched = true;
     _saveChats();
     setState(
       () =>
@@ -1425,6 +1678,7 @@ class _AiChatState extends State<AiChatPage> {
   Future<void> _send(String text) async {
     final q = text.trim();
     if (q.isEmpty || busy || actionProgress != null) return;
+    _chatTouched = true;
     _chatCancelled = false;
     final s = widget.s;
     // The reply language mirrors the language the user wrote in,
@@ -1509,7 +1763,7 @@ class _AiChatState extends State<AiChatPage> {
           {'type': 'text', 'text': content},
           {
             'type': 'image_url',
-            'image_url': {'url': 'data:$imgMime;base64,${base64Encode(img)}'},
+            'image_url': {'url': 'data:$imgMime;base64,${await compute(_b64Encode, img)}'},
           },
         ],
       });
@@ -1638,6 +1892,9 @@ class _AiChatState extends State<AiChatPage> {
   @override
   void dispose() {
     _saveChats();
+    _chatSaveT?.cancel();
+    _chatSaveT = null;
+    unawaited(_flushChatsSave());
     // A Psiphon tunnel this chat started for AI is stopped when the
     // chat closes, so it never lingers or gets restored as a
     // session the user did not ask for. Tunnels the user already
@@ -1806,12 +2063,21 @@ class _AiChatState extends State<AiChatPage> {
         // network", "Connecting (3/42)") replace the chat's old
         // probe counter, so the row never claims progress the
         // engine is not making.
+        var lastProgressMs = 0;
+        var lastProgressMsg = '';
         final engineSub = s.engine.states.listen((e) {
           if (!mounted || _connectCancelled) return;
           var msg = e.message;
           if (e.phase == Phase.connecting && msg.startsWith('Connecting ')) {
             msg = msg.substring('Connecting '.length);
           }
+          // Coalesce progress rebuilds: identical text never
+          // rebuilds, changed text at most ~7x/s.
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (msg == lastProgressMsg && actionProgress != null) return;
+          if (nowMs - lastProgressMs < 150 && actionProgress != null) return;
+          lastProgressMs = nowMs;
+          lastProgressMsg = msg;
           setState(() {
             actionProgress = msg;
             actionProgressTesting =
@@ -2208,18 +2474,18 @@ class _AiChatState extends State<AiChatPage> {
           final req = await c.postUrl(Uri.parse('$base/chat/completions'));
           req.headers.set('Content-Type', 'application/json');
           req.headers.set('Authorization', 'Bearer $key');
+          // Body can carry a 12k attachment or a multi-MB
+          // base64 image: encode it off the UI isolate.
           req.add(
-            utf8.encode(
-              jsonEncode({
-                'model': model,
-                'messages': [
-                  {'role': 'system', 'content': _systemPrompt(s, fa)},
-                  ...history,
-                ],
-                'temperature': 0.3,
-                'max_tokens': 1200,
-              }),
-            ),
+            await compute(_encodeChatBody, {
+              'model': model,
+              'messages': [
+                {'role': 'system', 'content': _systemPrompt(s, fa)},
+                ...history,
+              ],
+              'temperature': 0.3,
+              'max_tokens': 1200,
+            }),
           );
           final res = await req.close().timeout(const Duration(seconds: 15));
           final body = await res
@@ -3215,6 +3481,9 @@ class _AiChatState extends State<AiChatPage> {
                           );
                       });
                     }
+                    final lastConnIdx = lastConnectedMessageIndex(
+                      msgs.map((x) => x.connLink).toList(),
+                    );
                     return ListView.builder(
                       controller: _chatScroll,
                       padding: const EdgeInsets.all(12),
@@ -3375,31 +3644,7 @@ class _AiChatState extends State<AiChatPage> {
                                                 bottomEnd: Radius.circular(18),
                                               ),
                                         ),
-                                        child: Directionality(
-                                          textDirection: _dirOf(m.text),
-                                          child: MarkdownBody(
-                                            data: m.text,
-                                            selectable: true,
-                                            styleSheet: MarkdownStyleSheet(
-                                              p: TextStyle(
-                                                fontSize: 14,
-                                                height: 1.45,
-                                                color: cs.onSurface,
-                                              ),
-                                              a: TextStyle(
-                                                color: cs.primary,
-                                                decoration:
-                                                    TextDecoration.underline,
-                                              ),
-                                              code: TextStyle(
-                                                fontSize: 13,
-                                                color: cs.onSurface,
-                                                backgroundColor: cs.onSurface
-                                                    .withOpacity(.10),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
+                                        child: _markdownFor(m.text, cs),
                                       ),
                                       Row(
                                         children: [
@@ -3490,13 +3735,7 @@ class _AiChatState extends State<AiChatPage> {
                                             Phase.connected,
                                         currentLink: s.engine.currentLink,
                                         msgLink: m.connLink,
-                                        isLastConn:
-                                            i ==
-                                            lastConnectedMessageIndex(
-                                              msgs
-                                                  .map((x) => x.connLink)
-                                                  .toList(),
-                                            ),
+                                        isLastConn: i == lastConnIdx,
                                       ))
                                         _connectedShortcuts(s, m.connLink!),
                                     ],

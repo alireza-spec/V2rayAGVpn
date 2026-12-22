@@ -21,8 +21,31 @@ library;
 
 enum LogKind { neutral, error, success }
 
+// Compiled once. Log lines arrive in floods (Psiphon notices,
+// logcat dumps) and every line passes several of these functions;
+// a fresh RegExp per call was measurable main-isolate work.
+final _timePrefixRe = RegExp(r'^\d{2}:\d{2}:\d{2}\s+');
+final _repeatsRe = RegExp(r',?"repeats"\s*:\s*\d+');
+final _diagIdRe = RegExp(r'"diagnosticID"\s*:\s*"[^"]*"');
+final _auditRe = RegExp(r'audit\([\d.:]+\)');
+final _inoRe = RegExp(r'\bino=\d+');
+final _logcatPrefixRe = RegExp(r'^\d{2}-\d{2} [\d:.]+ \d+ \d+ [A-Z] ');
+final _wsRunRe = RegExp(r'\s+');
+
 String _stripTime(String line) =>
-    line.replaceFirst(RegExp(r'^\d{2}:\d{2}:\d{2}\s+'), '').trim();
+    line.replaceFirst(_timePrefixRe, '').trim();
+
+// Single-entry memos: the same line is classified/filtered/keyed
+// several times in a row (engine deduper -> store filter -> store
+// deduper -> UI vital/tint), each pass scanning ~100 substring
+// checks over a lowercased copy. One cached line covers that
+// pipeline; the next different line simply replaces it.
+String? _noiseLine;
+bool _noiseVal = false;
+String? _kindLine;
+LogKind _kindVal = LogKind.neutral;
+String? _keyLine;
+String _keyVal = '';
 
 /// Lines that must never be red, whatever keywords they contain:
 /// unknown/cancelled outcomes, probing verdicts for a single
@@ -79,6 +102,14 @@ bool _isNeutralOverride(String low) {
 /// for real failures; green ([LogKind.success]) only for a proven
 /// connection / measured result; everything else neutral.
 LogKind classifyLog(String line) {
+  if (line == _kindLine) return _kindVal;
+  final v = _classifyLog(line);
+  _kindLine = line;
+  _kindVal = v;
+  return v;
+}
+
+LogKind _classifyLog(String line) {
   final low = _stripTime(line).toLowerCase();
   if (low.isEmpty || isNoiseLog(line)) return LogKind.neutral;
   if (_isNeutralOverride(low)) return LogKind.neutral;
@@ -140,6 +171,14 @@ LogKind classifyLog(String line) {
 /// meaningful lines (LocalProxyError, meek warnings) are NOT
 /// noise here — [LogDeduper] collapses them to first + count.
 bool isNoiseLog(String line) {
+  if (line == _noiseLine) return _noiseVal;
+  final v = _isNoiseLog(line);
+  _noiseLine = line;
+  _noiseVal = v;
+  return v;
+}
+
+bool _isNoiseLog(String line) {
   final s = _stripTime(line);
   final low = s.toLowerCase();
   // Android system-log dump noise (captureSystemLog).
@@ -194,21 +233,22 @@ bool isNoiseLog(String line) {
 /// address collapses to one key. Names/remarks are kept, so
 /// "Trying A" and "Trying B" stay distinct.
 String logDedupeKey(String line) {
+  if (line == _keyLine) return _keyVal;
   var s = _stripTime(line);
-  s = s.replaceAll(RegExp(r',?"repeats"\s*:\s*\d+'), '');
-  s = s.replaceAll(
-    RegExp(r'"diagnosticID"\s*:\s*"[^"]*"'),
-    '"diagnosticID":""',
-  );
-  s = s.replaceAll(RegExp(r'audit\([\d.:]+\)'), 'audit()');
-  s = s.replaceAll(RegExp(r'\bino=\d+'), 'ino=');
+  // Guard each rewrite with a cheap contains: most lines need none
+  // of them, and replaceAll scans the whole string regardless.
+  if (s.contains('"repeats"')) s = s.replaceAll(_repeatsRe, '');
+  if (s.contains('"diagnosticID"')) {
+    s = s.replaceAll(_diagIdRe, '"diagnosticID":""');
+  }
+  if (s.contains('audit(')) s = s.replaceAll(_auditRe, 'audit()');
+  if (s.contains('ino=')) s = s.replaceAll(_inoRe, 'ino=');
   // logcat prefix: MM-DD HH:MM:SS.mmm pid tid level tag:
-  s = s.replaceAll(
-    RegExp(r'^\d{2}-\d{2} [\d:.]+ \d+ \d+ [A-Z] '),
-    '',
-  );
-  s = s.replaceAll(RegExp(r'\[redacted\]'), '[]');
-  s = s.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+  if (s.length > 18 && s[2] == '-') s = s.replaceAll(_logcatPrefixRe, '');
+  if (s.contains('[redacted]')) s = s.replaceAll('[redacted]', '[]');
+  s = s.replaceAll(_wsRunRe, ' ').trim().toLowerCase();
+  _keyLine = line;
+  _keyVal = s;
   return s;
 }
 
@@ -236,7 +276,9 @@ class LogDeduper {
     }
     final out = <String>[..._summary(), line];
     _key = key;
-    _first = line;
+    // Only the first 140 chars are ever shown in a summary; don't
+    // pin a multi-KB notice line for the whole window.
+    _first = line.length > 160 ? line.substring(0, 160) : line;
     _suppressed = 0;
     _since = t;
     return out;

@@ -28,10 +28,13 @@ class SpeedTestPage extends StatefulWidget {
 
 class _SpeedTestState extends State<SpeedTestPage>
     with SingleTickerProviderStateMixin {
+  // Perf: the pulse ticker runs ONLY while a test is running.
+  // It used to repeat() forever from initState, waking the
+  // vsync loop on an idle page for a pulse nobody was reading.
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1600),
-  )..repeat();
+  );
   SpeedResult? _result;
   String _stage = '';
   String _error = '';
@@ -123,6 +126,7 @@ class _SpeedTestState extends State<SpeedTestPage>
 
   Future<void> _start() async {
     if (_running || !_connected) return;
+    _anim.repeat();
     setState(() {
       _running = true;
       _cancel = false;
@@ -158,6 +162,7 @@ class _SpeedTestState extends State<SpeedTestPage>
         );
       }
     } catch (_) {
+      _anim.stop();
       if (!mounted) return;
       setState(() {
         _running = false;
@@ -165,6 +170,7 @@ class _SpeedTestState extends State<SpeedTestPage>
       });
       return;
     }
+    _anim.stop();
     if (!mounted) return;
     setState(() {
       _running = false;
@@ -241,21 +247,31 @@ class _SpeedTestState extends State<SpeedTestPage>
           ),
           const SizedBox(height: 8),
           Center(
-            child: SizedBox(
-              width: 280,
-              height: 280,
-              child: TweenAnimationBuilder<double>(
-                // Animate the needle between samples instead of teleporting
-                // it: the gauge glides up and down as the speed changes.
-                duration: const Duration(milliseconds: 300),
-                tween: Tween<double>(begin: 0, end: gaugeValue),
-                builder: (context, animatedValue, _) => CustomPaint(
-                  painter: _GaugePainter(
-                    animatedValue,
-                    gaugeMax,
-                    accent,
-                    _running ? _anim.value : 0,
-                    mutedColor(context),
+            child: RepaintBoundary(
+              child: SizedBox(
+                width: 280,
+                height: 280,
+                child: TweenAnimationBuilder<double>(
+                  // Animate the needle between samples instead of teleporting
+                  // it: the gauge glides up and down as the speed changes.
+                  duration: const Duration(milliseconds: 300),
+                  tween: Tween<double>(begin: 0, end: gaugeValue),
+                  // The center column is the AnimatedBuilder's
+                  // cached child: pulse frames repaint only the
+                  // gauge painter, never rebuild the texts.
+                  builder: (context, animatedValue, center) => AnimatedBuilder(
+                    animation: _anim,
+                    builder: (context, child) => CustomPaint(
+                      painter: _GaugePainter(
+                        animatedValue,
+                        gaugeMax,
+                        accent,
+                        _running ? _anim.value : 0,
+                        mutedColor(context),
+                      ),
+                      child: child,
+                    ),
+                    child: center,
                   ),
                   child: Center(
                     child: Column(
@@ -576,6 +592,7 @@ class _GaugePainter extends CustomPainter {
       old.value != value ||
       old.pulse != pulse ||
       old.max != max ||
+      old.color != color ||
       old.track != track;
 }
 
@@ -608,5 +625,6 @@ class _GraphPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GraphPainter old) => old.samples != samples;
+  bool shouldRepaint(covariant _GraphPainter old) =>
+      old.samples != samples || old.color != color;
 }

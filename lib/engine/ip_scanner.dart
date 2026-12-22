@@ -84,15 +84,23 @@ class IpProbeResult {
 
 /// Sort: matched first by latency, then cert-invalid, then dead.
 List<IpProbeResult> sortProbeResults(List<IpProbeResult> rows) {
-  int rank(IpProbeResult r) =>
-      r.matched ? 0 : (r.certStatus == 'invalid' ? 1 : 2);
-  return [...rows]..sort((a, b) {
-    final c = rank(a).compareTo(rank(b));
-    if (c != 0) return c;
-    final am = a.ms < 0 ? 1 << 30 : a.ms;
-    final bm = b.ms < 0 ? 1 << 30 : b.ms;
-    return am.compareTo(bm);
+  // Decorated: rank/ms key once per row, index keeps input order
+  // for ties (this runs on every progress rebuild in the UI).
+  final deco = <(int, int, int, IpProbeResult)>[
+    for (var i = 0; i < rows.length; i++)
+      (
+        rows[i].matched ? 0 : (rows[i].certStatus == 'invalid' ? 1 : 2),
+        rows[i].ms < 0 ? 1 << 30 : rows[i].ms,
+        i,
+        rows[i],
+      ),
+  ];
+  deco.sort((a, b) {
+    if (a.$1 != b.$1) return a.$1.compareTo(b.$1);
+    if (a.$2 != b.$2) return a.$2.compareTo(b.$2);
+    return a.$3.compareTo(b.$3);
   });
+  return [for (final d in deco) d.$4];
 }
 
 String exportMatchedIps(List<IpProbeResult> rows) =>
@@ -130,14 +138,16 @@ Future<IpProbeResult> probeTlsIp(
         'Connection: close\r\n\r\n',
       );
       final buf = StringBuffer();
+      var tail = '';
       try {
         await for (final chunk in const Utf8Decoder(
           allowMalformed: true,
         ).bind(s).timeout(timeout)) {
           buf.write(chunk);
-          if (buf.length > 4000 || buf.toString().contains('\r\n\r\n')) {
+          if (buf.length > 4000 || (tail + chunk).contains('\r\n\r\n')) {
             break;
           }
+          tail = chunk.length > 3 ? chunk.substring(chunk.length - 3) : chunk;
         }
       } catch (_) {}
       final head = buf.toString();
@@ -239,9 +249,16 @@ List<String> scannerCandidates({
         push(ip);
       }
     case 'Bunny':
-      final pool = [...bunnyIps]..shuffle(rng);
-      for (final ip in pool) {
-        push(ip);
+      // Partial Fisher-Yates: only the first [count] picks are
+      // shuffled into place, not the whole edge list.
+      final pool = [...bunnyIps];
+      final picks = count < pool.length ? count : pool.length;
+      for (var i = 0; i < picks; i++) {
+        final j = i + rng.nextInt(pool.length - i);
+        final tmp = pool[i];
+        pool[i] = pool[j];
+        pool[j] = tmp;
+        push(pool[i]);
       }
     case 'Masque':
       for (final ip in [
@@ -296,6 +313,9 @@ List<String> warpCandidateIps(int count, Random rng) {
   return out.take(count).toList();
 }
 
+final _ipSepRe = RegExp(r'[\s,;]+');
+final _cidrTokRe = RegExp(r'^(\d+\.\d+\.\d+\.\d+)/(\d{1,2})$');
+
 /// Expands IPs and CIDRs from pasted text, capped at [cap]
 /// addresses total (a /8 must never expand into a scan).
 List<String> expandIpText(String text, {int cap = 1024}) {
@@ -305,14 +325,15 @@ List<String> expandIpText(String text, {int cap = 1024}) {
     if (out.length < cap && seen.add(ip)) out.add(ip);
   }
 
-  for (final tok in text.split(RegExp(r'[\s,;]+'))) {
+  for (final tok in text.split(_ipSepRe)) {
+    if (out.length >= cap) break; // was: scanned the whole paste anyway
     final v = tok.trim();
     if (v.isEmpty) continue;
     if (isValidIpv4(v)) {
       push(v);
       continue;
     }
-    final m = RegExp(r'^(\d+\.\d+\.\d+\.\d+)/(\d{1,2})$').firstMatch(v);
+    final m = _cidrTokRe.firstMatch(v);
     if (m == null || !isValidIpv4(m.group(1)!)) continue;
     final prefix = int.parse(m.group(2)!);
     if (prefix < 8 || prefix > 32) continue;
@@ -371,12 +392,19 @@ Future<List<IpProbeResult>> runIpScan({
     while (i < ips.length && !cancelled()) {
       final ip = ips[i++];
       out.add(await probe(ip));
-      onProgress(++done, ips.length);
+      // Throttled progress (final always fires): the caller
+      // setStates per callback, and 24 workers finishing in bursts
+      // meant a rebuild per probe on a weak phone.
+      if (++done % 8 == 0 || done == ips.length) {
+        onProgress(done, ips.length);
+      }
     }
   }
 
+  // Requested width is an upper bound, capped for weak devices.
+  final capped = min(width, scanConcurrency());
   await Future.wait(
-    List.generate(min(width, max(1, ips.length)), (_) => worker()),
+    List.generate(min(capped, max(1, ips.length)), (_) => worker()),
   );
   return sortProbeResults(out);
 }

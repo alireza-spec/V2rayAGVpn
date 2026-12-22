@@ -30,6 +30,28 @@ import '../ui/share_links.dart';
 
 String _encodeStoreJson(Map<String, dynamic> j) => jsonEncode(j);
 
+Map<String, dynamic> _decodeStoreJson(String text) =>
+    jsonDecode(text) as Map<String, dynamic>;
+
+String _encodeJsonValue(Object? v) => jsonEncode(v);
+
+Object? _decodeJsonValue(String text) => jsonDecode(text);
+
+/// Recursive copy of a JSON-shaped value. The old
+/// jsonDecode(jsonEncode(x)) deep copy built a multi-MB string
+/// and re-parsed it on the UI isolate for every backup
+/// strip/merge; this walks the structure once, allocating only
+/// the copy itself.
+Object? _deepCopyJson(Object? v) {
+  if (v is Map) {
+    return <String, dynamic>{
+      for (final e in v.entries) '${e.key}': _deepCopyJson(e.value),
+    };
+  }
+  if (v is List) return [for (final e in v) _deepCopyJson(e)];
+  return v;
+}
+
 const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 
 // v10.1.1: the version shown in the app (About dialog + footer).
@@ -37,7 +59,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.24';
+const kAppVersion = '10.1.25';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -1327,7 +1349,7 @@ void _scrubSecretKeys(Object? v) {
 /// Only fields already present are touched, and the input is
 /// deep-copied first — the live store is never mutated.
 Map<String, dynamic> stripBackupStoreSecrets(Map<String, dynamic> storeJson) {
-  final s = jsonDecode(jsonEncode(storeJson)) as Map<String, dynamic>;
+  final s = _deepCopyJson(storeJson) as Map<String, dynamic>;
   for (final k in const [
     'aiApiKey',
     'gonkaApiKey',
@@ -1373,7 +1395,7 @@ Map<String, dynamic> stripBackupStoreSecrets(Map<String, dynamic> storeJson) {
 /// connection link ('cl') removed; titles and texts stay.
 Object? stripBackupChatSecrets(Object? chatsJson) {
   if (chatsJson == null) return null;
-  final c = jsonDecode(jsonEncode(chatsJson));
+  final c = _deepCopyJson(chatsJson);
   _scrubSecretKeys(c);
   return c;
 }
@@ -1407,7 +1429,7 @@ Map<String, dynamic> mergePreservedSecrets(
   Map<String, dynamic> restored,
   Map<String, dynamic> current,
 ) {
-  final out = jsonDecode(jsonEncode(restored)) as Map<String, dynamic>;
+  final out = _deepCopyJson(restored) as Map<String, dynamic>;
   bool filled(Object? v) =>
       v != null &&
       !(v is String && v.isEmpty) &&
@@ -1436,7 +1458,7 @@ Map<String, dynamic> mergePreservedSecrets(
     'bestBySub',
     'srcCache',
   ]) {
-    if (filled(current[k])) out[k] = jsonDecode(jsonEncode(current[k]));
+    if (filled(current[k])) out[k] = _deepCopyJson(current[k]);
   }
   return out;
 }
@@ -1461,6 +1483,14 @@ Map<String, dynamic>? parseBackup(String text) {
     return null;
   }
 }
+
+String _buildBackupArgs(
+  ({Map<String, dynamic> store, Object? chats, bool includeSecrets}) a,
+) => buildBackup(a.store, a.chats, includeSecrets: a.includeSecrets);
+
+Map<String, dynamic> _mergePreservedArgs(
+  ({Map<String, dynamic> restored, Map<String, dynamic> current}) a,
+) => mergePreservedSecrets(a.restored, a.current);
 
 /// How many log lines survive an app-window close / restart.
 /// The in-memory list stays capped at 300; only the newest
@@ -1637,7 +1667,14 @@ class Store extends ChangeNotifier {
     engine = PoolEngine(core, poolUrls: pool)..log = log;
     psiphon = PsiphonEngine()..log = log;
     psiphon.states.listen((e) {
-      notifyListeners();
+      // Coalesce same-phase ticks (traffic/ping updates can
+      // arrive several times a second) to ~1 rebuild/s; a
+      // phase change always notifies immediately.
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (e.phase != _lastPsiPhase || nowMs - _lastPsiNotifyMs >= 900) {
+        _lastPsiNotifyMs = nowMs;
+        notifyListeners();
+      }
       _maybeSnapshotPsiSession();
       _syncTrafficNotification();
       // v48: persist the Psiphon session on phase transitions only
@@ -1669,7 +1706,7 @@ class Store extends ChangeNotifier {
       phase = e.phase;
       curLink = engine.currentLink;
       if (busy && _pulseT == null) {
-        _pulseT = Timer.periodic(const Duration(milliseconds: 600), (_) {
+        _pulseT = Timer.periodic(const Duration(milliseconds: 900), (_) {
           pulse = !pulse;
           notifyListeners();
         });
@@ -1737,6 +1774,7 @@ class Store extends ChangeNotifier {
   // the live ports from the bridge.
   Map<String, dynamic>? psiSessionData;
   PsiphonPhase _lastPsiPhase = PsiphonPhase.idle;
+  int _lastPsiNotifyMs = 0;
 
   /// v48: write (or clear) the saved Psiphon session from the current
   /// engine state and layer flags. Called on phase transitions and
@@ -1851,7 +1889,7 @@ class Store extends ChangeNotifier {
     }
     if (_notifT != null) return;
     _pushTrafficNotification();
-    _notifT = Timer.periodic(const Duration(seconds: 2), (_) {
+    _notifT = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!extra.notifTraffic || !_trafficConnected) {
         _syncTrafficNotification();
         return;
@@ -2059,8 +2097,16 @@ class Store extends ChangeNotifier {
   Map<String, int> providerLastRefresh = {};
   Map<String, Map<String, dynamic>> srcCache = {};
   int _cacheVersion = 0;
+  // Bumped only when srcCache content itself changes, so the
+  // cached srcCache JSON text (see _writeStore) survives
+  // unrelated bundle invalidations (toggles, prewarm).
+  int _srcCacheVersion = 0;
   int _bundlesVersion = -1;
   List<ProviderBundle>? _bundlesCache;
+  List<ProviderBundle>? _allBundlesCache;
+  int _allBundlesVersion = -1;
+  int? _cdnCountCache;
+  int _cdnCountVersion = -1;
   final Map<String,int> _countCache = {};
   int _countVersion = -1;
   final Map<String, String> providerStatus = {};
@@ -2348,29 +2394,45 @@ class Store extends ChangeNotifier {
     });
   }
 
+  File? _fileCache;
   File get _file {
+    final hit = _fileCache;
+    if (hit != null) return hit;
     final d = Directory('/data/data/com.v2rayag.v2rayag/files');
     try {
       if (!d.existsSync()) d.createSync(recursive: true);
     } catch (_) {}
-    return File(
+    final f = File(
       '${d.existsSync() ? d.path : Directory.systemTemp.path}/v2rayag.json',
     );
+    // Cache only the real app-files path; a temp-dir fallback
+    // (files dir not ready yet) is re-resolved next time.
+    if (f.path.startsWith(d.path)) _fileCache = f;
+    return f;
   }
 
   Future<void> load() async {
     final storeExisted = _file.existsSync();
     try {
       Map<String, dynamic> j;
+      // The store is multi-MB once srcCache fills (~17k
+      // configs): decoding it on the UI isolate froze the
+      // first frame. Big files decode via compute(); small
+      // ones stay inline (isolate spawn costs more).
+      Future<Map<String, dynamic>> decodeFile(File f) async {
+        final text = await f.readAsString();
+        return text.length > 262144
+            ? compute(_decodeStoreJson, text)
+            : _decodeStoreJson(text);
+      }
+
       try {
-        j = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
+        j = await decodeFile(_file);
       } catch (_) {
         // v10.1.12: main store unreadable (truncated write, bad
         // byte) — fall back to the .bak copy instead of silently
         // resetting subs/favorites/settings to defaults.
-        j = jsonDecode(
-          await File('${_file.path}.bak').readAsString(),
-        ) as Map<String, dynamic>;
+        j = await decodeFile(File('${_file.path}.bak'));
         log('Store file was damaged; restored from backup copy');
       }
       // Restore persisted logs first (newest first), below any
@@ -2703,9 +2765,40 @@ class Store extends ChangeNotifier {
         updateAvailable = false;
         migrated = true;
       }
+      // Cap the per-config verdict maps: they grow one entry
+      // per tested config forever (17k+ links), inflating
+      // every store encode/write. Oldest ping verdicts go
+      // first; 20k kept is far beyond one pool generation.
+      if (pings.length > 20000) {
+        final keys = pings.keys.toList()
+          ..sort((a, b) => (pingAt[a] ?? 0).compareTo(pingAt[b] ?? 0));
+        for (final k in keys.take(pings.length - 20000)) {
+          pings.remove(k);
+          pingAt.remove(k);
+        }
+        migrated = true;
+      }
+      if (trafficFailed.length > 20000) {
+        trafficFailed = trafficFailed.skip(trafficFailed.length - 10000).toSet();
+        migrated = true;
+      }
+      if (configSpeeds.length > 5000) {
+        final keys = configSpeeds.keys.toList();
+        for (final k in keys.take(keys.length - 5000)) {
+          configSpeeds.remove(k);
+        }
+        migrated = true;
+      }
+      // load() replaces srcCache/providerOrder wholesale
+      // (also on backup restore): every memoized bundle/count
+      // and the cached srcCache encoding must be rebuilt.
+      _cacheVersion++;
+      _srcCacheVersion++;
       if (migrated && !_loadFailed) save();
       _logsPersistOk = true;
     } catch (_) {
+      _cacheVersion++;
+      _srcCacheVersion++;
       _loadFailed = true;
       // A fresh install has no file to protect; a damaged one
       // keeps log-triggered saves off so defaults never clobber it.
@@ -2856,6 +2949,28 @@ class Store extends ChangeNotifier {
     'lastWarpLink': lastWarpLink,
   };
 
+  String? _srcCacheJson;
+  int _srcCacheJsonVersion = -1;
+  DateTime _lastBakCopy = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Encoded srcCache, cached by [_srcCacheVersion]. srcCache
+  /// is the multi-MB bulk of the store (~17k configs) and only
+  /// changes on a provider refresh, while saves fire for logs,
+  /// snapshots and settings every few seconds: re-encoding (and
+  /// isolate-copying) it on every save was the ANR fuel.
+  Future<String> _srcCacheText() async {
+    final hit = _srcCacheJson;
+    if (hit != null && _srcCacheJsonVersion == _srcCacheVersion) return hit;
+    final v = _srcCacheVersion;
+    final text = await compute(_encodeJsonValue, srcCache);
+    // Cache only if nothing changed under the encode.
+    if (_srcCacheVersion == v) {
+      _srcCacheJson = text;
+      _srcCacheJsonVersion = v;
+    }
+    return text;
+  }
+
   Future<void> _writeStore() async {
     if (_writeInFlight) {
       _writeDirty = true;
@@ -2864,13 +2979,50 @@ class Store extends ChangeNotifier {
     _writeInFlight = true;
     _lastStoreWrite = DateTime.now();
     try {
-      // Encode on a background isolate: srcCache makes this MBs.
-      final text = await compute(_encodeStoreJson, _storeJson());
+      // Encode everything EXCEPT srcCache on a background
+      // isolate, then splice the cached srcCache JSON in at
+      // write time (streamed, no multi-MB string concat).
+      final map = _storeJson();
+      map['srcCache'] = null;
+      final rest = await compute(_encodeStoreJson, map);
+      // Neighbouring keys included: a bare '"srcCache":null'
+      // could appear inside a user string value earlier in
+      // the document and splice into the wrong place.
+      const marker = ',"srcCache":null,"providersExpanded":';
+      final at = rest.indexOf(marker);
       final f = _file;
       final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(text, flush: true);
+      if (at < 0) {
+        // Marker missing (shape changed): fall back to a full
+        // encode rather than writing a store without srcCache.
+        map['srcCache'] = srcCache;
+        await tmp.writeAsString(
+          await compute(_encodeStoreJson, map),
+          flush: true,
+        );
+      } else {
+        final src = await _srcCacheText();
+        final sink = tmp.openWrite();
+        try {
+          sink.write(rest.substring(0, at));
+          sink.write(',"srcCache":');
+          sink.write(src);
+          sink.write(',"providersExpanded":');
+          sink.write(rest.substring(at + marker.length));
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+      }
       try {
-        if (await f.exists() && await f.length() > 0) {
+        // .bak is a damage fallback, not a journal: copying
+        // the multi-MB file on every save doubled write IO.
+        // Refresh it at most every 5 minutes.
+        if (DateTime.now().difference(_lastBakCopy) >=
+                const Duration(minutes: 5) &&
+            await f.exists() &&
+            await f.length() > 0) {
+          _lastBakCopy = DateTime.now();
           await f.copy('${f.path}.bak');
         }
       } catch (_) {}
@@ -4414,6 +4566,7 @@ class Store extends ChangeNotifier {
     }
     final info = r['info'] as SubInfo;
     _cacheVersion++;
+    _srcCacheVersion++;
     srcCache[src.url] = {
       'label': src.label,
       'links': List<String>.from(r['links']),
@@ -4571,9 +4724,22 @@ class Store extends ChangeNotifier {
   int get cdnCandidateCount {
     if (cdnLinks.isNotEmpty) return cdnLinks.length;
     if (pool.isNotEmpty) return pool.length;
-    final all = buildBundles().expand((b) => b.links).toList();
-    final cdn = all.where(isCdnLink).length;
-    return cdn > 0 ? cdn : all.where(isTlsLink).length;
+    // Memoized by cache version: this getter runs in build()
+    // and used to expand + scan all ~17k links twice per frame.
+    final hit = _cdnCountCache;
+    if (hit != null && _cdnCountVersion == _cacheVersion) return hit;
+    var cdn = 0, tls = 0;
+    for (final b in buildBundles()) {
+      for (final l in b.links) {
+        if (isCdnLink(l)) {
+          cdn++;
+        } else if (isTlsLink(l)) {
+          tls++;
+        }
+      }
+    }
+    _cdnCountVersion = _cacheVersion;
+    return _cdnCountCache = cdn > 0 ? cdn : tls;
   }
 
   /// True when the CDN tab falls back to provider configs (no CDN
@@ -4890,6 +5056,11 @@ class Store extends ChangeNotifier {
   /// from enabled providers and stranded on one core-rejected
   /// config while thousands of provider configs went untried.
   List<ProviderBundle> allBundles() {
+    // Memoized like buildBundles: deduping ~17k links and
+    // building the origin map on every chat connect/find was
+    // a visible hitch. Callers only read the result.
+    final hit = _allBundlesCache;
+    if (hit != null && _allBundlesVersion == _cacheVersion) return hit;
     final out = <ProviderBundle>[];
     final seen = <String>{};
     for (final id in providerOrder) {
@@ -4916,7 +5087,8 @@ class Store extends ChangeNotifier {
       if (links.isNotEmpty)
         out.add(ProviderBundle(p.id, p.name, links, origin));
     }
-    return out;
+    _allBundlesVersion = _cacheVersion;
+    return _allBundlesCache = out;
   }
 
   Future<void> _prepare() async {
@@ -6578,12 +6750,17 @@ class Store extends ChangeNotifier {
 
   /// v10.1.8: chat history file: same directory rule as the
   /// Store file (app-private files dir, temp dir fallback).
+  File? _chatsFileCache;
   File get _chatsFile {
+    final hit = _chatsFileCache;
+    if (hit != null) return hit;
     const d = '/data/data/com.v2rayag.v2rayag/files';
     final dir = Directory(d);
-    return File(
+    final f = File(
       '${dir.existsSync() ? d : Directory.systemTemp.path}/aichats.json',
     );
+    if (f.path.startsWith(d)) _chatsFileCache = f;
+    return f;
   }
 
   /// v10.1.8: the backup document: the whole store file plus
@@ -6612,12 +6789,43 @@ class Store extends ChangeNotifier {
   String exportBackup({bool includeSecrets = false}) =>
       backupJson(includeSecrets: includeSecrets);
 
+  /// Async export: chat history is read/decoded off the UI
+  /// isolate and the whole envelope (strip + encode of the
+  /// multi-MB store) runs via compute(). Prefer this over
+  /// [backupJson] from UI code; the sync form stays for
+  /// existing callers/tests.
+  Future<String> backupJsonAsync({bool includeSecrets = false}) async {
+    final storeJson = _storeJson();
+    Object? chatsJson;
+    try {
+      final f = _chatsFile;
+      if (await f.exists()) {
+        final text = await f.readAsString();
+        chatsJson = text.length > 262144
+            ? await compute(_decodeJsonValue, text)
+            : jsonDecode(text);
+      }
+    } catch (_) {}
+    return compute(_buildBackupArgs, (
+      store: storeJson,
+      chats: chatsJson,
+      includeSecrets: includeSecrets,
+    ));
+  }
+
+  Future<String> exportBackupAsync({bool includeSecrets = false}) =>
+      backupJsonAsync(includeSecrets: includeSecrets);
+
   /// v10.1.8: restores a backup document. Refuses while
   /// connected (restoring under a live tunnel would desync
   /// the session) and refuses anything that is not a valid
   /// V2rayAG backup. Returns a _tr key for the toast.
   Future<String> restoreBackup(String text) async {
-    final b = parseBackup(text);
+    // Parsing a multi-MB backup on the UI isolate froze the
+    // tap; big documents parse via compute().
+    final b = text.length > 262144
+        ? await compute(parseBackup, text)
+        : parseBackup(text);
     if (b == null) return 'backup_invalid';
     if (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed)
       return 'backup_connected';
@@ -6627,22 +6835,38 @@ class Store extends ChangeNotifier {
     try {
       // Snapshot current store first (undo copy beside the file).
       try {
-        if (_file.existsSync()) _file.copySync('${_file.path}.pre-restore');
+        if (await _file.exists()) {
+          await _file.copy('${_file.path}.pre-restore');
+        }
       } catch (_) {}
       var storeToWrite = b['store'] as Map<String, dynamic>;
       // Stage 6: secret-free backup keeps this phone's keys,
       // subscriptions and WARP identity (see mergePreservedSecrets).
-      if (b['secretsIncluded'] != true && _file.existsSync()) {
+      if (b['secretsIncluded'] != true && await _file.exists()) {
         try {
-          final cur = jsonDecode(_file.readAsStringSync());
+          final curText = await _file.readAsString();
+          final cur = curText.length > 262144
+              ? await compute(_decodeJsonValue, curText)
+              : jsonDecode(curText);
           if (cur is Map<String, dynamic>) {
-            storeToWrite = mergePreservedSecrets(storeToWrite, cur);
+            storeToWrite = await compute(_mergePreservedArgs, (
+              restored: storeToWrite,
+              current: cur,
+            ));
           }
         } catch (_) {}
       }
-      _file.writeAsStringSync(jsonEncode(storeToWrite));
+      await _file.writeAsString(
+        await compute(_encodeStoreJson, storeToWrite),
+        flush: true,
+      );
       final chats = b['chats'];
-      if (chats is List) _chatsFile.writeAsStringSync(jsonEncode(chats));
+      if (chats is List) {
+        await _chatsFile.writeAsString(
+          await compute(_encodeJsonValue, chats),
+          flush: true,
+        );
+      }
       await load();
       log('Backup restored');
       return 'backup_restored';
@@ -6689,6 +6913,8 @@ class Store extends ChangeNotifier {
     pingAt.clear();
     sel.clear();
     srcCache = {};
+    _cacheVersion++;
+    _srcCacheVersion++;
     providerLastRefresh = {};
     fastSeal = '';
     lastGoodProvider = '';

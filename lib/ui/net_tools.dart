@@ -30,6 +30,40 @@ void _copy(BuildContext c, String text, String done) {
   ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(done)));
 }
 
+/// Perf: coalesces probe-result rebuilds. The test pages run
+/// 12-13 probes at once and each result used to setState the
+/// whole page (re-sort + rebuild every row) — dozens of full
+/// rebuilds a second on a weak phone. First result paints at
+/// once, the rest batch into one rebuild per 150 ms; the
+/// caller's final setState still shows the complete result.
+class _RebuildThrottle {
+  Timer? _timer;
+  bool _pending = false;
+
+  void poke(VoidCallback rebuild) {
+    if (_timer?.isActive ?? false) {
+      _pending = true;
+      return;
+    }
+    rebuild();
+    _arm(rebuild);
+  }
+
+  void _arm(VoidCallback rebuild) {
+    _timer = Timer(const Duration(milliseconds: 150), () {
+      if (_pending) {
+        _pending = false;
+        rebuild();
+        _arm(rebuild);
+      } else {
+        _timer = null;
+      }
+    });
+  }
+
+  void dispose() => _timer?.cancel();
+}
+
 /// Reads a picked .txt file as text, or null when cancelled or
 /// unreadable. Same pattern as the subscription file import.
 Future<String?> _pickTxt() async {
@@ -232,6 +266,7 @@ class DnsTestPage extends StatefulWidget {
 }
 
 class _DnsTestState extends State<DnsTestPage> {
+  final _throttle = _RebuildThrottle();
   final customCtl = TextEditingController();
   final entries = <DnsEntry>[...dnsProviderDefaults];
   final results = <String, int>{};
@@ -239,6 +274,7 @@ class _DnsTestState extends State<DnsTestPage> {
 
   @override
   void dispose() {
+    _throttle.dispose();
     customCtl.dispose();
     super.dispose();
   }
@@ -250,7 +286,10 @@ class _DnsTestState extends State<DnsTestPage> {
     });
     await _runPool(entries, 13, (e) async {
       final ms = await _dnsQuery(e.ip);
-      if (mounted) setState(() => results[e.ip] = ms ?? -1);
+      results[e.ip] = ms ?? -1;
+      _throttle.poke(() {
+        if (mounted) setState(() {});
+      });
     });
     if (mounted) setState(() => testing = false);
   }
@@ -271,139 +310,168 @@ class _DnsTestState extends State<DnsTestPage> {
     });
     return Scaffold(
       appBar: AppBar(title: Text(s.t('dnstest'))),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            s.t('dnstest_d'),
-            style: TextStyle(color: mutedColor(context), fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: customCtl,
-                  decoration: InputDecoration(
-                    labelText: s.t('customdns'),
-                    border: const OutlineInputBorder(),
+      // Lazy rows: imported lists reach 100+ entries; a plain
+      // ListView built and laid out every row on every rebuild.
+      body: CustomScrollView(
+        cacheExtent: 250,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.t('dnstest_d'),
+                    style: TextStyle(color: mutedColor(context), fontSize: 12),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: () {
-                  final v = customCtl.text.trim();
-                  if (v.isEmpty || entries.any((e) => e.ip == v)) return;
-                  if (!isValidIpv4(v)) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(s.t('invalidip'))));
-                    return;
-                  }
-                  setState(() {
-                    entries.add(DnsEntry(v, v));
-                    customCtl.clear();
-                  });
-                },
-                child: Text(s.t('addcustom')),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            icon: const Icon(Icons.speed),
-            label: Text(testing ? '...' : s.t('test')),
-            onPressed: testing ? null : _testAll,
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                icon: const Icon(Icons.file_upload_outlined, size: 18),
-                label: Text(s.t('importdns')),
-                onPressed: () async {
-                  final text = await _pickTxt();
-                  if (text == null || !mounted) return;
-                  var added = 0;
-                  for (final raw in text.split(RegExp(r'[\r\n]+'))) {
-                    final line = raw.trim();
-                    if (line.isEmpty) continue;
-                    final parts = line.split(RegExp(r'\s+'));
-                    String name, ip;
-                    if (parts.length >= 2 && isValidIpv4(parts[1])) {
-                      name = parts[0];
-                      ip = parts[1];
-                    } else if (isValidIpv4(parts[0])) {
-                      name = parts[0];
-                      ip = parts[0];
-                    } else {
-                      continue;
-                    }
-                    if (entries.any((e) => e.ip == ip)) continue;
-                    entries.add(DnsEntry(name, ip));
-                    added++;
-                    if (added >= 100) break;
-                  }
-                  if (mounted) setState(() {});
-                  if (mounted)
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('${s.t('added')}: $added')),
-                    );
-                },
-              ),
-              if (results.values.any((v) => v >= 0))
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy, size: 18),
-                  label: Text(s.t('copyworking')),
-                  onPressed: () {
-                    final working =
-                        entries
-                            .where((e) => (results[e.ip] ?? -1) >= 0)
-                            .toList()
-                          ..sort(
-                            (a, b) => results[a.ip]!.compareTo(results[b.ip]!),
-                          );
-                    _copy(
-                      context,
-                      working
-                          .map((e) => '${e.name} ${e.ip} ${results[e.ip]} ms')
-                          .join('\n'),
-                      s.t('copy'),
-                    );
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          for (final e in rows)
-            ListTile(
-              dense: true,
-              title: Text(
-                e.name,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              subtitle: Text(e.ip),
-              trailing: results[e.ip] == null
-                  ? null
-                  : Text(
-                      results[e.ip]! < 0
-                          ? s.t('noreply')
-                          : '${results[e.ip]} ms',
-                      style: TextStyle(
-                        color: results[e.ip]! < 0
-                            ? dangerColor(context)
-                            : (results[e.ip]! < 200
-                                  ? connectedGreenColor(context)
-                                  : (results[e.ip]! < 500
-                                        ? amberColor(context)
-                                        : warningColor(context))),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: customCtl,
+                          decoration: InputDecoration(
+                            labelText: s.t('customdns'),
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
                       ),
-                    ),
-              onTap: () => _copy(context, e.ip, s.t('copy')),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: () {
+                          final v = customCtl.text.trim();
+                          if (v.isEmpty || entries.any((e) => e.ip == v))
+                            return;
+                          if (!isValidIpv4(v)) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(s.t('invalidip'))),
+                            );
+                            return;
+                          }
+                          setState(() {
+                            entries.add(DnsEntry(v, v));
+                            customCtl.clear();
+                          });
+                        },
+                        child: Text(s.t('addcustom')),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.speed),
+                    label: Text(testing ? '...' : s.t('test')),
+                    onPressed: testing ? null : _testAll,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.file_upload_outlined, size: 18),
+                        label: Text(s.t('importdns')),
+                        onPressed: () async {
+                          final text = await _pickTxt();
+                          if (text == null || !mounted) return;
+                          var added = 0;
+                          for (final raw in text.split(RegExp(r'[\r\n]+'))) {
+                            final line = raw.trim();
+                            if (line.isEmpty) continue;
+                            final parts = line.split(RegExp(r'\s+'));
+                            String name, ip;
+                            if (parts.length >= 2 && isValidIpv4(parts[1])) {
+                              name = parts[0];
+                              ip = parts[1];
+                            } else if (isValidIpv4(parts[0])) {
+                              name = parts[0];
+                              ip = parts[0];
+                            } else {
+                              continue;
+                            }
+                            if (entries.any((e) => e.ip == ip)) continue;
+                            entries.add(DnsEntry(name, ip));
+                            added++;
+                            if (added >= 100) break;
+                          }
+                          if (mounted) setState(() {});
+                          if (mounted)
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('${s.t('added')}: $added'),
+                              ),
+                            );
+                        },
+                      ),
+                      if (results.values.any((v) => v >= 0))
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.copy, size: 18),
+                          label: Text(s.t('copyworking')),
+                          onPressed: () {
+                            final working =
+                                entries
+                                    .where((e) => (results[e.ip] ?? -1) >= 0)
+                                    .toList()
+                                  ..sort(
+                                    (a, b) => results[a.ip]!.compareTo(
+                                      results[b.ip]!,
+                                    ),
+                                  );
+                            _copy(
+                              context,
+                              working
+                                  .map(
+                                    (e) =>
+                                        '${e.name} ${e.ip} ${results[e.ip]} ms',
+                                  )
+                                  .join('\n'),
+                              s.t('copy'),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
             ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverList.builder(
+              itemCount: rows.length,
+              addAutomaticKeepAlives: false,
+              itemBuilder: (_, i) {
+                final e = rows[i];
+                return ListTile(
+                  dense: true,
+                  title: Text(
+                    e.name,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(e.ip),
+                  trailing: results[e.ip] == null
+                      ? null
+                      : Text(
+                          results[e.ip]! < 0
+                              ? s.t('noreply')
+                              : '${results[e.ip]} ms',
+                          style: TextStyle(
+                            color: results[e.ip]! < 0
+                                ? dangerColor(context)
+                                : (results[e.ip]! < 200
+                                      ? connectedGreenColor(context)
+                                      : (results[e.ip]! < 500
+                                            ? amberColor(context)
+                                            : warningColor(context))),
+                          ),
+                        ),
+                  onTap: () => _copy(context, e.ip, s.t('copy')),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
@@ -532,6 +600,7 @@ class DomainCheckPage extends StatefulWidget {
 }
 
 class _DomainCheckState extends State<DomainCheckPage> {
+  final _throttle = _RebuildThrottle();
   final customCtl = TextEditingController();
   final domains = <String>[...defaultCheckDomains];
   final results = <String, _DomResult>{};
@@ -539,6 +608,7 @@ class _DomainCheckState extends State<DomainCheckPage> {
 
   @override
   void dispose() {
+    _throttle.dispose();
     customCtl.dispose();
     super.dispose();
   }
@@ -549,8 +619,10 @@ class _DomainCheckState extends State<DomainCheckPage> {
       results.clear();
     });
     await _runPool(domains, 12, (d) async {
-      final r = await _checkDomain(d);
-      if (mounted) setState(() => results[d] = r);
+      results[d] = await _checkDomain(d);
+      _throttle.poke(() {
+        if (mounted) setState(() {});
+      });
     });
     if (mounted) setState(() => testing = false);
   }
@@ -573,118 +645,147 @@ class _DomainCheckState extends State<DomainCheckPage> {
     });
     return Scaffold(
       appBar: AppBar(title: Text(s.t('domaincheck'))),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            s.t('domaincheck_d'),
-            style: TextStyle(color: mutedColor(context), fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: customCtl,
-                  decoration: InputDecoration(
-                    labelText: s.t('customdomain'),
-                    border: const OutlineInputBorder(),
+      // Lazy rows, same reason as the DNS page (70 defaults +
+      // up to 200 imported domains).
+      body: CustomScrollView(
+        cacheExtent: 250,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.t('domaincheck_d'),
+                    style: TextStyle(color: mutedColor(context), fontSize: 12),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: () {
-                  final v = normalizeDomainInput(customCtl.text);
-                  if (v == null) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(s.t('invaliddomain'))),
-                    );
-                    return;
-                  }
-                  if (domains.contains(v)) return;
-                  setState(() {
-                    domains.add(v);
-                    customCtl.clear();
-                  });
-                },
-                child: Text(s.t('addcustom')),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            icon: const Icon(Icons.language_outlined),
-            label: Text(testing ? '...' : s.t('test')),
-            onPressed: testing ? null : _testAll,
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                icon: const Icon(Icons.file_upload_outlined, size: 18),
-                label: Text(s.t('importdomains')),
-                onPressed: () async {
-                  final text = await _pickTxt();
-                  if (text == null || !mounted) return;
-                  var added = 0;
-                  for (final raw in text.split(RegExp(r'[\s,;]+'))) {
-                    final v = normalizeDomainInput(raw);
-                    if (v == null || domains.contains(v)) continue;
-                    domains.add(v);
-                    added++;
-                    if (added >= 200) break;
-                  }
-                  if (mounted) setState(() {});
-                  if (mounted)
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('${s.t('added')}: $added')),
-                    );
-                },
-              ),
-              if (results.values.any((r) => r.ok))
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy, size: 18),
-                  label: Text(s.t('copyhealthy')),
-                  onPressed: () {
-                    final ok =
-                        domains.where((d) => results[d]?.ok == true).toList()
-                          ..sort(
-                            (a, b) => results[a]!.ms.compareTo(results[b]!.ms),
-                          );
-                    _copy(
-                      context,
-                      ok.map((d) => '$d ${results[d]!.ms} ms').join('\n'),
-                      s.t('copy'),
-                    );
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          for (final d in rows)
-            ListTile(
-              dense: true,
-              title: Text(
-                d,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              trailing: results[d] == null
-                  ? null
-                  : Text(
-                      results[d]!.ok
-                          ? '${s.t('reachable')} ${results[d]!.ms} ms (${results[d]!.code})'
-                          : '${s.t('blocked')} (${results[d]!.code ?? s.t('noreply')})',
-                      style: TextStyle(
-                        color: results[d]!.ok
-                            ? connectedGreenColor(context)
-                            : dangerColor(context),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: customCtl,
+                          decoration: InputDecoration(
+                            labelText: s.t('customdomain'),
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
                       ),
-                    ),
-              onTap: () => _copy(context, d, s.t('copy')),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: () {
+                          final v = normalizeDomainInput(customCtl.text);
+                          if (v == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(s.t('invaliddomain'))),
+                            );
+                            return;
+                          }
+                          if (domains.contains(v)) return;
+                          setState(() {
+                            domains.add(v);
+                            customCtl.clear();
+                          });
+                        },
+                        child: Text(s.t('addcustom')),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.language_outlined),
+                    label: Text(testing ? '...' : s.t('test')),
+                    onPressed: testing ? null : _testAll,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.file_upload_outlined, size: 18),
+                        label: Text(s.t('importdomains')),
+                        onPressed: () async {
+                          final text = await _pickTxt();
+                          if (text == null || !mounted) return;
+                          var added = 0;
+                          for (final raw in text.split(RegExp(r'[\s,;]+'))) {
+                            final v = normalizeDomainInput(raw);
+                            if (v == null || domains.contains(v)) continue;
+                            domains.add(v);
+                            added++;
+                            if (added >= 200) break;
+                          }
+                          if (mounted) setState(() {});
+                          if (mounted)
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('${s.t('added')}: $added'),
+                              ),
+                            );
+                        },
+                      ),
+                      if (results.values.any((r) => r.ok))
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.copy, size: 18),
+                          label: Text(s.t('copyhealthy')),
+                          onPressed: () {
+                            final ok =
+                                domains
+                                    .where((d) => results[d]?.ok == true)
+                                    .toList()
+                                  ..sort(
+                                    (a, b) => results[a]!.ms.compareTo(
+                                      results[b]!.ms,
+                                    ),
+                                  );
+                            _copy(
+                              context,
+                              ok
+                                  .map((d) => '$d ${results[d]!.ms} ms')
+                                  .join('\n'),
+                              s.t('copy'),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
             ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverList.builder(
+              itemCount: rows.length,
+              addAutomaticKeepAlives: false,
+              itemBuilder: (_, i) {
+                final d = rows[i];
+                return ListTile(
+                  dense: true,
+                  title: Text(
+                    d,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  trailing: results[d] == null
+                      ? null
+                      : Text(
+                          results[d]!.ok
+                              ? '${s.t('reachable')} ${results[d]!.ms} ms (${results[d]!.code})'
+                              : '${s.t('blocked')} (${results[d]!.code ?? s.t('noreply')})',
+                          style: TextStyle(
+                            color: results[d]!.ok
+                                ? connectedGreenColor(context)
+                                : dangerColor(context),
+                          ),
+                        ),
+                  onTap: () => _copy(context, d, s.t('copy')),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
@@ -752,6 +853,7 @@ class _VlessModifierState extends State<VlessModifierPage> {
   final cfgCtl = TextEditingController();
   final ipsCtl = TextEditingController();
   List<String> outputs = [];
+  String outputsJoined = '';
   String note = '';
 
   @override
@@ -772,6 +874,7 @@ class _VlessModifierState extends State<VlessModifierPage> {
         u.userInfo.isEmpty) {
       setState(() {
         outputs = [];
+        outputsJoined = '';
         note = s.t('invalidconfig');
       });
       return;
@@ -784,6 +887,8 @@ class _VlessModifierState extends State<VlessModifierPage> {
           .map((ip) => applyFronting(cfg, ip: ip, host: ''))
           .toSet()
           .toList();
+      // Joined once here, not on every build.
+      outputsJoined = outputs.join('\n');
       note = '${outputs.length} ${s.t('configs')}';
     });
   }
@@ -840,16 +945,13 @@ class _VlessModifierState extends State<VlessModifierPage> {
               icon: const Icon(Icons.copy, size: 18),
               label: Text(s.t('copy')),
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: outputs.join('\n')));
+                Clipboard.setData(ClipboardData(text: outputsJoined));
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text(s.t('copy'))));
               },
             ),
             const SizedBox(height: 8),
-            SelectableText(
-              outputs.join('\n'),
-              style: const TextStyle(fontSize: 12),
-            ),
+            SelectableText(outputsJoined, style: const TextStyle(fontSize: 12)),
           ],
         ],
       ),
@@ -1289,6 +1391,7 @@ class PortCheckPage extends StatefulWidget {
 }
 
 class _PortCheckState extends State<PortCheckPage> {
+  final _throttle = _RebuildThrottle();
   final hostCtl = TextEditingController(text: '1.1.1.1');
   final portsCtl = TextEditingController(text: '443, 80, 53, 853, 8443, 2053');
   final results = <int, int>{};
@@ -1319,10 +1422,13 @@ class _PortCheckState extends State<PortCheckPage> {
             timeout: const Duration(seconds: 4),
           );
           sock.destroy();
-          if (mounted) setState(() => results[port] = sw.elapsedMilliseconds);
+          results[port] = sw.elapsedMilliseconds;
         } catch (_) {
-          if (mounted) setState(() => results[port] = -1);
+          results[port] = -1;
         }
+        _throttle.poke(() {
+          if (mounted) setState(() {});
+        });
       }),
     );
     if (mounted) setState(() => busy = false);
@@ -1330,6 +1436,7 @@ class _PortCheckState extends State<PortCheckPage> {
 
   @override
   void dispose() {
+    _throttle.dispose();
     hostCtl.dispose();
     portsCtl.dispose();
     super.dispose();
@@ -1404,7 +1511,20 @@ class _ChainState extends State<ChainPage> {
   String? entry, exit;
   bool busy = false;
 
+  // Perf: links/labels/items are computed once and cached.
+  // The old getter re-deduped every personal+sub config on
+  // each access and label() ran core.parse() per config for
+  // BOTH pickers on every build — with big subscriptions that
+  // is thousands of parses just to open the page. The cache
+  // is dropped after a clipboard import (the only way the
+  // config set changes while this page is open).
+  List<String>? _links;
+  List<DropdownMenuItem<String>>? _items;
+  final _labels = <String, String>{};
+
   List<String> get links {
+    final hit = _links;
+    if (hit != null) return hit;
     final seen = <String>{};
     final out = <String>[];
     for (final l in [
@@ -1413,20 +1533,28 @@ class _ChainState extends State<ChainPage> {
     ]) {
       if (seen.add(l)) out.add(l);
     }
-    return out;
+    return _links = out;
   }
 
   String label(String l) {
+    final hit = _labels[l];
+    if (hit != null) return hit;
+    final String r;
     if (l.startsWith('json:')) {
       final cfg = decodeJsonLink(l);
-      return cfg == null ? 'JSON' : 'JSON ${jsonConfigName(cfg)}';
+      r = cfg == null ? 'JSON' : 'JSON ${jsonConfigName(cfg)}';
+    } else {
+      final remark = widget.s.core.parse(l)?.remark ?? '';
+      if (remark.isNotEmpty) {
+        r = remark;
+      } else {
+        final u = Uri.tryParse(l);
+        r = (u != null && u.host.isNotEmpty)
+            ? '${u.scheme} ${u.host}:${u.port}'
+            : l.split('://').first;
+      }
     }
-    final r = widget.s.core.parse(l)?.remark ?? '';
-    if (r.isNotEmpty) return r;
-    final u = Uri.tryParse(l);
-    if (u != null && u.host.isNotEmpty)
-      return '${u.scheme} ${u.host}:${u.port}';
-    return l.split('://').first;
+    return _labels[l] = r;
   }
 
   Widget picker(String title, String? value, ValueChanged<String?> onChanged) =>
@@ -1437,7 +1565,8 @@ class _ChainState extends State<ChainPage> {
           labelText: title,
           border: const OutlineInputBorder(),
         ),
-        items: links
+        // One shared item list for both pickers.
+        items: _items ??= links
             .map(
               (l) => DropdownMenuItem(
                 value: l,
@@ -1582,7 +1711,12 @@ class _ChainState extends State<ChainPage> {
                   ),
                 ),
               );
-              if (mounted) setState(() {});
+              if (mounted) {
+                // Import may have added configs: drop the cache.
+                _links = null;
+                _items = null;
+                setState(() {});
+              }
             },
           ),
         ],

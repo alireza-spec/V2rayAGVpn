@@ -37,22 +37,29 @@ class Candidate {
 /// Groups: real-tested OK (fastest first), handshake-reachable but
 /// real-untested, unreached and untested, real-tested failed last.
 List<Candidate> orderByRealDelay(List<Candidate> ranked) {
-  int group(Candidate c) {
-    if ((c.realMs ?? -1) > 0) return 0;
-    if (c.realMs == null && c.delayMs != null) return 1;
-    if (c.realMs == null) return 2;
-    return 3;
-  }
-
-  final out = [...ranked];
-  out.sort((a, b) {
-    final ga = group(a), gb = group(b);
-    if (ga != gb) return ga.compareTo(gb);
-    if (ga == 0) return a.realMs!.compareTo(b.realMs!);
-    if (ga == 1) return a.delayMs!.compareTo(b.delayMs!);
-    return 0;
+  // Decorated sort: group/key computed once per candidate (not per
+  // comparison) and the input index breaks ties, so equal candidates
+  // keep their ranked order (List.sort is not stable). On a 17k pool
+  // the old comparator re-derived the group ~n·log(n) times.
+  final deco = <(int, int, int, Candidate)>[
+    for (var i = 0; i < ranked.length; i++)
+      (
+        (ranked[i].realMs ?? -1) > 0
+            ? 0
+            : ranked[i].realMs == null
+            ? (ranked[i].delayMs != null ? 1 : 2)
+            : 3,
+        ranked[i].realMs ?? ranked[i].delayMs ?? 0,
+        i,
+        ranked[i],
+      ),
+  ];
+  deco.sort((a, b) {
+    if (a.$1 != b.$1) return a.$1.compareTo(b.$1);
+    if (a.$1 < 2 && a.$2 != b.$2) return a.$2.compareTo(b.$2);
+    return a.$3.compareTo(b.$3);
   });
-  return out;
+  return [for (final d in deco) d.$4];
 }
 
 /// Same link sampled twice (duplicate rows in a bundle/sub) must
@@ -72,12 +79,28 @@ List<Candidate> selectAttemptCandidates(
   Set<String> rejected = const {},
   Set<String> alreadyTried = const {},
 }) {
-  final pool = dedupeCandidatesByLink(ranked)
-      .where((c) => !rejected.contains(c.link) && !alreadyTried.contains(c.link))
-      .toList();
-  final proven = pool.where((c) => (c.realMs ?? -1) > 0 || c.delayMs != null);
-  final rest = pool.where((c) => !((c.realMs ?? -1) > 0 || c.delayMs != null));
-  return [...proven, ...rest].take(maxAttempts).toList();
+  // Single pass, no intermediate copies of a possibly 17k list:
+  // proven candidates fill the attempt set first; the rest are kept
+  // only up to the cap (more can never be attempted), and once the
+  // proven set alone reaches the cap the scan stops entirely.
+  if (maxAttempts <= 0) return const [];
+  final seen = <String>{};
+  final proven = <Candidate>[];
+  final rest = <Candidate>[];
+  for (final c in ranked) {
+    if (!seen.add(c.link) ||
+        rejected.contains(c.link) ||
+        alreadyTried.contains(c.link)) {
+      continue;
+    }
+    if ((c.realMs ?? -1) > 0 || c.delayMs != null) {
+      proven.add(c);
+      if (proven.length >= maxAttempts) break;
+    } else if (rest.length < maxAttempts) {
+      rest.add(c);
+    }
+  }
+  return [...proven, ...rest.take(maxAttempts - proven.length)];
 }
 
 /// CONNECTED line with no empty-field colon: location and ping
@@ -242,7 +265,7 @@ String? serverHostFromLink(String link) {
 String? decodeBase64Loose(String s) {
   try {
     final b = s
-        .replaceAll(RegExp(r'\s'), '')
+        .replaceAll(_wsRe, '')
         .replaceAll('-', '+')
         .replaceAll('_', '/');
     if (b.isEmpty || !RegExp(r'^[A-Za-z0-9+/=]+$').hasMatch(b)) return null;
@@ -535,26 +558,60 @@ Map<String, String>? parseGeoBody(String body) {
   return null;
 }
 
+// Compiled once: these run over multi-MB subscription bodies, and a
+// fresh RegExp per call is pure main-isolate waste.
+final _wsRe = RegExp(r'\s');
+final _linkSchemeRe = RegExp(r'^(vless|vmess|trojan|ss|hysteria2|hy2)://');
+final _configLinkRe = RegExp('(vless|vmess|trojan|ss|hysteria2|hy2)://[^\\s<>\\],;]+');
+
+String? _decodeWholeBase64(String t) {
+  try {
+    final b = t.replaceAll(_wsRe, '').replaceAll('-', '+').replaceAll('_', '/');
+    return utf8.decode(base64.decode(base64.normalize(b)),
+        allowMalformed: true);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Subscription body -> share links (base64 or plain).
 List<String> extractLinks(String body) {
   var t = body.trim();
   if (!t.contains('://')) {
-    try {
-      final b = t
-          .replaceAll(RegExp(r'\s'), '')
-          .replaceAll('-', '+')
-          .replaceAll('_', '/');
-      t = utf8.decode(base64.decode(base64.normalize(b)), allowMalformed: true);
-    } catch (_) {
-      return [];
-    }
+    final decoded = _decodeWholeBase64(t);
+    if (decoded == null) return [];
+    t = decoded;
   }
-  final re = RegExp(r'^(vless|vmess|trojan|ss|hysteria2|hy2)://');
-  return t
-      .split(RegExp(r'[\r\n]+'))
-      .map((e) => e.trim())
-      .where(re.hasMatch)
-      .toList();
+  if (t.contains('\r') && !t.contains('\n')) {
+    // CR-only body (rare): keep the exact old split semantics.
+    return t
+        .split('\r')
+        .map((e) => e.trim())
+        .where(_linkSchemeRe.hasMatch)
+        .toList();
+  }
+  // Line scan without materialising every line as a trimmed copy:
+  // only lines that can start a link are substringed/trimmed. Same
+  // result as split(/[\r\n]+/).map(trim).where(scheme).
+  final out = <String>[];
+  var start = 0;
+  while (start <= t.length) {
+    var end = t.indexOf('\n', start);
+    if (end < 0) end = t.length;
+    // Cheap pre-check on the first non-space character before
+    // allocating the trimmed line.
+    var i = start;
+    while (i < end && (t[i] == ' ' || t[i] == '\t' || t[i] == '\r')) {
+      i++;
+    }
+    if (i < end) {
+      final line = t.substring(i, end).trim();
+      if (_linkSchemeRe.hasMatch(line)) out.add(line);
+    }
+    if (end == t.length) break;
+    start = end + 1;
+  }
+  return out;
 }
 
 /// File/text import: finds config links anywhere in the body, not only
@@ -564,29 +621,20 @@ List<String> extractLinks(String body) {
 List<String> extractConfigLinks(String body) {
   var text = body.trim();
   if (!text.contains('://')) {
-    try {
-      final b = text
-          .replaceAll(RegExp(r'\s'), '')
-          .replaceAll('-', '+')
-          .replaceAll('_', '/');
-      text = utf8.decode(
-        base64.decode(base64.normalize(b)),
-        allowMalformed: true,
-      );
-    } catch (_) {
-      return [];
-    }
+    final decoded = _decodeWholeBase64(text);
+    if (decoded == null) return [];
+    text = decoded;
   }
-  final re = RegExp('(vless|vmess|trojan|ss|hysteria2|hy2)://[^\\s<>\\],;]+');
   final seen = <String>{};
   final out = <String>[];
-  for (final m in re.allMatches(text)) {
+  for (final m in _configLinkRe.allMatches(text)) {
     var link = m.group(0)!;
     while (link.endsWith('"') || link.endsWith("'")) {
       link = link.substring(0, link.length - 1);
     }
-    final uri = Uri.tryParse(link);
-    if (uri == null || uri.scheme.isEmpty) continue;
+    // The regex already guarantees a real scheme + non-empty body;
+    // a Uri.tryParse per match (17k of them) bought nothing — a
+    // malformed authority is rejected later by core.parse anyway.
     if (seen.add(link)) out.add(link);
   }
   return out;
@@ -939,14 +987,19 @@ class PoolEngine {
   void Function(String) log = _noop;
   final LogDeduper _deduper = LogDeduper();
   void _emitLog(String m) {
+    // Emit through [log], never back through _emitLog: recursing fed
+    // every emitted line into the deduper a second time, which both
+    // doubled the regex work per line and corrupted the repeat-run
+    // state (summary/line alternated as the "current" key), so
+    // repeats were not actually suppressed.
     for (final line in _deduper.add(m)) {
-      _emitLog(line);
+      log(line);
     }
   }
 
   void _flushLog() {
     for (final line in _deduper.flush()) {
-      _emitLog(line);
+      log(line);
     }
   }
   final int maxCandidates;
@@ -1428,11 +1481,63 @@ class PoolEngine {
   // Remark matching ignores case, spaces, dashes and underscores, so
   // "TR GAMING", "TR-GAMING" and "TRGAMING" all count as the same
   // priority server (panels write the name slightly differently).
+  static final _normRemarkRe = RegExp(r'[\s\-_]+');
   static String _normRemark(String r) =>
-      r.toLowerCase().replaceAll(RegExp(r'[\s\-_]+'), '');
+      r.toLowerCase().replaceAll(_normRemarkRe, '');
+
+  // Memoised priority check: remarks repeat across a 17k pool and the
+  // old code re-normalised every priority entry (fresh RegExp each)
+  // for every candidate. Cache is keyed by the priority list content
+  // and bounded; it only ever caches this pure function.
+  String _priSig = '';
+  List<String> _priNorm = const [];
+  final Map<String, bool> _priCache = {};
   bool _isPriorityRemark(String remark) {
+    final sig = priority.join('\u0000');
+    if (sig != _priSig) {
+      _priSig = sig;
+      _priNorm = [for (final p in priority) _normRemark(p)];
+      _priCache.clear();
+    }
+    final hit = _priCache[remark];
+    if (hit != null) return hit;
     final n = _normRemark(remark);
-    return priority.any((p) => n.contains(_normRemark(p)));
+    final v = _priNorm.any((p) => p.isNotEmpty && n.contains(p));
+    if (_priCache.length >= 512) _priCache.clear();
+    _priCache[remark] = v;
+    return v;
+  }
+
+  /// Remark of a share link WITHOUT a full core parse: the URL
+  /// fragment for vless/trojan/ss/hysteria2, the `ps` field for
+  /// vmess. Returns null when it cannot be read cheaply (caller
+  /// falls back to core.parse). This is what lets _gather partition
+  /// 17k links by priority without parsing every config (the parse
+  /// builds the full Xray JSON) just to read its name.
+  static String? _cheapRemark(String link) {
+    try {
+      if (link.startsWith('vmess://')) {
+        final raw = link.substring(8).split('#').first;
+        final j = jsonDecode(
+          utf8.decode(base64.decode(base64.normalize(raw))),
+        );
+        if (j is Map) return '${j['ps'] ?? ''}';
+        return null;
+      }
+      final h = link.indexOf('#');
+      if (h < 0) return '';
+      final frag = link.substring(h + 1);
+      if (frag.isEmpty) return '';
+      try {
+        // '+' is a space in panel-written remarks; priority
+        // matching must see the same text the full parse would.
+        return Uri.decodeComponent(frag).replaceAll('+', ' ');
+      } catch (_) {
+        return frag;
+      }
+    } catch (_) {
+      return null;
+    }
   }
 
   bool _isPriority(Candidate c) => _isPriorityRemark(c.remark);
@@ -2313,23 +2418,49 @@ class PoolEngine {
     // Priority servers (e.g. TR GAMING) must always be in the sample:
     // with a big provider the shuffled take(60) below could otherwise
     // leave them out entirely, and the priority pick in _next() can
-    // only choose among sampled configs. So partition first: every
-    // priority link is sampled, the rest fill the remaining slots.
+    // only choose among sampled configs. So partition first: priority
+    // links fill the sample first, the rest fill remaining slots.
     // v10.1.6: skip configs the core already rejected and configs
     // with incomplete fields, so the 60-sample is spent on
     // configs that can actually start. If filtering would empty
     // the pool (e.g. a single Personal config), the original
     // pool is kept so the attempt still runs and reports the
     // real error instead of a confusing empty-pool failure.
+    //
+    // Perf (weak 4 GB phone, 17k-config pools): the old code ran a
+    // full core.parse (builds the whole Xray JSON) on EVERY direct
+    // link just to read its remark for the priority partition, then
+    // parsed the sampled 60 a second time, and parsed every link of
+    // every subscription with no cap — one long main-isolate block
+    // before connecting even started. Now: remarks are read cheaply
+    // (_cheapRemark, full parse only when unreadable), the scan is
+    // chunked with event-loop yields, duplicates are dropped before
+    // parsing, and parsing stops once the sample is full (invalid
+    // links don't consume sample slots; a bounded attempt cap keeps
+    // an all-rotten pool from being parsed end to end).
     var invalidSkipped = 0, invalidFields = 0;
-    final rawFiltered = [...directLinks].where(linkFilter).toList();
-    var filtered = rawFiltered.where((l) => !_badInvalid.contains(l)).toList();
+    var sinceYield = 0;
+
+    final rawFiltered = <String>[];
+    var filtered = <String>[];
+    for (final l in directLinks) {
+      if (linkFilter(l)) {
+        rawFiltered.add(l);
+        if (!_badInvalid.contains(l)) filtered.add(l);
+      }
+      if (++sinceYield >= 512) { sinceYield = 0; await Future<void>.delayed(Duration.zero); }
+    }
     if (filtered.isEmpty && rawFiltered.isNotEmpty) {
       filtered = rawFiltered;
     } else {
       invalidSkipped += rawFiltered.length - filtered.length;
     }
+
     bool isPri(String l) {
+      final cheap = _cheapRemark(l);
+      if (cheap != null && cheap.isNotEmpty) return _isPriorityRemark(cheap);
+      // Remark unreadable cheaply (or empty): only then pay for a
+      // full parse, exactly as before.
       for (final tl in variants(l)) {
         final p = core.parse(tl);
         if (p != null && _isPriorityRemark(p.remark)) return true;
@@ -2339,17 +2470,22 @@ class PoolEngine {
 
     final priLinks = <String>[];
     final restLinks = <String>[];
+    final seenDirect = <String>{};
     for (final l in filtered) {
+      if (!seenDirect.add(l)) continue;
       // v10.1.7: pasted full-JSON configs are not share links, so
       // they bypass variants/parsing entirely: the decoded JSON
-      // becomes a candidate directly (sampling cap does not apply
-      // to personal lists, which are small).
+      // becomes a candidate directly. Capped at maxCandidates so a
+      // giant pasted JSON list cannot stage unbounded candidates
+      // (personal/WARP lists are far below the cap).
       if (l.startsWith('json:')) {
-        final cfg = decodeJsonLink(l);
-        if (cfg != null && configLooksValid(cfg)) {
-          out.add(Candidate(l, jsonConfigName(cfg), cfg, none));
-        } else {
-          invalidFields++;
+        if (out.length < maxCandidates) {
+          final cfg = decodeJsonLink(l);
+          if (cfg != null && configLooksValid(cfg)) {
+            out.add(Candidate(l, jsonConfigName(cfg), cfg, none));
+          } else {
+            invalidFields++;
+          }
         }
         continue;
       }
@@ -2358,11 +2494,18 @@ class PoolEngine {
       } else {
         restLinks.add(l);
       }
+      if (++sinceYield >= 512) { sinceYield = 0; await Future<void>.delayed(Duration.zero); }
     }
+    // Parse links (priority first, both shuffled so a huge priority
+    // set spreads instead of always staging its head) until 60 links
+    // produced a usable candidate or the attempt cap is hit. Small
+    // pools are parsed whole, exactly as before.
+    priLinks.shuffle(_rng);
     restLinks.shuffle(_rng);
-    final keep = 60 - priLinks.length;
-    final sampled = [...priLinks, ...restLinks.take(keep > 0 ? keep : 0)];
-    for (final l in sampled) {
+    final seenParsed = <String>{};
+    bool addCandidates(String l, SubInfo sub) {
+      if (!seenParsed.add(l)) return false;
+      var good = false;
       for (final tl in variants(l)) {
         final p = core.parse(tl);
         if (p == null) continue;
@@ -2370,8 +2513,19 @@ class PoolEngine {
           invalidFields++;
           continue;
         }
-        out.add(Candidate(tl, p.remark, p.config, _linkOrigin[l] ?? none));
+        out.add(Candidate(tl, p.remark, p.config, sub));
+        good = true;
       }
+      return good;
+    }
+
+    var goodLinks = 0, attempts = 0;
+    final attemptCap = filtered.length <= 240 ? filtered.length : 240;
+    for (final l in [...priLinks, ...restLinks]) {
+      if (goodLinks >= 60 || attempts >= attemptCap) break;
+      attempts++;
+      if (addCandidates(l, _linkOrigin[l] ?? none)) goodLinks++;
+      if (++sinceYield >= 32) { sinceYield = 0; await Future<void>.delayed(Duration.zero); }
     }
     final staged = out.length;
     _emitLog(
@@ -2379,13 +2533,31 @@ class PoolEngine {
     );
     var ok = 0, skipped = 0, failed = 0;
     if (urls.isNotEmpty) {
-      final res = await Future.wait(
-        urls.map(
-          (u) =>
-              _fetchSub(u)
-                  .timeout(const Duration(seconds: 9), onTimeout: () => null),
-        ),
+      // Bounded fetch concurrency: firing every subscription at once
+      // (each body up to 8 MB) spikes memory/radio on a weak phone.
+      // Results keep URL order; only the fetching is capped.
+      final res = List<_Fetched?>.filled(urls.length, null);
+      var nextUrl = 0;
+      Future<void> fetchWorker() async {
+        while (nextUrl < urls.length) {
+          final i = nextUrl++;
+          res[i] = await _fetchSub(urls[i])
+              .timeout(const Duration(seconds: 9), onTimeout: () => null);
+        }
+      }
+
+      await Future.wait(
+        List.generate(urls.length < 6 ? urls.length : 6, (_) => fetchWorker()),
       );
+      final usable = res.where((r) => r != null && r.info.usable).length;
+      // Candidate budget across subscriptions: probing/real-ranking
+      // only ever use ~60, so parsing 17k sub links was pure waste.
+      // Each usable sub gets a fair share; invalid links don't
+      // consume it, attempts per sub are bounded.
+      final perSubGood = usable == 0
+          ? 0
+          : (maxCandidates / usable).ceil().clamp(10, maxCandidates);
+      var subGoodTotal = 0;
       for (final r in res) {
         if (r == null) {
           failed++;
@@ -2397,23 +2569,35 @@ class PoolEngine {
           continue;
         }
         ok++;
-        final links = [...r.links.where(linkFilter)]..shuffle(_rng);
+        if (subGoodTotal >= maxCandidates) continue;
+        final links = <String>[];
+        for (final l in r.links) {
+          if (linkFilter(l)) links.add(l);
+          if (++sinceYield >= 512) { sinceYield = 0; await Future<void>.delayed(Duration.zero); }
+        }
+        links.shuffle(_rng);
         var subLinks = links.where((l) => !_badInvalid.contains(l)).toList();
         if (subLinks.isEmpty && links.isNotEmpty) {
           subLinks = links;
         } else {
           invalidSkipped += links.length - subLinks.length;
         }
+        var subGood = 0, subAttempts = 0;
+        final subAttemptCap = subLinks.length <= perSubGood * 4
+            ? subLinks.length
+            : perSubGood * 4;
         for (final l in subLinks) {
-          for (final tl in variants(l)) {
-            final p = core.parse(tl);
-            if (p == null) continue;
-            if (!configLooksValid(p.config)) {
-              invalidFields++;
-              continue;
-            }
-            out.add(Candidate(tl, p.remark, p.config, r.info));
+          if (subGood >= perSubGood ||
+              subAttempts >= subAttemptCap ||
+              subGoodTotal >= maxCandidates) {
+            break;
           }
+          subAttempts++;
+          if (addCandidates(l, r.info)) {
+            subGood++;
+            subGoodTotal++;
+          }
+          if (++sinceYield >= 32) { sinceYield = 0; await Future<void>.delayed(Duration.zero); }
         }
       }
     }
@@ -2469,16 +2653,28 @@ class PoolEngine {
       }
     }
 
-    await Future.wait(List.generate(24, (_) => worker()));
+    // 24 simultaneous TLS handshakes saturate a weak Helio (CPU +
+    // sockets + DNS); cap by core count. Same candidates, same
+    // budget — just fewer handshakes in flight at once.
+    final width = Platform.numberOfProcessors <= 4
+        ? 8
+        : Platform.numberOfProcessors <= 6
+        ? 12
+        : 16;
+    await Future.wait(
+      List.generate(width < cands.length ? width : cands.length, (_) => worker()),
+    );
     done.sort((a, b) => a.delayMs!.compareTo(b.delayMs!));
     _emitLog(
       'Server check: tested $tested, reachable ${done.length}${done.isEmpty ? '' : ', best ${done.first.delayMs} ms'}',
     );
-    final unmeasured = cands.where((c) => c.delayMs == null).toList();
-    final orderedUnmeasured = [
-      ...unmeasured.where((c) => c.link.startsWith('json:')),
-      ...unmeasured.where((c) => !c.link.startsWith('json:')),
-    ];
+    final orderedUnmeasured = <Candidate>[];
+    final unmeasuredRest = <Candidate>[];
+    for (final c in cands) {
+      if (c.delayMs != null) continue;
+      (c.link.startsWith('json:') ? orderedUnmeasured : unmeasuredRest).add(c);
+    }
+    orderedUnmeasured.addAll(unmeasuredRest);
     return [...done, ...orderedUnmeasured];
   }
 
@@ -2567,20 +2763,38 @@ class PoolEngine {
   void _startWatch() {
     _stopTimers();
     _watch = Timer.periodic(const Duration(seconds: 20), (_) => _check());
+    // Usage refresh: 60 s is plenty for a quota box (the connect
+    // path already refreshes immediately in _finish); 20 s meant a
+    // full subscription download+parse 3x a minute (see _refreshSub).
     _subTimer = Timer.periodic(
-      const Duration(seconds: 20),
+      const Duration(seconds: 60),
       (_) => _refreshSub(),
     );
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _tickStats());
   }
 
+  bool _ticking = false;
+  int _tickNo = 0;
+
   Future<void> _tickStats() async {
     final at = _connectedAt;
-    if (at == null || _phase != Phase.connected) return;
-    if (!proxyOnly) {
+    if (at == null || _phase != Phase.connected || _ticking) return;
+    _ticking = true;
+    try {
+      await _tickStatsOnce(at);
+    } finally {
+      _ticking = false;
+    }
+  }
+
+  Future<void> _tickStatsOnce(DateTime at) async {
+    // VPN-active channel call every 2nd tick (bytes every tick, the
+    // speed/timer display needs it); the off-threshold halves with
+    // it, so a stopped VPN is still detected in ~10 s.
+    if (!proxyOnly && ++_tickNo % 2 == 0) {
       final up = await Native.vpnActive();
       if (up == false) {
-        if (++_off >= 10) {
+        if (++_off >= 5) {
           _emitLog(
             'The VPN was stopped (notification button, Android or another VPN app)',
           );
@@ -2591,7 +2805,7 @@ class PoolEngine {
         _off = 0;
       }
       _tunOk = up != false;
-    } else {
+    } else if (proxyOnly) {
       _tunOk = true;
     }
     final s = await Native.bytes();
@@ -2623,13 +2837,18 @@ class PoolEngine {
     if (!_wanted || _checking || _phase != Phase.connected || !_pingOk) return;
     _checking = true;
     try {
+      // One probe, not measurePing's 4 round trips x endpoints:
+      // failover already requires 3 consecutive failures, so the
+      // median bought nothing here but radio/CPU every 20 s.
       final p = _proxyPort != null
-          ? await measurePing()
+          ? await _pingFast(const Duration(seconds: 3))
           : await core.connectedDelay();
       if (p > 0) {
         _fails = 0;
-        _delay = p;
-        _emit();
+        if (_delay != p) {
+          _delay = p;
+          _emit();
+        }
       } else if (++_fails >= 3 && autoFailover) {
         await _restart('the server stopped carrying traffic');
       }
@@ -2642,11 +2861,21 @@ class PoolEngine {
     final su = _subUrl;
     if (su == null || su.isEmpty || !_wanted || _phase != Phase.connected)
       return;
-    final r = await _fetchSub(su);
-    if (r == null) return;
-    _sub = r.info;
-    _emit();
-    if (!r.info.usable && autoFailover && !_checking) {
+    // Headers only: this used to download the whole subscription
+    // body and extractLinks it (17k configs, compute isolate and
+    // all) just to read subscription-userinfo, every 20 s.
+    // fetchSubInfoOnly reads the header and closes; unknown usage
+    // (no header) returns null and leaves the card/failover as-is,
+    // same verdict as before (known=false was always "usable").
+    final info = await fetchSubInfoOnly(su);
+    if (info == null || !_wanted || _phase != Phase.connected) return;
+    final changed =
+        _sub?.used != info.used ||
+        _sub?.total != info.total ||
+        _sub?.expire != info.expire;
+    _sub = info;
+    if (changed) _emit();
+    if (!info.usable && autoFailover && !_checking) {
       _checking = true;
       try {
         await _restart('the subscription ran out of data or time');

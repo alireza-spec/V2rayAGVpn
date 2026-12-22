@@ -78,6 +78,11 @@ List<String> livePsiRegions = [];
 /// CDN or Personal mode.
 enum PsiphonPhase { idle, needsConfig, connecting, connected, failed }
 
+// Compiled once (inproxy notices can arrive in bursts).
+final _inproxyAnnouncingRe = RegExp(r'"announcing"\s*:\s*true');
+final _inproxyConnectedRe = RegExp(r'"connectedClients"\s*:\s*(\d+)');
+final _inproxyConnectingRe = RegExp(r'"connectingClients"\s*:\s*(\d+)');
+
 class PsiphonState {
   final PsiphonPhase phase;
   final String message;
@@ -172,6 +177,14 @@ class PsiphonState {
 /// (phone log 2026-12-22: VPN layer came up, meek closed, then
 /// "no active tunnels" while the UI stayed CONNECTED).
 bool isPsiphonTunnelDeadNotice(String msg) {
+  // Cheap gate: every pattern below contains one of these stems, so
+  // the common notice never pays for a lowercased copy + 5 scans.
+  if (!msg.contains('unnel') &&
+      !msg.contains('meek') &&
+      !msg.contains('Meek') &&
+      !msg.contains('count')) {
+    return false;
+  }
   final low = msg.toLowerCase();
   return low.contains('tunnel failed') ||
       low.contains('no active tunnels') ||
@@ -726,13 +739,14 @@ class PsiphonEngine {
         // defensively: field names have grown across versions, so
         // read what is present and never invent a count.
         final rawMsg = '${j['message'] ?? ''}';
-        int field(String name) {
-          final m = RegExp('"$name"\\s*:\\s*(\\d+)').firstMatch(rawMsg);
+        int field(RegExp re) {
+          final m = re.firstMatch(rawMsg);
           return m == null ? 0 : int.tryParse(m.group(1)!) ?? 0;
         }
 
-        final announcing = RegExp(r'"announcing"\s*:\s*true').hasMatch(rawMsg);
-        final clients = field('connectedClients') + field('connectingClients');
+        final announcing = _inproxyAnnouncingRe.hasMatch(rawMsg);
+        final clients =
+            field(_inproxyConnectedRe) + field(_inproxyConnectingRe);
         if (announcing != _s.inproxyAnnouncing ||
             clients != _s.inproxyClients) {
           _emitLog('Psiphon inproxy: announcing=$announcing clients=$clients');
@@ -952,12 +966,19 @@ class PsiphonEngine {
     );
   }
 
+  bool _liveBusy = false;
+
   void _startLive() {
     _liveTick?.cancel();
     _baseRx = _baseTx = _lastRx = _lastTx = null;
     _lastLiveAt = null;
     _liveTick = Timer.periodic(const Duration(seconds: 1), (_) async {
-      if (!_wanted || _s.phase != PsiphonPhase.connected) return;
+      // Skip a tick while the previous channel call is still in
+      // flight: overlapping ticks queued up behind a slow bridge
+      // and then emitted a burst of stale states. The 1 s cadence
+      // itself stays — it drives the timer/speed display.
+      if (!_wanted || _s.phase != PsiphonPhase.connected || _liveBusy) return;
+      _liveBusy = true;
       try {
         final b = await Native.bytes();
         if (b == null || b.length < 2) return;
@@ -986,7 +1007,10 @@ class PsiphonEngine {
             upTotal: b[1] - (_baseTx ?? b[1]),
           ),
         );
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        _liveBusy = false;
+      }
     });
   }
 
@@ -1147,15 +1171,18 @@ class PsiphonEngine {
         final done = Completer<void>();
         sock.listen(
           (c) {
-            data.addAll(c);
+            // Bounded: only the greeting/reply/status line matter.
+            // Was: unbounded buffer + String.fromCharCodes(data)
+            // rescan of the whole buffer on every chunk.
+            final tailStart = data.length > 4 ? data.length - 4 : 0;
+            final window = [...data.sublist(tailStart), ...c];
+            if (data.length < 8192) data.addAll(c);
             if (!done.isCompleted &&
-                (data.length > 2 && data[0] == 0x05 ||
-                    String.fromCharCodes(data).contains('HTTP/'))) {
-              // greeting reply or HTTP response: handled below by length checks
-            }
-            if (String.fromCharCodes(data).contains('HTTP/') &&
-                !done.isCompleted)
+                String.fromCharCodes(window).contains('HTTP/')) {
               done.complete();
+            } else if (!done.isCompleted && data.length >= 8192) {
+              done.complete();
+            }
           },
           onError: (_) {
             if (!done.isCompleted) done.complete();

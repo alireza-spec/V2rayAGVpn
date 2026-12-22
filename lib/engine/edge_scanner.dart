@@ -103,13 +103,28 @@ int _ipToInt(String ip) {
 String _intToIp(int v) =>
     '${(v >> 24) & 255}.${(v >> 16) & 255}.${(v >> 8) & 255}.${v & 255}';
 
+// (mask, maskedBase) per CIDR, memoised: ipInAnyCidr runs for
+// every non-seed candidate and re-parsed each range every time.
+final _cidrMaskCache = <String, (int, int)?>{};
+
 bool ipInCidr(String ip, String cidr) {
   try {
-    final p = cidr.split('/');
-    final prefix = int.parse(p[1]);
-    if (prefix < 0 || prefix > 32) return false;
-    final mask = prefix == 0 ? 0 : (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF;
-    return (_ipToInt(ip) & mask) == (_ipToInt(p[0]) & mask);
+    if (!_cidrMaskCache.containsKey(cidr)) {
+      (int, int)? v;
+      final p = cidr.split('/');
+      final prefix = int.parse(p[1]);
+      if (prefix >= 0 && prefix <= 32) {
+        final mask = prefix == 0
+            ? 0
+            : (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF;
+        v = (mask, _ipToInt(p[0]) & mask);
+      }
+      if (_cidrMaskCache.length >= 256) _cidrMaskCache.clear();
+      _cidrMaskCache[cidr] = v;
+    }
+    final v = _cidrMaskCache[cidr];
+    if (v == null) return false;
+    return (_ipToInt(ip) & v.$1) == v.$2;
   } catch (_) {
     return false;
   }
@@ -195,12 +210,14 @@ Future<CdnHit?> probeEdge(
       'Accept: */*\r\nConnection: close\r\n\r\n',
     );
     final buf = StringBuffer();
+    var tail = '';
     try {
       await for (final chunk in const Utf8Decoder(
         allowMalformed: true,
       ).bind(s).timeout(timeout)) {
         buf.write(chunk);
-        if (buf.length > 3000 || buf.toString().contains('\r\n\r\n')) break;
+        if (buf.length > 3000 || (tail + chunk).contains('\r\n\r\n')) break;
+        tail = chunk.length > 3 ? chunk.substring(chunk.length - 3) : chunk;
       }
     } finally {
       s.destroy();
@@ -283,12 +300,17 @@ Future<void> scanEdge({
   Future<void> w1() async {
     while (i < q.length && !cancelled()) {
       final h = await probeFn(q[i++]);
-      onProgress(1, ++done, q.length);
+      if (++done % 8 == 0 || done == q.length) {
+        onProgress(1, done, q.length);
+      }
       if (h != null) found.add(h);
     }
   }
 
-  await Future.wait(List.generate(24, (_) => w1()));
+  final width = scanConcurrency();
+  await Future.wait(
+    List.generate(width < q.length ? width : q.length, (_) => w1()),
+  );
   if (cancelled() || found.isEmpty) return onResults([]);
   found.sort((a, b) => a.ms.compareTo(b.ms));
   final top = found.take(30).toList();
@@ -312,7 +334,7 @@ Future<void> scanEdge({
     }
   }
 
-  await Future.wait(List.generate(8, (_) => w2()));
+  await Future.wait(List.generate(6, (_) => w2()));
   var stable = top.where((h) => h.ok >= 3).toList();
   if (stable.isEmpty) stable = top.where((h) => h.ok >= 1).toList();
   stable.sort((a, b) => b.score.compareTo(a.score));

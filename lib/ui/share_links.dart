@@ -739,6 +739,19 @@ Future<void> showShareLinkSheet(
   required String link,
 }) {
   final qrFits = link.length <= 1000;
+  // Perf: one cached QR widget instance, reused across sheet
+  // rebuilds (keyboard inset, theme) — qr_flutter regenerates
+  // the QR matrix on every build, and an identical widget
+  // instance skips the rebuild entirely.
+  final qr = qrFits
+      ? RepaintBoundary(
+          child: Container(
+            color: Colors.white,
+            padding: const EdgeInsets.all(10),
+            child: QrImageView(data: link, version: QrVersions.auto, size: 180),
+          ),
+        )
+      : null;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -798,19 +811,9 @@ Future<void> showShareLinkSheet(
                     ),
                   ),
                 ),
-                if (qrFits) ...[
+                if (qr != null) ...[
                   const SizedBox(height: 14),
-                  Center(
-                    child: Container(
-                      color: Colors.white,
-                      padding: const EdgeInsets.all(10),
-                      child: QrImageView(
-                        data: link,
-                        version: QrVersions.auto,
-                        size: 180,
-                      ),
-                    ),
-                  ),
+                  Center(child: qr),
                 ] else ...[
                   const SizedBox(height: 10),
                   Text(
@@ -1282,6 +1285,7 @@ class _TgProxyState extends State<TelegramProxyPage> {
                     )
                   : ReorderableListView.builder(
                       buildDefaultDragHandles: false,
+                      cacheExtent: 250,
                       padding: const EdgeInsets.only(bottom: 24),
                       itemCount: list.length,
                       onReorderItem: s.reorderTgProxies,

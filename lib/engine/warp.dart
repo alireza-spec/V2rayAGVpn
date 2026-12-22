@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -208,7 +209,9 @@ Future<WarpAccount?> registerWarp({void Function(String)? log}) async {
   final priv = Uint8List.fromList(
     List<int>.generate(32, (_) => r.nextInt(256)),
   );
-  final pub = x25519PublicKey(priv);
+  // Pure-Dart BigInt keygen is a long main-isolate block on a weak
+  // phone; run it on a background isolate (sync API kept for tests).
+  final pub = await Isolate.run(() => x25519PublicKey(priv));
   final c = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   try {
     final req = await c.postUrl(
@@ -709,7 +712,9 @@ Future<MasqueAccount?> registerMasque({void Function(String)? log}) async {
       '/v0a4471/reg',
       log: log,
       body: {
-        'key': base64.encode(x25519PublicKey(wgPriv)),
+        'key': base64.encode(
+          await Isolate.run(() => x25519PublicKey(wgPriv)),
+        ),
         'key_type': 'curve25519',
         'tunnel_type': 'wireguard',
         'fcm_token': '',
@@ -727,7 +732,10 @@ Future<MasqueAccount?> registerMasque({void Function(String)? log}) async {
       log?.call('MASQUE registration failed: no device id/token returned');
       return null;
     }
-    final key = _newP256KeyPair();
+    // P-256 scalar multiplication with a modular inverse per
+    // point add is the heaviest pure-Dart work in the app; keep
+    // it off the main isolate.
+    final key = await Isolate.run(_newP256KeyPair);
     final enrolled = await _masqueApi(
       client,
       'PATCH',
@@ -840,8 +848,9 @@ String masqueConfigJson(
 /// candidate can never pose as connected.
 List<String> masqueCandidateConfigs(MasqueAccount a) {
   final out = <String>[];
+  final seen = <String>{};
   void add(String cfg) {
-    if (!out.contains(cfg)) out.add(cfg);
+    if (seen.add(cfg)) out.add(cfg);
   }
 
   add(masqueConfigJson(a));

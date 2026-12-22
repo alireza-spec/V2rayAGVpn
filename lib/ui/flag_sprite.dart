@@ -20,7 +20,15 @@ Future<ui.Image> _loadSprite() {
   if (f != null) return f;
   final created = () async {
     final data = await rootBundle.load('assets/flags_sprite.png');
-    final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+    // Perf (4 GB phone): the sprite is 2560x2560, ~26 MB decoded
+    // RGBA — a lot for 26-30 px chips and one 176 px button.
+    // Decode capped at 1920 (~14.7 MB); _FlagPainter derives the
+    // cell size from the decoded image, so framing is unchanged
+    // and chips (the common case) still get a 120 px cell.
+    final codec = await ui.instantiateImageCodec(
+      data.buffer.asUint8List(),
+      targetWidth: 1920,
+    );
     final frame = await codec.getNextFrame();
     return frame.image;
   }();
@@ -112,8 +120,13 @@ class FlagSprite extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (hasVectorFlag(code)) {
-      return SizedBox.expand(
-        child: CustomPaint(painter: _VectorFlagPainter(code.toLowerCase())),
+      return RepaintBoundary(
+        child: SizedBox.expand(
+          child: CustomPaint(
+            painter: _VectorFlagPainter(code.toLowerCase()),
+            isComplex: true,
+          ),
+        ),
       );
     }
     final info = flagSpriteIndex[code];
@@ -140,12 +153,15 @@ class FlagSprite extends StatelessWidget {
         // used to draw the flag into a 0x0 canvas — the button
         // stayed plain green forever even with a known country.
         // SizedBox.expand gives it the button's full size.
-        return SizedBox.expand(
-          child: CustomPaint(
-            painter: _FlagPainter(
-              img,
-              info,
-              flagSpriteLeftAligned.contains(code),
+        return RepaintBoundary(
+          child: SizedBox.expand(
+            child: CustomPaint(
+              painter: _FlagPainter(
+                img,
+                info,
+                flagSpriteLeftAligned.contains(code),
+              ),
+              isComplex: true,
             ),
           ),
         );
@@ -162,7 +178,9 @@ class _FlagPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const cell = flagSpriteCell;
+    // Cell size follows the (capped) decode, not the asset's
+    // native 160 px cells.
+    final cell = image.width / flagSpriteCols;
     final col = info.index % flagSpriteCols;
     final row = info.index ~/ flagSpriteCols;
     // The flag was fitted INSIDE its cell: wide flags span the
@@ -184,11 +202,12 @@ class _FlagPainter extends CustomPainter {
       image,
       src,
       Rect.fromLTWH(dx, dy, dw, dh),
-      // The cell is 160 px and the button is far larger on a
-      // real phone: high filter quality makes the upscale a
-      // smooth bicubic instead of visible blocks.
+      // Upscaling to the big button wants high filter quality
+      // (smooth instead of blocky); downscaling to a small chip
+      // is cheaper and cleaner with medium (mipmapped bilinear)
+      // — chips are the many-per-screen case while scrolling.
       Paint()
-        ..filterQuality = FilterQuality.high
+        ..filterQuality = dw > w ? FilterQuality.high : FilterQuality.medium
         ..isAntiAlias = true,
     );
   }

@@ -118,6 +118,24 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "shareImage" -> {
+                    try {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (bytes == null) { result.success(false) } else {
+                            val f = File(cacheDir, "v2rayag-qr.png")
+                            f.writeBytes(bytes)
+                            val uri = FileProvider.getUriForFile(this, "com.v2rayag.v2rayag.fileprovider", f)
+                            val i = Intent(Intent.ACTION_SEND)
+                            i.type = "image/png"
+                            i.putExtra(Intent.EXTRA_STREAM, uri)
+                            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            startActivity(Intent.createChooser(i, "QR"))
+                            result.success(true)
+                        }
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
                 "launch" -> {
                     val pkg = call.argument<String>("pkg")
                     val i = if (pkg == null) null else packageManager.getLaunchIntentForPackage(pkg)

@@ -22,6 +22,15 @@ class Native {
     }
   }
 
+  static Future<bool> shareImage(Uint8List bytes) async {
+    try {
+      return await _c.invokeMethod<bool>('shareImage', {'bytes': bytes}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Bytes received/sent by this app's UID (the VPN service runs in it): [rx, tx].
   static Future<List<int>?> bytes() async {
     try {

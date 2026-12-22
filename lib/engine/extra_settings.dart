@@ -814,8 +814,12 @@ List<Uint8List> _aesRoundKeys(Uint8List key) {
   ];
 }
 
-Uint8List aes256EncryptBlock(Uint8List key, Uint8List block) {
-  final rk = _aesRoundKeys(key);
+Uint8List aes256EncryptBlock(Uint8List key, Uint8List block) =>
+    _aesEncryptWithRk(_aesRoundKeys(key), block);
+
+// Round keys expanded ONCE per export/import: the per-block entry
+// points re-ran the full 60-word key schedule for every 16 bytes.
+Uint8List _aesEncryptWithRk(List<Uint8List> rk, Uint8List block) {
   final s = Uint8List.fromList(block);
   void addRk(int r) {
     for (var i = 0; i < 16; i++) {
@@ -861,8 +865,7 @@ Uint8List aes256EncryptBlock(Uint8List key, Uint8List block) {
   return s;
 }
 
-Uint8List _aes256DecryptBlock(Uint8List key, Uint8List block) {
-  final rk = _aesRoundKeys(key);
+Uint8List _aesDecryptWithRk(List<Uint8List> rk, Uint8List block) {
   final s = Uint8List.fromList(block);
   void addRk(int r) {
     for (var i = 0; i < 16; i++) {
@@ -941,12 +944,13 @@ String aesExportUrl(String plaintext, String password) {
   final pad = 16 - (raw.length % 16);
   final data = Uint8List.fromList([...raw, ...List.filled(pad, pad)]);
   final ct = BytesBuilder();
+  final rk = _aesRoundKeys(encKey);
   var prev = iv;
   for (var off = 0; off < data.length; off += 16) {
     final block = Uint8List.fromList([
       for (var i = 0; i < 16; i++) data[off + i] ^ prev[i],
     ]);
-    prev = aes256EncryptBlock(encKey, block);
+    prev = _aesEncryptWithRk(rk, block);
     ct.add(prev);
   }
   final cipher = ct.toBytes();
@@ -981,10 +985,11 @@ String? aesImportUrl(String url, String password) {
     if (diff != 0) return null;
     final encKey = sha256(utf8.encode('enc:$password'));
     final out = BytesBuilder();
+    final rk = _aesRoundKeys(encKey);
     var prev = iv;
     for (var off = 0; off < cipher.length; off += 16) {
       final block = Uint8List.sublistView(cipher, off, off + 16);
-      final dec = _aes256DecryptBlock(encKey, block);
+      final dec = _aesDecryptWithRk(rk, block);
       out.add([for (var i = 0; i < 16; i++) dec[i] ^ prev[i]]);
       prev = block;
     }
