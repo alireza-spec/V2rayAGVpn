@@ -179,7 +179,7 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
         cfg.put("LocalHttpProxyPort", 0)
         // v10.1.12: diagnostics off in production (battery + log flood);
         // real errors still arrive via onExiting/onUpstreamProxyError.
-        cfg.put("EmitDiagnosticNotices", false)
+        cfg.put("EmitDiagnosticNotices", true)
         return cfg.toString()
     }
 
