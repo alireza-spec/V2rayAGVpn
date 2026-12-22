@@ -144,6 +144,9 @@ class PsiphonEngine {
   DateTime? _lastLiveAt;
   PsiphonState _s = const PsiphonState();
   bool _wanted = false;
+  int _gen = 0; // disconnect/connect generation: stale async work dies
+  bool _retrying = false;
+  Timer? _watchdog;
   // v48: a verification already in flight (duplicate 'connected'
   // events must not run a second one concurrently and reset the timer).
   bool _verifying = false;
@@ -169,6 +172,19 @@ class PsiphonEngine {
   PsiphonState get state => _s;
   void _set(PsiphonState s) {
     _s = s;
+    if (s.phase == PsiphonPhase.connecting && _wanted) {
+      _watchdog ??= Timer(const Duration(seconds: 180), () async {
+        _watchdog = null;
+        if (!_wanted || _s.phase != PsiphonPhase.connecting) return;
+        log('Psiphon: connecting watchdog fired, treating as failure');
+        if (!await _autoRetry()) {
+          _wanted = false;
+          _set(const PsiphonState(phase: PsiphonPhase.failed, message: 'Psiphon timed out'));
+        }
+      });
+    } else if (s.phase != PsiphonPhase.connecting) {
+      _watchdog?.cancel(); _watchdog = null;
+    }
     if (s.phase == PsiphonPhase.connected) _connectedOnce = true;
     _ctrl.add(s);
   }
@@ -271,9 +287,11 @@ class PsiphonEngine {
   /// failed); false when no retry applies, in which case the caller
   /// reports the failure itself. Never sets a failure state itself.
   Future<bool> _autoRetry() async {
-    if (_autoRetryCount >= 3 || _connectedOnce) return false;
+    if (_retrying || !_wanted || _autoRetryCount >= 3 || _connectedOnce) return false;
+    _retrying = true;
+    final gen = _gen;
+    try {
     _autoRetryCount++;
-    _wanted = true;
     // v10.1.15: a saved region with no reachable servers must
     // not dead-end Psiphon; fall back to all regions once.
     if (_region.isNotEmpty && !_regionFallbackTried) {
@@ -284,27 +302,33 @@ class PsiphonEngine {
     }
     log('Psiphon: first dial failed, retrying automatically ($_autoRetryCount/3)');
     _set(const PsiphonState(phase: PsiphonPhase.connecting, message: 'Retrying'));
+    if (gen != _gen || !_wanted) return false;
     try {
       await _m.invokeMethod('start');
-      return true;
+      return gen == _gen && _wanted;
     } catch (e) {
-      _wanted = false;
+      if (gen == _gen) _wanted = false;
       log('Psiphon retry start failed: $e');
       return false;
     }
+    } finally { _retrying = false; }
   }
 
   Future<void> connect() async {
     if (_wanted) return;
+    final gen = ++_gen;
+    _wanted = true;
     _autoRetryCount = 0;
     _connectedOnce = false;
     init();
     if (!await isConfigured()) {
+      if (gen != _gen) return;
+      _wanted = false;
       log('Psiphon: bridge reports not configured');
       _set(const PsiphonState(phase: PsiphonPhase.needsConfig, message: 'Psiphon could not be configured. Check the build bootstrap.'));
       return;
     }
-    _wanted = true;
+    if (gen != _gen || !_wanted) return;
     _set(const PsiphonState(phase: PsiphonPhase.connecting, message: 'Starting Psiphon'));
     try {
       await _m.invokeMethod('start');
@@ -316,7 +340,9 @@ class PsiphonEngine {
   }
 
   Future<void> disconnect() async {
+    _gen++;
     _wanted = false;
+    _watchdog?.cancel(); _watchdog = null;
     _redialAt = null;
     _tick?.cancel();
     _liveTick?.cancel();
@@ -392,18 +418,15 @@ class PsiphonEngine {
         break;
       case 'failed':
         final wasWanted = _wanted;
-        _wanted = false;
         _redialAt = null;
         log('Psiphon failed: ${j['error']}');
-        if (!wasWanted) {
-          // Late failure after a manual disconnect: never revive it.
-          _set(PsiphonState(phase: PsiphonPhase.failed, message: '${j['error'] ?? 'Connection failed'}'));
-          break;
-        }
+        if (!wasWanted) break; // late failure after manual disconnect: ignore
+        _watchdog?.cancel(); _watchdog = null;
         // Fire-and-forget by design: _onEvent is synchronous, and
         // _autoRetry reports nothing itself when it does not retry.
         _autoRetry().then((retried) {
           if (!retried) {
+            _wanted = false;
             _set(PsiphonState(phase: PsiphonPhase.failed, message: '${j['error'] ?? 'Connection failed'}'));
           }
         });

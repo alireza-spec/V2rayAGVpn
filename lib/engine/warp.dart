@@ -111,13 +111,19 @@ class WarpAccount {
   static WarpAccount? fromJson(Object? j) {
     if (j is! Map) return null;
     try {
+      for (final k in ['privateKey','peerPublicKey','endpointHost','addressV4']) {
+        final v = j[k];
+        if (v is! String || v.isEmpty || v == 'null') return null;
+      }
+      final res = (j['reserved'] as List).map((e) => (e as num).toInt()).toList();
+      if (res.length != 3 || res.any((e) => e < 0 || e > 255)) return null;
       return WarpAccount(
         privateKey: '${j['privateKey']}',
         peerPublicKey: '${j['peerPublicKey']}',
         endpointHost: '${j['endpointHost']}',
         addressV4: '${j['addressV4']}',
         addressV6: '${j['addressV6']}',
-        reserved: (j['reserved'] as List).map((e) => (e as num).toInt()).toList(),
+        reserved: res,
         accountId: '${j['accountId']}',
       );
     } catch (_) {
@@ -392,7 +398,7 @@ class MasqueAccount {
         accountId: '${j['accountId']}',
         token: '${j['token']}',
       );
-      if (a.privateKey.isEmpty || a.endpointPublicKey.isEmpty || a.addressV4.isEmpty) return null;
+      if ([a.privateKey,a.endpointPublicKey,a.addressV4,a.endpoint,a.accountId,a.token].any((v) => v.isEmpty || v == 'null')) return null;
       return a;
     } catch (_) {
       return null;

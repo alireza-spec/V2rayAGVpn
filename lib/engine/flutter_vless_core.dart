@@ -60,7 +60,23 @@ class FlutterVlessCore implements VpnCore {
   /// cipher suites and server finalmask survive.
   String _injectLinkParams(String link, String cfg) {
     try {
-      final q = Uri.parse(link).queryParameters;
+      var q = <String, String>{};
+      try { q = Uri.parse(link).queryParameters; } catch (_) {}
+      // VMess links are base64 JSON with no query string: ech/cs/fm
+      // live inside the JSON and were silently dropped before.
+      if (link.startsWith('vmess://')) {
+        try {
+          var b = link.substring(8).split('#').first.trim();
+          b = b.padRight((b.length + 3) ~/ 4 * 4, '=');
+          final j = jsonDecode(utf8.decode(base64.decode(b)));
+          if (j is Map) {
+            for (final k in ['ech','echConfigList','cs','cipherSuites','fm','finalmask']) {
+              final v = j[k];
+              if (v != null && '$v'.isNotEmpty) q[k] = v is String ? v : jsonEncode(v);
+            }
+          }
+        } catch (_) {}
+      }
       final ech = q['ech'] ?? q['echConfigList'];
       final cs = q['cs'] ?? q['cipherSuites'];
       final fm = q['fm'] ?? q['finalmask'];
@@ -68,17 +84,21 @@ class FlutterVlessCore implements VpnCore {
       final j = jsonDecode(cfg) as Map<String, dynamic>;
       for (final o in (j['outbounds'] as List? ?? [])) {
         if (o is! Map) continue;
+        final proto = '${o['protocol']}';
+        if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns') continue;
         final ss = (o['streamSettings'] as Map?)?.cast<String, dynamic>();
         if (ss == null) continue;
-        final tls = (ss['tlsSettings'] as Map?)?.cast<String, dynamic>();
-        if (tls != null && ss['security'] == 'tls') {
-          if (ech != null && ech.isNotEmpty) tls['echConfigList'] = ech;
-          if (cs != null && cs.isNotEmpty) tls['cipherSuites'] = cs;
+        if (ss['security'] == 'tls') {
+          final tls = (ss['tlsSettings'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+          if (ech != null && ech.isNotEmpty && tls['echConfigList'] == null) tls['echConfigList'] = ech;
+          if (cs != null && cs.isNotEmpty && tls['cipherSuites'] == null) tls['cipherSuites'] = cs;
           ss['tlsSettings'] = tls;
         }
-        if (fm != null && fm.isNotEmpty) {
-          final decoded = jsonDecode(fm);
-          if (decoded is Map) ss['finalmask'] = decoded;
+        if (fm != null && fm.isNotEmpty && ss['finalmask'] == null) {
+          try {
+            final decoded = jsonDecode(fm);
+            if (decoded is Map) ss['finalmask'] = decoded;
+          } catch (_) {} // bad fm must not kill valid ech/cs
         }
         o['streamSettings'] = ss;
       }
