@@ -1,5 +1,9 @@
 # Changelog
 
+## v10.1.18
+
+- Stage 2+3 overhaul combined (v10.1.17 build failed, superseded): chain, QR, flags, glass, search/bulk, speed sort, clean-IP validation, diagnostics, ECH/TLS, battery, in-app update. 104 tests.
+
 ## v10.1.17
 
 - Config chaining (dialerProxy) with Tools UI, QR sharing, per-server speed test.
