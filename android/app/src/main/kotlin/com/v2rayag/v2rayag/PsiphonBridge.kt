@@ -175,8 +175,17 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
         if (egressRegion.isNotBlank()) {
             cfg.put("EgressRegion", egressRegion)
         }
-        cfg.put("LocalSocksProxyPort", 0)
-        cfg.put("LocalHttpProxyPort", 0)
+        // Fixed ports: re-dials reuse them, so the VPN layer
+        // survives a tunnel re-establish instead of pointing
+        // at a dead random port.
+        cfg.put("LocalSocksProxyPort", 10818)
+        cfg.put("LocalHttpProxyPort", 10819)
+        // Meek/fronted first: plain SSH/OSSH is reset by DPI
+        // on the user's network (phone log 2026-12-22).
+        cfg.put("LimitTunnelProtocols", org.json.JSONArray(listOf(
+            "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH",
+            "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-OSSH",
+            "TLS-OSSH", "QUIC-OSSH", "OSSH", "SSH")))
         // v10.1.12: diagnostics off in production (battery + log flood);
         // real errors still arrive via onExiting/onUpstreamProxyError.
         cfg.put("EmitDiagnosticNotices", true)
@@ -211,6 +220,13 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
     }
 
     override fun onDiagnosticMessage(message: String) {
+        // Drop high-volume notices before the channel; Dart
+        // summarises the rest. Hundreds of main-looper posts
+        // during a 50-way establish jank a 4 GB phone.
+        if (message.startsWith("ConnectingServer") ||
+            message.contains("missing public key") ||
+            message.contains("Memory metrics") ||
+            message.contains("in-proxy protocol preferred")) return
         emit("log", mapOf("message" to message))
     }
 
