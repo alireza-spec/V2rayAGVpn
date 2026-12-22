@@ -24,7 +24,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.11';
+const kAppVersion = '10.1.12';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -1402,7 +1402,11 @@ class Store extends ChangeNotifier {
       engine.announce(t('connecting'));
       log('Smart Connect order: ${providerOrder.where((id) => providerEnabled[id] == true).map(providerById).map((p) => p.name).join(' → ')} (5 configs each)');
       final bundles = buildBundles();
-      await engine.connectOrdered(bundles, maxTriesPerBundle: 5, refetch: () async {
+      // v10.1.12: cap raised 5 → 12. With real-delay ranking the
+      // best configs go first, but five tries still abandoned a
+      // provider whose top configs failed the traffic proof for
+      // transient reasons while working ones sat untried.
+      await engine.connectOrdered(bundles, maxTriesPerBundle: 12, refetch: () async {
         // v34: a connect never refreshes providers. The refetch callback only
         // rebuilds bundles from the cache (e.g. after a mid-session recovery),
         // so Smart Connect can no longer hammer provider hosts or stall on
@@ -1780,12 +1784,25 @@ class Store extends ChangeNotifier {
   /// Every enabled provider's configs, in priority order, deduplicated within
   /// each provider but never across providers (a provider with no cached data
   /// yet simply contributes nothing, rather than blocking the others).
+  // v10.1.12: a source's cached usage header as SubInfo, so bundles
+  // can carry each config's origin subscription. Old caches written
+  // before these fields existed read as unknown, never as fake data.
+  SubInfo _srcInfo(String url, Map<String, dynamic> c) => SubInfo(
+        url: url,
+        upload: (c['upload'] as num?)?.toInt() ?? 0,
+        download: (c['download'] as num?)?.toInt() ?? 0,
+        total: (c['total'] as num?)?.toInt() ?? 0,
+        expire: (c['expire'] as num?)?.toInt() ?? 0,
+        known: c['known'] == true,
+      );
+
   List<ProviderBundle> buildBundles() {
     final out = <ProviderBundle>[];
     for (final id in providerOrder) {
       if (providerEnabled[id] != true) continue;
       final p = providerById(id);
       final links = <String>[], seen = <String>{};
+      final origin = <String, SubInfo>{};
       if (id == 'unlimited') {
         for (final l in unlimitedEmbedded) {
           if (seen.add(l)) links.add(l);
@@ -1794,11 +1811,16 @@ class Store extends ChangeNotifier {
       for (final src in p.sources) {
         final c = srcCache[src.url];
         if (c == null) continue;
+        final info = _srcInfo(src.url, c);
         for (final l in (c['links'] as List)) {
-          if (seen.add(l as String)) links.add(l);
+          final link = l as String;
+          if (seen.add(link)) {
+            links.add(link);
+            origin[link] = info;
+          }
         }
       }
-      if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links));
+      if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links, origin));
     }
     return out;
   }
@@ -1816,6 +1838,7 @@ class Store extends ChangeNotifier {
     for (final id in providerOrder) {
       final p = providerById(id);
       final links = <String>[];
+      final origin = <String, SubInfo>{};
       if (id == 'unlimited') {
         for (final l in unlimitedEmbedded) {
           if (seen.add(l)) links.add(l);
@@ -1824,11 +1847,16 @@ class Store extends ChangeNotifier {
       for (final src in p.sources) {
         final c = srcCache[src.url];
         if (c == null) continue;
+        final info = _srcInfo(src.url, c);
         for (final l in (c['links'] as List)) {
-          if (seen.add(l as String)) links.add(l);
+          final link = l as String;
+          if (seen.add(link)) {
+            links.add(link);
+            origin[link] = info;
+          }
         }
       }
-      if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links));
+      if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links, origin));
     }
     return out;
   }
@@ -2064,34 +2092,49 @@ class Store extends ChangeNotifier {
     // "traffic failed". The core's own delay test removes all three
     // failure modes, and it is also what "real delay" means in those
     // apps: a config only passes if the account actually works.
-    log('Real test stage: verifying traffic for ${links.where((l) => (probe[l] ?? -1) > 0).length} reachable configs');
+    // v10.1.12: stage 2 real-tests EVERY config, including ones
+    // the handshake probe could not reach. Under DPI a working
+    // tunnel can fail the TCP/TLS probe (RST, poisoned DNS), and
+    // the old gate then showed it as "timeout" forever and let
+    // delete-invalid remove it, while Veloce showed its real
+    // delay. The displayed ping is now always the real delay
+    // through the tunnel, never the handshake time. Reachable
+    // configs go first so good results land early.
+    final ordered = [...links]..sort((a, b) {
+        final pa = probe[a] ?? -1, pb = probe[b] ?? -1;
+        final ra = pa > 0 && pa != 9000, rb = pb > 0 && pb != 9000;
+        if (ra != rb) return ra ? -1 : 1;
+        return pa.compareTo(pb);
+      });
+    log('Real test stage: real-delay testing ${ordered.length} configs');
     pingDone = 0;
     var verified = 0, failed = 0;
-    for (final l in links) {
+    for (final l in ordered) {
       if (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) break;
       final pr = probe[l] ?? -1;
-      if (pr <= 0 || pr == 9000) {
-        // Unreachable (or UDP, which the TCP probe cannot judge): keep
-        // stage 1's result, but do NOT call it "traffic failed" – an
-        // unreachable host is not a rejected account.
-        pings[l] = pr;
-        pingDone++;
-        continue;
-      }
       var ms = -1;
+      var tested = false;
       if (l.startsWith('json:')) {
         // v10.1.7: a pasted JSON config is tested as-is (no
         // fragment rewriting: it is a complete user config).
         final cfg = decodeJsonLink(l);
-        if (cfg != null) ms = await core.delay(cfg, testUrl, const Duration(seconds: 10));
+        if (cfg != null) {
+          ms = await core.delay(tuneConfig(cfg, ipv6: useIpv6), testUrl, const Duration(seconds: 8));
+          tested = true;
+        }
       } else {
         final p = core.parse(l);
         if (p != null) {
           final cfg = fragAll ? applyFragment(p.config, length: fragLen, interval: fragInt) : p.config;
-          ms = await core.delay(cfg, testUrl, const Duration(seconds: 10));
+          ms = await core.delay(tuneConfig(cfg, ipv6: useIpv6), testUrl, const Duration(seconds: 8));
+          tested = true;
         }
       }
-      if (ms > 0) {
+      if (!tested) {
+        // The core cannot even parse it: keep the probe verdict
+        // (UDP stays "UDP", unknown rather than dead).
+        pings[l] = pr;
+      } else if (ms > 0) {
         pings[l] = ms;
         trafficFailed.remove(l);
         verified++;
