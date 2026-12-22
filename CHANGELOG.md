@@ -1,5 +1,9 @@
 # Changelog
 
+## v10.1.20
+
+- Stage 5: rebuild scoping/ticker pause, Psiphon serialization/state, WARP IPv6+reregister, secret-free backup default, Speed EN/FA, row-tap connect. 129 tests.
+
 ## v10.1.19
 
 - Stage 4 audit fixes: Psiphon watchdog/generation, WARP corrupt-account heal, VMess ech/cs/fm, chat race/scroll, onboarding once. 106 tests.
