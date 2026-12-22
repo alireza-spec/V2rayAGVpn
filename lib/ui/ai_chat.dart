@@ -1170,6 +1170,7 @@ class _AiChatState extends State<AiChatPage> {
     try {
       final reply = await _chat(s, history, fa: fa);
       if (!mounted) return;
+      _compactAttachmentHistory(q, null);
       setState(() {
         msgs.add(_m(false, reply));
         history.add({'role': 'assistant', 'content': reply});
@@ -1238,6 +1239,26 @@ class _AiChatState extends State<AiChatPage> {
       }
     });
     _saveChats();
+  }
+
+  /// Stage 6: an attachment (log text or image) rides the API
+  /// history for exactly one answer. After the reply lands, the
+  /// history entry shrinks to the typed question plus a label,
+  /// so later turns do not resend kilobytes of log / base64
+  /// image (cost and privacy) on every message.
+  void _compactAttachmentHistory(String q, String? label) {
+    for (var i = history.length - 1; i >= 0; i--) {
+      if (history[i]['role'] != 'user') continue;
+      final c = history[i]['content'];
+      final heavy = c is List || (c is String && c.startsWith('Attached '));
+      if (heavy) {
+        history[i] = {
+          'role': 'user',
+          'content': label == null ? q : '$q\n[attachment sent: $label]',
+        };
+      }
+      return;
+    }
   }
 
   Future<void> _send(String text) async {
@@ -1342,6 +1363,7 @@ class _AiChatState extends State<AiChatPage> {
     try {
       final reply = await _chat(s, history, fa: fa);
       if (!mounted) return;
+      _compactAttachmentHistory(q, sendAttach);
       setState(() {
         msgs.add(_m(false, reply));
         history.add({'role': 'assistant', 'content': reply});
@@ -1380,6 +1402,7 @@ class _AiChatState extends State<AiChatPage> {
             try {
               final reply = await _chat(s, history, proxyPort: httpPort, fa: fa);
               if (!mounted) return;
+              _compactAttachmentHistory(q, sendAttach);
               setState(() {
                 msgs.add(_m(false, reply));
                 history.add({'role': 'assistant', 'content': reply});
