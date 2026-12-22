@@ -545,7 +545,16 @@ class HomePage extends StatelessWidget {
                 ),
               ]),
               if (s.speedResult.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(s.speedResult, style: const TextStyle(fontWeight: FontWeight.w800))),
-              if (sub != null && sub.url.isNotEmpty) SubCard(s, sub),
+              // v10.1.12: usage box for the connected config's own
+              // subscription (total / remaining / expiry, refreshed
+              // live by the engine). Shown when the panel reports
+              // real usage, for V2rayAG Exclusive even if a panel
+              // stops reporting, and for personal subs as before;
+              // hidden for aggregator providers that never report.
+              if (sub != null &&
+                  sub.url.isNotEmpty &&
+                  (sub.known || e.providerName == null || e.providerName == 'V2rayAG Exclusive'))
+                SubCard(s, sub),
               Center(child: FilledButton.tonal(onPressed: s.disconnectAll, child: Text(s.t('disconnect')))),
             ],
           ]);

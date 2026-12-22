@@ -688,15 +688,22 @@ List<ProviderBundle> filterChatBundles(
         .compareTo(providerRank(b.id, fastStrong)));
   for (final b in ordered) {
     final links = <String>[];
+    // v10.1.12: keep each kept link's origin subscription so a
+    // chat connect shows the same live usage box as Home.
+    final origin = <String, SubInfo>{};
     for (final l in b.links) {
       if (code != null &&
           code.isNotEmpty &&
           !_remarkMatchesCountry(_remarkOf(l), code)) {
         continue;
       }
-      if (seen.add(l)) links.add(l);
+      if (seen.add(l)) {
+        links.add(l);
+        final o = b.origin[l];
+        if (o != null) origin[l] = o;
+      }
     }
-    if (links.isNotEmpty) out.add(ProviderBundle(b.id, b.name, links));
+    if (links.isNotEmpty) out.add(ProviderBundle(b.id, b.name, links, origin));
   }
   return out;
 }
