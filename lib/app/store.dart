@@ -26,7 +26,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.19';
+const kAppVersion = '10.1.20';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -280,6 +280,26 @@ const _tr = <String, List<String>>{
   'realip': ['IP before VPN', 'آی‌پی قبل از VPN'],
   'speedtest': ['Speed test', 'تست سرعت'],
   'speedneedconn': ['Connect to a server first to run a speed test.', 'برای تست سرعت اول به یک سرور وصل شو.'],
+  'spd_measuring_ping': ['Measuring ping…', 'در حال اندازه‌گیری پینگ…'],
+  'spd_measuring_download': ['Measuring download…', 'در حال اندازه‌گیری دانلود…'],
+  'spd_measuring_upload': ['Measuring upload…', 'در حال اندازه‌گیری آپلود…'],
+  'spd_done': ['Done', 'انجام شد'],
+  'spd_failed': ['Speed test failed. Check the connection and try again.', 'تست سرعت ناموفق بود. اتصال را بررسی کن و دوباره تلاش کن.'],
+  'spd_cancelled': ['Test cancelled', 'تست لغو شد'],
+  'spd_not_connected': ['not connected', 'متصل نیست'],
+  'spd_via_tunnel': ['via active tunnel', 'از طریق تونل فعال'],
+  'spd_bare_network': ['bare network (app bypasses its own tunnel in VPN mode)', 'شبکه بدون تونل (اپ در حالت VPN از تونل خودش رد نمی‌شود)'],
+  'spd_mbps_download': ['Mbps download', 'Mbps دانلود'],
+  'spd_jitter': ['Jitter', 'جیتر'],
+  'spd_failed_probes': ['Failed probes', 'پروب‌های ناموفق'],
+  'spd_duration': ['Duration', 'مدت'],
+  'spd_mode': ['Mode', 'حالت'],
+  'spd_dl_unfinished': ['Download did not finish on this tunnel', 'دانلود روی این تونل کامل نشد'],
+  'spd_ul_unavailable': ['Upload unavailable', 'آپلود در دسترس نیست'],
+  'spd_packet_loss': ['Packet loss is not claimed from HTTP probes; only failed probe counts are shown.', 'از روی پروب‌های HTTP نمی‌شود قطعی بسته را گفت؛ فقط تعداد پروب‌های ناموفق نشان داده می‌شود.'],
+  'spd_graph': ['Download speed over time', 'سرعت دانلود در طول زمان'],
+  'spd_no_tests': ['No completed tests yet.', 'هنوز تست کاملی انجام نشده.'],
+  'spd_na': ['N/A', 'ناموجود'],
   'history': ['History', 'تاریخچه'],
   'retest': ['Retest', 'تست دوباره'],
   'step1': ['Pool', 'مجموعه'],
@@ -603,6 +623,12 @@ const _tr = <String, List<String>>{
   'share_status_off': ['Sharing is off', 'اشتراک‌گذاری خاموش است'],
   'backup_warn': ['The backup file is not encrypted and can contain keys and subscription links. Keep it private.', 'فایل پشتیبان رمزگذاری نشده و ممکن است کلیدها و لینک اشتراک‌ها داخلش باشد. خصوصی نگهش دار.'],
   'backup_empty': ['There is no valid data to export yet.', 'هنوز داده معتبری برای خروجی گرفتن نیست.'],
+  'backup_nosecrets': ['Export without secrets', 'خروجی بدون کلیدها'],
+  'backup_nosecrets_d': ['Removes WARP/MASQUE keys, AI keys, subscription links and chat connection links. Server configs stay in the file, so still keep it private.', 'کلیدهای WARP/MASQUE، کلیدهای هوش مصنوعی، لینک اشتراک‌ها و لینک اتصال چت‌ها حذف می‌شوند. کانفیگ سرورها داخل فایل می‌ماند، پس باز هم خصوصی نگهش دار.'],
+  'backup_withsecrets': ['Export with secrets (full backup)', 'خروجی با کلیدها (پشتیبان کامل)'],
+  'backup_withsecrets_d': ['Includes every key and subscription link, so a restore brings everything back. Anyone with this file can use them.', 'همه کلیدها و لینک اشتراک‌ها داخلش است تا بازیابی همه‌چیز را برگرداند. هرکسی این فایل را داشته باشد می‌تواند از آن‌ها استفاده کند.'],
+  'backup_secrets_warn': ['This file contains live keys and subscription links and is not encrypted. Keep it private and never share it.', 'این فایل کلیدهای فعال و لینک اشتراک‌ها را دارد و رمزگذاری نشده است. خصوصی نگهش دار و هرگز به اشتراک نگذار.'],
+  'backup_restore_nosecrets': ['This backup has no secrets. Your saved keys, subscriptions and WARP identity on this phone will be kept; everything else is restored from the backup.', 'این پشتیبان کلید ندارد. کلیدها، اشتراک‌ها و هویت وارپ ذخیره‌شده روی این گوشی می‌مانند؛ بقیه از پشتیبان بازیابی می‌شود.'],
   'version': ['Version', 'نسخه'],
   'latestversion': ['Latest known', 'آخرین نسخه شناخته‌شده'],
   'update_none': ['You have the latest version.', 'آخرین نسخه را داری.'],
@@ -631,12 +657,110 @@ const _tr = <String, List<String>>{
   'sharehost_h': ['The Share IP shown on the sharer’s Share VPN page (the SOCKS5 address).', 'آیپی اشتراکی که در صفحه Share VPN گوشی اشتراک‌گذارنده نمایش داده می‌شود (همان آدرس SOCKS5).'],
 };
 
+/// Stage 5: field names that carry a live secret wherever they
+/// appear in the store/chat JSON (WARP/MASQUE private keys and
+/// tokens, AI provider keys, chat connection links). Scrubbed
+/// recursively from a secret-free backup, so a future field with
+/// one of these names is stripped by default too.
+const _backupSecretKeys = {
+  'privateKey', 'token', 'apiKey', 'password', 'passwd', 'secret',
+  'authorization', 'connLink', 'cl', 'key',
+};
+
+void _scrubSecretKeys(Object? v) {
+  if (v is Map) {
+    v.removeWhere((k, _) => _backupSecretKeys.contains(k));
+    for (final e in v.values) {
+      _scrubSecretKeys(e);
+    }
+  } else if (v is List) {
+    for (final e in v) {
+      _scrubSecretKeys(e);
+    }
+  }
+}
+
+/// Stage 5: a copy of the store JSON with live secrets removed:
+/// WARP/MASQUE identities, AI keys (in-app, Gonka, Cloudflare,
+/// remote-config URL/key, custom-provider keys), subscription
+/// URLs and every map keyed by one, the cached provider sources
+/// (keyed by source URL), the last WARP config link (it embeds
+/// the WARP private key), the live session (link + sub URL) and
+/// the shared-proxy credentials. Server configs themselves
+/// (myLinks/favorites/profiles) stay: they are the user's data,
+/// so a stripped backup is still private, just key-free.
+/// Only fields already present are touched, and the input is
+/// deep-copied first — the live store is never mutated.
+Map<String, dynamic> stripBackupStoreSecrets(Map<String, dynamic> storeJson) {
+  final s = jsonDecode(jsonEncode(storeJson)) as Map<String, dynamic>;
+  for (final k in const [
+    'aiApiKey', 'gonkaApiKey', 'cfApiKey', 'cfAccountId',
+    'aiRemoteKey', 'aiRemoteUrl', 'lastWarpLink',
+    'sharedProxyUser', 'sharedProxyPass',
+  ]) {
+    if (s.containsKey(k)) s[k] = '';
+  }
+  for (final k in const ['warpAccount', 'masqueAccount', 'session']) {
+    if (s.containsKey(k)) s[k] = null;
+  }
+  if (s.containsKey('mySubs')) s['mySubs'] = <String>[];
+  for (final k in const [
+    'subNames', 'subLinks', 'subRemoved', 'subFirst', 'subUpdated',
+    'subInfo', 'bestBySub', 'srcCache',
+  ]) {
+    if (s.containsKey(k)) s[k] = <String, dynamic>{};
+  }
+  _scrubSecretKeys(s);
+  return s;
+}
+
+/// Stage 5: a copy of the chat-history JSON with each message's
+/// connection link ('cl') removed; titles and texts stay.
+Object? stripBackupChatSecrets(Object? chatsJson) {
+  if (chatsJson == null) return null;
+  final c = jsonDecode(jsonEncode(chatsJson));
+  _scrubSecretKeys(c);
+  return c;
+}
+
 /// v10.1.8: backup envelope. 'store' is the whole v2rayag.json
 /// object, 'chats' the whole aichats.json array (or null when
 /// there is no chat history). Restore validates the envelope
 /// strictly and never overwrites with anything else.
-String buildBackup(Map<String, dynamic> storeJson, Object? chatsJson) =>
-    jsonEncode({'app': 'V2rayAG', 'v': 1, 'store': storeJson, 'chats': chatsJson});
+/// Stage 5: secrets are stripped unless [includeSecrets] is
+/// explicitly true; 'secretsIncluded' records which kind of
+/// backup this is (older builds ignore the extra field).
+String buildBackup(Map<String, dynamic> storeJson, Object? chatsJson, {bool includeSecrets = false}) => jsonEncode({
+      'app': 'V2rayAG',
+      'v': 1,
+      'secretsIncluded': includeSecrets,
+      'store': includeSecrets ? storeJson : stripBackupStoreSecrets(storeJson),
+      'chats': includeSecrets ? chatsJson : stripBackupChatSecrets(chatsJson),
+    });
+
+/// Stage 6: when restoring a secret-free backup over an
+/// existing install, carry the phone's current secret fields
+/// (keys, subscription URLs and their maps, WARP/MASQUE
+/// identities) into the restored store instead of wiping
+/// them. Only fields the strip step empties are preserved,
+/// and only when the current value is non-empty.
+Map<String, dynamic> mergePreservedSecrets(
+    Map<String, dynamic> restored, Map<String, dynamic> current) {
+  final out = jsonDecode(jsonEncode(restored)) as Map<String, dynamic>;
+  bool filled(Object? v) =>
+      v != null && !(v is String && v.isEmpty) && !(v is List && v.isEmpty) && !(v is Map && v.isEmpty);
+  for (final k in const [
+    'aiApiKey', 'gonkaApiKey', 'cfApiKey', 'cfAccountId',
+    'aiRemoteKey', 'aiRemoteUrl', 'lastWarpLink',
+    'sharedProxyUser', 'sharedProxyPass', 'warpAccount',
+    'masqueAccount', 'mySubs', 'subNames', 'subLinks',
+    'subRemoved', 'subFirst', 'subUpdated', 'subInfo',
+    'bestBySub', 'srcCache',
+  ]) {
+    if (filled(current[k])) out[k] = jsonDecode(jsonEncode(current[k]));
+  }
+  return out;
+}
 
 /// v10.1.8: parses a backup document, or null when it is not
 /// a V2rayAG backup (garbage, wrong app/version, store not an
@@ -1812,7 +1936,27 @@ class Store extends ChangeNotifier {
         return buildBundles();
       });
     } else {
+      final warpToken = _connectToken;
       await engine.connect();
+      // Stage5: WARP all-candidates-failed with a saved WireGuard
+      // identity: clear it, re-register exactly once, retry once.
+      // Never after a manual disconnect (token guard), never loop.
+      if (mode == 'warp' && engine.state.phase == Phase.failed && warpAccount != null && warpToken == _connectToken) {
+        log('WARP: all candidates failed with saved identity; clearing and re-registering once');
+        warpAccount = null;
+        lastWarpLink = '';
+        save();
+        warpAccount = await registerWarp(log: log);
+        if (warpAccount != null && warpToken == _connectToken) {
+          log('WARP: fresh identity registered; retrying candidates once');
+          save();
+          await _prepare();
+          await engine.connect();
+        } else {
+          log('WARP: re-registration failed; saved identity was cleared');
+          save();
+        }
+      }
       // A single personal config that was just tried: a good TCP/TLS
       // ping must not outlive a failed real connect. The core's
       // CONFIG_REJECTED / no-traffic failure (e.g. an expired account
@@ -3715,7 +3859,11 @@ class Store extends ChangeNotifier {
 
   /// v10.1.8: the backup document: the whole store file plus
   /// the whole chat history, in a versioned envelope.
-  String backupJson() {
+  /// Stage 5: live secrets (WARP/MASQUE keys, AI keys,
+  /// subscription URLs, chat connection links) are stripped by
+  /// default; pass includeSecrets: true only for a full backup
+  /// the user explicitly asked for (see backup_secrets_warn).
+  String backupJson({bool includeSecrets = false}) {
     // Current in-memory state, not whatever the debounced writer
     // last flushed: an export right after a change must contain
     // that change, and an unreadable file must not turn into an
@@ -3725,8 +3873,13 @@ class Store extends ChangeNotifier {
     try {
       if (_chatsFile.existsSync()) chatsJson = jsonDecode(_chatsFile.readAsStringSync());
     } catch (_) {}
-    return buildBackup(storeJson, chatsJson);
+    return buildBackup(storeJson, chatsJson, includeSecrets: includeSecrets);
   }
+
+  /// Stage 5: export entry point for the Settings UI choice
+  /// (backup_nosecrets / backup_withsecrets). Same document as
+  /// [backupJson]; stripped unless secrets are opted into.
+  String exportBackup({bool includeSecrets = false}) => backupJson(includeSecrets: includeSecrets);
 
   /// v10.1.8: restores a backup document. Refuses while
   /// connected (restoring under a live tunnel would desync
@@ -3742,7 +3895,18 @@ class Store extends ChangeNotifier {
       try {
         if (_file.existsSync()) _file.copySync('${_file.path}.pre-restore');
       } catch (_) {}
-      _file.writeAsStringSync(jsonEncode(b['store']));
+      var storeToWrite = b['store'] as Map<String, dynamic>;
+      // Stage 6: secret-free backup keeps this phone's keys,
+      // subscriptions and WARP identity (see mergePreservedSecrets).
+      if (b['secretsIncluded'] != true && _file.existsSync()) {
+        try {
+          final cur = jsonDecode(_file.readAsStringSync());
+          if (cur is Map<String, dynamic>) {
+            storeToWrite = mergePreservedSecrets(storeToWrite, cur);
+          }
+        } catch (_) {}
+      }
+      _file.writeAsStringSync(jsonEncode(storeToWrite));
       final chats = b['chats'];
       if (chats is List) _chatsFile.writeAsStringSync(jsonEncode(chats));
       await load();
@@ -3822,9 +3986,9 @@ class Store extends ChangeNotifier {
       appBarTheme: AppBarTheme(backgroundColor: Color(p[0]), elevation: 0),
       navigationBarTheme: NavigationBarThemeData(backgroundColor: Color(p[1]), indicatorColor: Color(accent).withOpacity(.22)),
       drawerTheme: DrawerThemeData(backgroundColor: Color(p[1])),
-      dialogTheme: DialogThemeData(backgroundColor: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+      dialogTheme: DialogThemeData(backgroundColor: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
       bottomSheetTheme: BottomSheetThemeData(backgroundColor: Color(p[1]), shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24)))),
-      popupMenuTheme: PopupMenuThemeData(color: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+      popupMenuTheme: PopupMenuThemeData(color: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
       dividerTheme: DividerThemeData(color: cs.onSurface.withOpacity(.12)),
       // v10.1.15 UI polish: softer cards, pill buttons, rounder
       // sheets and calmer page transitions everywhere.
