@@ -177,7 +177,9 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
         }
         cfg.put("LocalSocksProxyPort", 0)
         cfg.put("LocalHttpProxyPort", 0)
-        cfg.put("EmitDiagnosticNotices", true)
+        // v10.1.12: diagnostics off in production (battery + log flood);
+        // real errors still arrive via onExiting/onUpstreamProxyError.
+        cfg.put("EmitDiagnosticNotices", false)
         return cfg.toString()
     }
 
@@ -210,5 +212,19 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
 
     override fun onDiagnosticMessage(message: String) {
         emit("log", mapOf("message" to message))
+    }
+
+    // v10.1.12: tunnel-core giving up must reach Dart. Without
+    // onExiting the UI stayed "connecting"/"connected" forever
+    // with stale ports, and restore trusted a dead tunnel.
+    override fun onExiting() {
+        connected = false
+        socksPort = 0
+        httpPort = 0
+        emit("stopped")
+    }
+
+    override fun onUpstreamProxyError(message: String) {
+        emit("failed", mapOf("error" to "Upstream proxy error: $message"))
     }
 }
