@@ -37,7 +37,8 @@ List<ProviderDef>? _secretProviders() {
       }
       if (sources.isEmpty) continue;
       final hours = item['hours'];
-      out.add(ProviderDef(id, name, item['enabled'] == true, hours is int && hours > 0 ? hours : 6, sources));
+      final live = filterDeadSources(sources);
+      if (live.isNotEmpty) out.add(ProviderDef(id, name, item['enabled'] == true, hours is int && hours > 0 ? hours : 6, live));
     }
     return out.isEmpty ? null : out;
   } catch (_) {
@@ -84,6 +85,30 @@ class ProviderDef {
   final List<ProviderSource> sources;
   const ProviderDef(this.id, this.name, this.defaultEnabled, this.refreshHours, this.sources);
 }
+
+/// Hosts proven dead (2026-12-22 health check + phone logs): sources
+/// on them are skipped before any fetch, so startup warmup no longer
+/// paints the log red with one SocketException per dead source. The
+/// secret may still contain them; filtering here covers every secret
+/// shape. If filtering empties a provider, parsing returns null and
+/// the built-in fallback for that provider stays in place.
+const Set<String> kDeadSourceHosts = {'api.jetnox.co'};
+
+/// Exact dead source URLs (pointer/empty files, 2026-12-22 audit):
+/// the mahsa file only points at another URL and yields 0 configs.
+const Set<String> kDeadSourceUrls = {
+  'https://raw.githubusercontent.com/hiddify/hiddify-app/refs/heads/main/test.configs/mahsa',
+};
+
+bool isDeadSourceUrl(String url) =>
+    kDeadSourceHosts.contains(Uri.tryParse(url)?.host.toLowerCase()) ||
+    kDeadSourceUrls.contains(url.split('#').first);
+
+List<ProviderSource> filterDeadSources(List<ProviderSource> sources) =>
+    sources.where((s) => !isDeadSourceUrl(s.url)).toList();
+
+int countDeadSourcesInText(String text) =>
+    RegExp(r'https?://api\.jetnox\.co\b').allMatches(text).length;
 
 ProviderSource _src(String raw) {
   final h = raw.indexOf('#');
@@ -139,7 +164,6 @@ final List<ProviderDef> _fallbackProviders = [
   ProviderDef('hiddify', 'Hiddify', false, 6, [
     _src('https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt#Anonymous%20%F0%9D%95%8F'),
     _src('https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt#Patterniha'),
-    _src('https://raw.githubusercontent.com/hiddify/hiddify-app/refs/heads/main/test.configs/mahsa#Mahsa'),
   ]),
 ];
 
@@ -163,7 +187,9 @@ ProviderDef? _providerFromObject(dynamic item) {
     if (sources.isEmpty) return null;
     final hours = item['hours'];
     final enabled = item['enabled'] == true || item['enabled'] == 'true';
-    return ProviderDef(id, name, enabled, hours is int && hours > 0 ? hours : 6, sources);
+    final live = filterDeadSources(sources);
+    if (live.isEmpty) return null;
+    return ProviderDef(id, name, enabled, hours is int && hours > 0 ? hours : 6, live);
   } catch (_) {
     return null;
   }
@@ -208,7 +234,7 @@ ProviderDef? _parseSingleProviderSecretDepth(String raw, String fallbackId, Stri
           final u = _stripLinkWrapping(s);
           if (u.startsWith('http://') || u.startsWith('https://')) sources.add(_src(u));
         }
-        if (sources.length == decoded.length) return ProviderDef(fallbackId, fallbackName, true, 6, sources);
+        if (sources.length == decoded.length) { final live = filterDeadSources(sources); return live.isEmpty ? null : ProviderDef(fallbackId, fallbackName, true, 6, live); }
       }
     }
   } catch (_) {
@@ -219,7 +245,8 @@ ProviderDef? _parseSingleProviderSecretDepth(String raw, String fallbackId, Stri
     final u = _stripLinkWrapping(part);
     if (u.startsWith('http://') || u.startsWith('https://')) sources.add(_src(u));
   }
-  if (sources.isNotEmpty) return ProviderDef(fallbackId, fallbackName, true, 6, sources);
+  final live = filterDeadSources(sources);
+  if (live.isNotEmpty) return ProviderDef(fallbackId, fallbackName, true, 6, live);
   // Last resort: the value itself may be base64 (double-encoded by
   // hand on top of the workflow's encoding). Try one decode and
   // re-parse; never recurse deeper.
@@ -263,8 +290,10 @@ List<String> providerSecretDiagnostics() {
     } catch (_) {
       p = null;
     }
-    if (p == null) return 'Provider secret $secretName: ignored (unusable value)';
-    return 'Provider secret $secretName: ok (id=${p.id}, ${p.sources.length} sources)';
+    final dead = countDeadSourcesInText(utf8.decode(base64Decode(b64)));
+    final skipped = dead > 0 ? '; skipped $dead dead api.jetnox.co sources' : '';
+    if (p == null) return 'Provider secret $secretName: using built-in sources$skipped';
+    return 'Provider secret $secretName: ok (id=${p.id}, ${p.sources.length} sources)$skipped';
   }
 
   return [
@@ -396,7 +425,24 @@ class ProviderBundle {
   final String id, name;
   final List<String> links;
   final Map<String, SubInfo> origin;
-  ProviderBundle(this.id, this.name, this.links, [this.origin = const {}]);
+  /// Fresh prewarm winner: Automatic tries it first, no re-probe.
+  final String? preferredLink;
+  ProviderBundle(this.id, this.name, this.links, [this.origin = const {}, this.preferredLink]);
+}
+
+/// Strongest-first default (phone evidence 2026-12-22): Exclusive's
+/// proven configs first, Fast last (handshake-only, no traffic).
+const kDefaultProviderOrder = ['v2rayag', 'update', 'hiddify', 'ai', 'antifilter', 'fast', 'unlimited'];
+const kOldDefaultProviderOrder = ['fast', 'update', 'v2rayag', 'antifilter', 'hiddify', 'ai', 'unlimited'];
+
+/// Migrate only an untouched old default; a custom order is kept.
+List<String> migrateProviderOrder(List<String> order, List<String> knownIds) {
+  final known = knownIds.toSet();
+  final cur = order.where(known.contains).toList();
+  final old = kOldDefaultProviderOrder.where(known.contains).toList();
+  final untouched = cur.length == old.length && List.generate(cur.length, (i) => cur[i] == old[i]).every((x) => x);
+  if (!untouched) return cur;
+  return [...kDefaultProviderOrder.where(known.contains), ...cur.where((id) => !kDefaultProviderOrder.contains(id))];
 }
 
 typedef BundleFetcher = Future<List<ProviderBundle>> Function();

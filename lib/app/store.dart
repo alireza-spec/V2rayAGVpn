@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show compute;
@@ -13,11 +14,18 @@ import '../engine/pool_engine.dart';
 import '../engine/share_relay.dart';
 import '../engine/speed_test.dart';
 import '../engine/psiphon_engine.dart';
+import '../engine/psiphon_wild.dart';
+import '../engine/edge_scanner.dart';
+import '../engine/extra_settings.dart';
+import '../engine/ip_scanner.dart' show LanRelay, fetchBunnyEdgeIps;
+import '../engine/routing_profile.dart';
+import '../engine/smart_group.dart';
 import '../engine/providers.dart';
 import '../engine/scanner.dart';
 import '../engine/tcp_probe.dart';
 import '../engine/vpn_core.dart';
 import '../engine/warp.dart';
+import '../ui/share_links.dart';
 
 const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 
@@ -26,7 +34,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.21';
+const kAppVersion = '10.1.22';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -83,10 +91,22 @@ const _tr = <String, List<String>>{
   'cdn': ['CDN Fronting', 'فرانتینگ CDN'],
   'personal': ['Personal', 'شخصی'],
   'mode': ['CONNECTION MODE', 'حالت اتصال'],
-  'auto_d': ['Connects you to the best server in the V2rayAG pool. No setup needed.', 'شما را به بهترین سرور مجموعه V2rayAG وصل می‌کند. بدون نیاز به تنظیمات.'],
-  'smart_d': ['Tries providers, then CDN, then Psiphon automatically, until one carries real traffic.', 'خودکار پروایدرها، بعد CDN، بعد سایفون را امتحان می‌کند تا یکی واقعاً ترافیک بدهد.'],
-  'cdn_d': ['Uses CDN configs with your clean IP and host from Tools.', 'از کانفیگ‌های CDN با آی‌پی تمیز و هاست شما از بخش ابزارها استفاده می‌کند.'],
-  'personal_d': ['Uses only the servers and subscriptions you added.', 'فقط از سرورها و اشتراک‌هایی که خودتان اضافه کرده‌اید استفاده می‌کند.'],
+  'auto_d': [
+    'Connects you to the best server in the V2rayAG pool. No setup needed.',
+    'شما را به بهترین سرور مجموعه V2rayAG وصل می‌کند. بدون نیاز به تنظیمات.',
+  ],
+  'smart_d': [
+    'Tries providers, then CDN, then Psiphon automatically, until one carries real traffic.',
+    'خودکار پروایدرها، بعد CDN، بعد سایفون را امتحان می‌کند تا یکی واقعاً ترافیک بدهد.',
+  ],
+  'cdn_d': [
+    'Uses CDN configs with your clean IP and host from Tools.',
+    'از کانفیگ‌های CDN با آی‌پی تمیز و هاست شما از بخش ابزارها استفاده می‌کند.',
+  ],
+  'personal_d': [
+    'Uses only the servers and subscriptions you added.',
+    'فقط از سرورها و اشتراک‌هایی که خودتان اضافه کرده‌اید استفاده می‌کند.',
+  ],
   'pool': ['Pool', 'مجموعه'],
   'connected': ['CONNECTED', 'متصل'],
   'notconn': ['NOT CONNECTED', 'قطع'],
@@ -98,7 +118,10 @@ const _tr = <String, List<String>>{
   'imported': ['Imported', 'وارد شد'],
   'filereadfail': ['Could not read that file', 'فایل خوانده نشد'],
   'searchservers': ['Search servers', 'جستجوی سرور'],
-  'locmismatch': ['remark claims another country', 'نام سرور کشور دیگری می‌گوید'],
+  'locmismatch': [
+    'remark claims another country',
+    'نام سرور کشور دیگری می‌گوید',
+  ],
   'loc': ['Location', 'موقعیت'],
   'ping': ['Ping', 'پینگ'],
   'time': ['Time', 'زمان'],
@@ -111,7 +134,10 @@ const _tr = <String, List<String>>{
   'unl': ['Unlimited', 'نامحدود'],
   'never': ['Never', 'ندارد'],
   'nousage': ['No usage info', 'اطلاعات مصرف موجود نیست'],
-  'addfirst': ['Add a server or subscription first', 'ابتدا سرور یا اشتراک اضافه کنید'],
+  'addfirst': [
+    'Add a server or subscription first',
+    'ابتدا سرور یا اشتراک اضافه کنید',
+  ],
   'paste': ['Paste', 'چسباندن'],
   'test': ['Test all', 'تست همه'],
   'sort': ['Sort by ping', 'مرتب‌سازی با پینگ'],
@@ -122,74 +148,155 @@ const _tr = <String, List<String>>{
   'warp': ['WARP', 'وارپ'],
   'more': ['More', 'بیشتر'],
   'chain': ['Chain configs', 'زنجیره کانفیگ'],
-  'chain_d': ['Connect through two servers: entry first, then exit. Harder to filter, exit country is the second server.', 'اتصال از دو سرور: اول ورودی، بعد خروجی. سخت‌تر فیلتر می‌شود و کشور خروجی سرور دوم است.'],
+  'chain_d': [
+    'Connect through two servers: entry first, then exit. Harder to filter, exit country is the second server.',
+    'اتصال از دو سرور: اول ورودی، بعد خروجی. سخت‌تر فیلتر می‌شود و کشور خروجی سرور دوم است.',
+  ],
   'chain_entry': ['Entry server', 'سرور ورودی'],
   'chain_exit': ['Exit server', 'سرور خروجی'],
   'chain_connect': ['Connect chain', 'اتصال زنجیره‌ای'],
-  'chain_bad': ['These two configs cannot be chained', 'این دو کانفیگ زنجیره نمی‌شوند'],
+  'chain_bad': [
+    'These two configs cannot be chained',
+    'این دو کانفیگ زنجیره نمی‌شوند',
+  ],
   'qr_share': ['QR code', 'کد QR'],
   'speed_link': ['Speed test', 'تست سرعت'],
   'irandirect': ['Iran direct', 'مستقیم ایران'],
-  'irandirect_d': ['.ir sites and local network bypass the tunnel', 'سایت‌های .ir و شبکه محلی از تونل رد نمی‌شوند'],
-  'warp_d': ['Cloudflare WARP over WireGuard, registered automatically. Exit may geolocate to your own country.', 'وارپ کلادفلر روی WireGuard، ثبت‌نام خودکار. خروجی ممکن است کشور خودتان نشان داده شود.'],
+  'irandirect_d': [
+    '.ir sites and local network bypass the tunnel',
+    'سایت‌های .ir و شبکه محلی از تونل رد نمی‌شوند',
+  ],
+  'warp_d': [
+    'Cloudflare WARP over WireGuard, registered automatically. Exit may geolocate to your own country.',
+    'وارپ کلادفلر روی WireGuard، ثبت‌نام خودکار. خروجی ممکن است کشور خودتان نشان داده شود.',
+  ],
   'connecting': ['CONNECTING', 'در حال اتصال'],
   'psisettings': ['Psiphon settings', 'تنظیمات سایفون'],
   'psivpn': ['Whole device (VPN)', 'کل گوشی (VPN)'],
-  'psivpn_h': ['Route the whole phone through Psiphon: Android shows the VPN key icon and every app uses the tunnel, not just apps with their own proxy setting. Takes effect on the next connect. If VPN mode fails to start, Psiphon keeps working as a local proxy.', 'کل گوشی را از سایفون رد کن: اندروید آیکن کلید VPN را نشان می‌دهد و همه اپ‌ها از تونل استفاده می‌کنند، نه فقط اپ‌هایی که خودشان پروکسی دارند. از اتصال بعدی اعمال می‌شود. اگر حالت VPN شروع نشد، سایفون همچنان به‌صورت پروکسی محلی کار می‌کند.'],
-  'psivpn_on': ['VPN mode: whole device routes through Psiphon', 'حالت VPN: کل گوشی از سایفون رد می‌شود'],
-  'psi_proxy_use': ['Use Psiphon in other apps (proxy)', 'استفاده از سایفون در اپ‌های دیگر (پروکسی)'],
-  'psi_proxy_how': ['Psiphon here is a local proxy, not a system VPN, so other apps do not use it automatically. In an app that supports proxies (for example Telegram: Settings → Data and Storage → Proxy → Add Proxy), add a SOCKS5 proxy with the address below while Psiphon is connected. Android only shows the VPN key icon for a system VPN, so its absence here does not mean the tunnel is broken.', 'سایفون در اینجا پروکسی محلی است، نه VPN سیستمی، پس بقیه اپ‌ها خودکار از آن استفاده نمی‌کنند. در اپی که پروکسی پشتیبانی می‌کند (مثلاً تلگرام: تنظیمات → داده و حافظه → پروکسی → افزودن پروکسی)، یک پروکسی SOCKS5 با آدرس زیر اضافه کن، وقتی سایفون متصل است. آیکن کلید VPN اندروید فقط برای VPN سیستمی نشان داده می‌شود، پس نبودنش به معنی خراب بودن تونل نیست.'],
+  'psivpn_h': [
+    'Route the whole phone through Psiphon: Android shows the VPN key icon and every app uses the tunnel, not just apps with their own proxy setting. Takes effect on the next connect. If VPN mode fails to start, Psiphon keeps working as a local proxy.',
+    'کل گوشی را از سایفون رد کن: اندروید آیکن کلید VPN را نشان می‌دهد و همه اپ‌ها از تونل استفاده می‌کنند، نه فقط اپ‌هایی که خودشان پروکسی دارند. از اتصال بعدی اعمال می‌شود. اگر حالت VPN شروع نشد، سایفون همچنان به‌صورت پروکسی محلی کار می‌کند.',
+  ],
+  'psivpn_on': [
+    'VPN mode: whole device routes through Psiphon',
+    'حالت VPN: کل گوشی از سایفون رد می‌شود',
+  ],
+  'psi_proxy_use': [
+    'Use Psiphon in other apps (proxy)',
+    'استفاده از سایفون در اپ‌های دیگر (پروکسی)',
+  ],
+  'psi_proxy_how': [
+    'Psiphon here is a local proxy, not a system VPN, so other apps do not use it automatically. In an app that supports proxies (for example Telegram: Settings → Data and Storage → Proxy → Add Proxy), add a SOCKS5 proxy with the address below while Psiphon is connected. Android only shows the VPN key icon for a system VPN, so its absence here does not mean the tunnel is broken.',
+    'سایفون در اینجا پروکسی محلی است، نه VPN سیستمی، پس بقیه اپ‌ها خودکار از آن استفاده نمی‌کنند. در اپی که پروکسی پشتیبانی می‌کند (مثلاً تلگرام: تنظیمات → داده و حافظه → پروکسی → افزودن پروکسی)، یک پروکسی SOCKS5 با آدرس زیر اضافه کن، وقتی سایفون متصل است. آیکن کلید VPN اندروید فقط برای VPN سیستمی نشان داده می‌شود، پس نبودنش به معنی خراب بودن تونل نیست.',
+  ],
   'psi_proxy_copy': ['Copy proxy address', 'کپی آدرس پروکسی'],
   'testurl2': ['Real delay test URL', 'آدرس تست تأخیر واقعی'],
-  'testurl2_h': ['Used for real-traffic ping tests. Leave the default unless you know a better endpoint.', 'برای تست پینگ با ترافیک واقعی استفاده می‌شود. مگر اینکه آدرس بهتری بشناسید، پیش‌فرض را عوض نکنید.'],
+  'testurl2_h': [
+    'Used for real-traffic ping tests. Leave the default unless you know a better endpoint.',
+    'برای تست پینگ با ترافیک واقعی استفاده می‌شود. مگر اینکه آدرس بهتری بشناسید، پیش‌فرض را عوض نکنید.',
+  ],
   'autosort': ['Auto sort after testing', 'مرتب‌سازی خودکار پس از تست'],
-  'autosort_h': ['Sort configs by ping after a test finishes. Turn off to keep the original order.', 'پس از پایان تست، کانفیگ‌ها بر اساس پینگ مرتب شوند. با خاموش کردن، ترتیب اصلی حفظ می‌شود.'],
+  'autosort_h': [
+    'Sort configs by ping after a test finishes. Turn off to keep the original order.',
+    'پس از پایان تست، کانفیگ‌ها بر اساس پینگ مرتب شوند. با خاموش کردن، ترتیب اصلی حفظ می‌شود.',
+  ],
   'deleteconfirm': ['Delete config confirmation', 'تأیید حذف کانفیگ'],
-  'deleteconfirm_h': ['Ask before deleting a single config. Delete-all already asks.', 'پیش از حذف یک کانفیگ بپرسد. حذف همه از قبل تأیید می‌خواهد.'],
-  'psiphon_d': ['Independent emergency transport (Psiphon). Starts with a built-in public bootstrap, like other Psiphon apps. Only real traffic through the tunnel counts as connected.', 'انتقال اضطراری مستقل (سایفون). با بوت‌استرپ عمومی داخلی شروع می‌شود، مثل بقیه اپ‌های سایفونی. فقط ترافیک واقعی از تونل، به‌معنای متصل بودن است.'],
-  'psiphon_hint': ['Psiphon is trying servers one by one. On a filtered network this can take several minutes, and some networks block every server. Logs show each attempt.', 'سایفون دارد سرورها را یکی‌یکی امتحان می‌کند. در شبکه‌های فیلترشده این کار چند دقیقه طول می‌کشد و بعضی شبکه‌ها همه سرورها را مسدود می‌کنند. جزئیات هر تلاش در لاگ‌هاست.'],
-  'psi_proxy_warn': ['Psiphon is a local proxy, NOT a system VPN: your browser and other apps do NOT use it automatically, so a browser page will not load through it even while Psiphon shows connected. Use the in-app speed test to check the tunnel itself.', 'سایفون یک پروکسی محلی است، نه VPN سیستمی: مرورگر و بقیه اپ‌ها خودکار از آن استفاده نمی‌کنند، پس حتی وقتی سایفون متصل نشان می‌دهد، صفحه مرورگر از آن رد نمی‌شود. برای بررسی خود تونل، از تست سرعت داخل اپ استفاده کن.'],
+  'deleteconfirm_h': [
+    'Ask before deleting a single config. Delete-all already asks.',
+    'پیش از حذف یک کانفیگ بپرسد. حذف همه از قبل تأیید می‌خواهد.',
+  ],
+  'psiphon_d': [
+    'Independent emergency transport (Psiphon). Starts with a built-in public bootstrap, like other Psiphon apps. Only real traffic through the tunnel counts as connected.',
+    'انتقال اضطراری مستقل (سایفون). با بوت‌استرپ عمومی داخلی شروع می‌شود، مثل بقیه اپ‌های سایفونی. فقط ترافیک واقعی از تونل، به‌معنای متصل بودن است.',
+  ],
+  'psiphon_hint': [
+    'Psiphon is trying servers one by one. On a filtered network this can take several minutes, and some networks block every server. Logs show each attempt.',
+    'سایفون دارد سرورها را یکی‌یکی امتحان می‌کند. در شبکه‌های فیلترشده این کار چند دقیقه طول می‌کشد و بعضی شبکه‌ها همه سرورها را مسدود می‌کنند. جزئیات هر تلاش در لاگ‌هاست.',
+  ],
+  'psi_proxy_warn': [
+    'Psiphon is a local proxy, NOT a system VPN: your browser and other apps do NOT use it automatically, so a browser page will not load through it even while Psiphon shows connected. Use the in-app speed test to check the tunnel itself.',
+    'سایفون یک پروکسی محلی است، نه VPN سیستمی: مرورگر و بقیه اپ‌ها خودکار از آن استفاده نمی‌کنند، پس حتی وقتی سایفون متصل نشان می‌دهد، صفحه مرورگر از آن رد نمی‌شود. برای بررسی خود تونل، از تست سرعت داخل اپ استفاده کن.',
+  ],
   'trafficfailed': ['Traffic failed', 'ترافیک نگرفت'],
   'deselectall': ['Deselect all', 'لغو انتخاب همه'],
   'retry': ['Retry', 'تلاش دوباره'],
   'psi_mode': ['Psiphon Mode', 'حالت سایفون'],
   'psi_mode_vpn': ['VPN (whole device)', 'VPN (کل گوشی)'],
   'psi_mode_proxy': ['Proxy (local only)', 'پروکسی (فقط محلی)'],
-  'psi_mode_proxy_h': ['Only apps with their own proxy setting use Psiphon. No VPN key icon.', 'فقط اپ‌هایی که خودشان تنظیم پروکسی دارند از سایفون استفاده می‌کنند. آیکن کلید VPN ندارد.'],
+  'psi_mode_proxy_h': [
+    'Only apps with their own proxy setting use Psiphon. No VPN key icon.',
+    'فقط اپ‌هایی که خودشان تنظیم پروکسی دارند از سایفون استفاده می‌کنند. آیکن کلید VPN ندارد.',
+  ],
   'psi_country': ['Country', 'کشور'],
-  'psi_country_h': ['Psiphon will only try servers in this country. Takes effect on the next connect.', 'سایفون فقط سرورهای این کشور را امتحان می‌کند. از اتصال بعدی اعمال می‌شود.'],
+  'psi_country_h': [
+    'Psiphon will only try servers in this country. Takes effect on the next connect.',
+    'سایفون فقط سرورهای این کشور را امتحان می‌کند. از اتصال بعدی اعمال می‌شود.',
+  ],
   'all_regions': ['All regions', 'همه مناطق'],
   'close': ['Close', 'بستن'],
   'psisetup': ['Psiphon setup', 'تنظیم سایفون'],
-  'psisetup_h': ['Psiphon starts with its built-in public bootstrap, so the tunnel itself needs no setup. Choose the mode and the country below; they take effect on the next connect.', 'سایفون با بوت‌استرپ عمومی داخلی شروع می‌شود، پس خود تونل نیازی به تنظیم ندارد. حالت و کشور را پایین انتخاب کن؛ از اتصال بعدی اعمال می‌شوند.'],
+  'psisetup_h': [
+    'Psiphon starts with its built-in public bootstrap, so the tunnel itself needs no setup. Choose the mode and the country below; they take effect on the next connect.',
+    'سایفون با بوت‌استرپ عمومی داخلی شروع می‌شود، پس خود تونل نیازی به تنظیم ندارد. حالت و کشور را پایین انتخاب کن؛ از اتصال بعدی اعمال می‌شوند.',
+  ],
   'psi_mode_combo': ['Psiphon+V2ray', 'سایفون + V2ray'],
-  'psi_combo_h': ['Chain a V2Ray config through the Psiphon tunnel: the config is reached through Psiphon, so it works where the config alone is blocked. Connects as a VPN, with the key icon.', 'یک کانفیگ V2ray را از تونل سایفون رد کن: کانفیگ از طریق سایفون به سرورش می‌رسد، پس جایی که کانفیگ تنها مسدود است کار می‌کند. به‌صورت VPN وصل می‌شود، با آیکن کلید.'],
+  'psi_combo_h': [
+    'Chain a V2Ray config through the Psiphon tunnel: the config is reached through Psiphon, so it works where the config alone is blocked. Connects as a VPN, with the key icon.',
+    'یک کانفیگ V2ray را از تونل سایفون رد کن: کانفیگ از طریق سایفون به سرورش می‌رسد، پس جایی که کانفیگ تنها مسدود است کار می‌کند. به‌صورت VPN وصل می‌شود، با آیکن کلید.',
+  ],
   'psi_combo_links': ['V2Ray configs', 'کانفیگ‌های V2ray'],
-  'psi_combo_links_h': ['Enter one config per line. They are tried in order, with a long timeout each, until one connects.', 'هر خط یک کانفیگ. به ترتیب امتحان می‌شوند، هر کدام با تایم‌اوت طولانی، تا یکی وصل شود.'],
+  'psi_combo_links_h': [
+    'Enter one config per line. They are tried in order, with a long timeout each, until one connects.',
+    'هر خط یک کانفیگ. به ترتیب امتحان می‌شوند، هر کدام با تایم‌اوت طولانی، تا یکی وصل شود.',
+  ],
   'psi_combo_useapp': ['Use the app\'s configs', 'استفاده از کانفیگ‌های اپ'],
-  'psi_combo_useapp_h': ['Try the provider pool instead of your own configs: configs that already ping well first, then the next ones, never repeating within one attempt.', 'به‌جای کانفیگ‌های خودت، از مجموعه پروایدرها امتحان کن: اول کانفیگ‌هایی که پینگ خوبی دارند، بعد بعدی‌ها، بدون تکرار در یک تلاش.'],
+  'psi_combo_useapp_h': [
+    'Try the provider pool instead of your own configs: configs that already ping well first, then the next ones, never repeating within one attempt.',
+    'به‌جای کانفیگ‌های خودت، از مجموعه پروایدرها امتحان کن: اول کانفیگ‌هایی که پینگ خوبی دارند، بعد بعدی‌ها، بدون تکرار در یک تلاش.',
+  ],
   'psi_combo_on': ['Psiphon+V2ray Connected', 'سایفون + V2ray متصل شد'],
-  'psi_combo_need': ['Enter at least one config, or turn on "Use the app\'s configs".', 'دست‌کم یک کانفیگ وارد کن، یا «استفاده از کانفیگ‌های اپ» را روشن کن.'],
-  'psi_combo_nopool': ['No provider configs available. Refresh providers, or paste your own configs.', 'کانفیگی از پروایدرها در دسترس نیست. پروایدرها را به‌روز کن، یا کانفیگ خودت را وارد کن.'],
-  'psi_combo_fail': ['Psiphon+V2ray: no config connected. Psiphon local proxy still works.', 'سایفون + V2ray: هیچ کانفیگی وصل نشد. پروکسی محلی سایفون هنوز کار می‌کند.'],
+  'psi_combo_need': [
+    'Enter at least one config, or turn on "Use the app\'s configs".',
+    'دست‌کم یک کانفیگ وارد کن، یا «استفاده از کانفیگ‌های اپ» را روشن کن.',
+  ],
+  'psi_combo_nopool': [
+    'No provider configs available. Refresh providers, or paste your own configs.',
+    'کانفیگی از پروایدرها در دسترس نیست. پروایدرها را به‌روز کن، یا کانفیگ خودت را وارد کن.',
+  ],
+  'psi_combo_fail': [
+    'Psiphon+V2ray: no config connected. Psiphon local proxy still works.',
+    'سایفون + V2ray: هیچ کانفیگی وصل نشد. پروکسی محلی سایفون هنوز کار می‌کند.',
+  ],
   'psi_proxy_local': ['Local proxy (default)', 'پروکسی محلی (پیش‌فرض)'],
   'psi_proxy_custom': ['Custom Proxy', 'پروکسی سفارشی'],
-  'psi_proxy_custom_h': ['Psiphon connects through your own SOCKS proxy below, instead of dialing directly.', 'سایفون به‌جای اتصال مستقیم، از طریق پروکسی SOCKS خودت که پایین می‌دهی وصل می‌شود.'],
+  'psi_proxy_custom_h': [
+    'Psiphon connects through your own SOCKS proxy below, instead of dialing directly.',
+    'سایفون به‌جای اتصال مستقیم، از طریق پروکسی SOCKS خودت که پایین می‌دهی وصل می‌شود.',
+  ],
   'psi_proxy_ip': ['Proxy IP', 'آیپی پروکسی'],
   'psi_proxy_port': ['Proxy port', 'پورت پروکسی'],
-  'ping_h': ['Ping is measured through the Psiphon tunnel, to an external endpoint, not to the Psiphon server itself.', 'پینگ از طریق تونل سایفون و به یک سرور خارجی اندازه‌گیری می‌شود، نه خود سرور سایفون.'],
+  'ping_h': [
+    'Ping is measured through the Psiphon tunnel, to an external endpoint, not to the Psiphon server itself.',
+    'پینگ از طریق تونل سایفون و به یک سرور خارجی اندازه‌گیری می‌شود، نه خود سرور سایفون.',
+  ],
 
   'providers': ['Subscription providers', 'ارائه‌دهندگان اشتراک'],
-  'providers_h': ['Choose which providers Automatic is allowed to use, and the order it tries them in.', 'انتخاب کنید خودکار از کدام ارائه‌دهندگان و با چه ترتیبی استفاده کند.'],
+  'providers_h': [
+    'Choose which providers Automatic is allowed to use, and the order it tries them in.',
+    'انتخاب کنید خودکار از کدام ارائه‌دهندگان و با چه ترتیبی استفاده کند.',
+  ],
   'updateselected': ['Update selected', 'به‌روزرسانی انتخاب‌شده‌ها'],
   'updateall': ['Update all', 'به‌روزرسانی همه'],
-  'configs': ['configs', 'کانفیگ'],
+  'configs': ['Configs', 'کانفیگ‌ها'],
   'lastupdate': ['Updated', 'به‌روزرسانی شد'],
   'noneyet': ['not yet', 'هنوز نشده'],
   'fastlimit': ['once a day', 'یک‌بار در روز'],
   'enabledcount': ['enabled', 'فعال'],
   'trynext': ['Try next subscription', 'امتحان اشتراک بعدی'],
-  'nomoresubs': ['No more subscriptions to try. Add or enable another one.', 'اشتراک دیگری برای امتحان نیست. یکی دیگر اضافه یا فعال کنید.'],
+  'nomoresubs': [
+    'No more subscriptions to try. Add or enable another one.',
+    'اشتراک دیگری برای امتحان نیست. یکی دیگر اضافه یا فعال کنید.',
+  ],
   'navigate': ['NAVIGATE', 'پیمایش'],
   'shortcuts': ['SHORTCUTS', 'میانبرها'],
   'quick': ['QUICK SETTINGS', 'تنظیمات سریع'],
@@ -197,23 +304,47 @@ const _tr = <String, List<String>>{
   'update': ['Check for updates', 'بررسی به‌روزرسانی'],
   'share': ['Share the app', 'اشتراک‌گذاری برنامه'],
   'openapp': ['Open', 'باز کردن'],
-  'scan_h': ['Three stages on your own network: a quick probe, five repeat probes on the fastest, then a real download. Only stable IPs are kept.', 'سه مرحله روی اینترنت خودتان: بررسی سریع، پنج بار تکرار روی سریع‌ترین‌ها، و سپس دانلود واقعی. فقط آی‌پی‌های پایدار می‌مانند.'],
+  'scan_h': [
+    'Three stages on your own network: a quick probe, five repeat probes on the fastest, then a real download. Only stable IPs are kept.',
+    'سه مرحله روی اینترنت خودتان: بررسی سریع، پنج بار تکرار روی سریع‌ترین‌ها، و سپس دانلود واقعی. فقط آی‌پی‌های پایدار می‌مانند.',
+  ],
   'updateranges': ['Update ranges', 'به‌روزرسانی رنج‌ها'],
   'usebest': ['Use the best', 'استفاده از بهترین'],
   'copytop': ['Copy top 20', 'کپی ۲۰ تای برتر'],
   'stage1': ['Stage 1 of 3: quick probe', 'مرحله ۱ از ۳: بررسی سریع'],
-  'stage2': ['Stage 2 of 3: stability (5 tries each)', 'مرحله ۲ از ۳: پایداری (۵ بار برای هر کدام)'],
-  'stage3': ['Stage 3 of 3: real download speed', 'مرحله ۳ از ۳: سرعت دانلود واقعی'],
+  'stage2': [
+    'Stage 2 of 3: stability (5 tries each)',
+    'مرحله ۲ از ۳: پایداری (۵ بار برای هر کدام)',
+  ],
+  'stage3': [
+    'Stage 3 of 3: real download speed',
+    'مرحله ۳ از ۳: سرعت دانلود واقعی',
+  ],
   'conntype': ['Connection type', 'نوع اتصال'],
-  'conntype_h': ['VPN tunnels the whole phone. Proxy only opens a local proxy (127.0.0.1) that apps can be pointed to.', 'وی‌پی‌ان کل گوشی را تونل می‌کند. پروکسی فقط یک پروکسی محلی (127.0.0.1) باز می‌کند که برنامه‌ها به آن وصل می‌شوند.'],
+  'conntype_h': [
+    'VPN tunnels the whole phone. Proxy only opens a local proxy (127.0.0.1) that apps can be pointed to.',
+    'وی‌پی‌ان کل گوشی را تونل می‌کند. پروکسی فقط یک پروکسی محلی (127.0.0.1) باز می‌کند که برنامه‌ها به آن وصل می‌شوند.',
+  ],
   'vpnmode': ['VPN', 'وی‌پی‌ان'],
   'proxymode': ['Proxy 127.0.0.1', 'پروکسی 127.0.0.1'],
   'strict': ['Strict traffic check', 'بررسی دقیق ترافیک'],
-  'strict_h': ['Only show Connected when the server really answers. Turn off only to troubleshoot.', 'فقط وقتی سرور واقعاً پاسخ می‌دهد متصل نشان بده. فقط برای عیب‌یابی خاموش کنید.'],
+  'strict_h': [
+    'Only show Connected when the server really answers. Turn off only to troubleshoot.',
+    'فقط وقتی سرور واقعاً پاسخ می‌دهد متصل نشان بده. فقط برای عیب‌یابی خاموش کنید.',
+  ],
   'apps': ['Apps', 'برنامه‌ها'],
-  'apps_all': ['All apps use the VPN', 'همه برنامه‌ها از وی‌پی‌ان استفاده می‌کنند'],
-  'apps_only': ['Only selected apps use the VPN', 'فقط برنامه‌های انتخاب‌شده از وی‌پی‌ان استفاده می‌کنند'],
-  'apps_except': ['Selected apps skip the VPN', 'برنامه‌های انتخاب‌شده از وی‌پی‌ان عبور می‌کنند'],
+  'apps_all': [
+    'All apps use the VPN',
+    'همه برنامه‌ها از وی‌پی‌ان استفاده می‌کنند',
+  ],
+  'apps_only': [
+    'Only selected apps use the VPN',
+    'فقط برنامه‌های انتخاب‌شده از وی‌پی‌ان استفاده می‌کنند',
+  ],
+  'apps_except': [
+    'Selected apps skip the VPN',
+    'برنامه‌های انتخاب‌شده از وی‌پی‌ان عبور می‌کنند',
+  ],
   'search': ['Search apps', 'جستجوی برنامه‌ها'],
   'selectall': ['Select all', 'انتخاب همه'],
   'clearsel': ['Clear', 'پاک کردن'],
@@ -226,37 +357,67 @@ const _tr = <String, List<String>>{
   'testfirst': ['Test the configs first', 'ابتدا کانفیگ‌ها را تست کنید'],
   'cdnsetup': ['CDN Fronting setup', 'تنظیم فرانتینگ CDN'],
   'cdncfg': ['CDN configs (optional)', 'کانفیگ‌های CDN (اختیاری)'],
-  'cdncfg_h': ['Paste vless / trojan / vmess WebSocket or gRPC configs that sit behind a CDN. Leave empty to use the pool.', 'کانفیگ‌های وی‌لس / تروجان / وی‌مس وب‌سوکت یا gRPC پشت CDN را بچسبانید. خالی بگذارید تا از مجموعه استفاده شود.'],
+  'cdncfg_h': [
+    'Paste vless / trojan / vmess WebSocket or gRPC configs that sit behind a CDN. Leave empty to use the pool.',
+    'کانفیگ‌های وی‌لس / تروجان / وی‌مس وب‌سوکت یا gRPC پشت CDN را بچسبانید. خالی بگذارید تا از مجموعه استفاده شود.',
+  ],
   'cdnfromproviders': ['Provider configs', 'کانفیگ‌های پروایدرها'],
   'cdnconfigs': ['CDN configs', 'کانفیگ‌های CDN'],
   'dnstest': ['DNS latency test', 'تست تأخیر DNS'],
   'portcheck': ['Port checker', 'بررسی پورت'],
-  'portcheck_d': ['Check which TCP ports answer on a host', 'ببین کدوم پورت‌های TCP روی یه هاست جواب می‌دن'],
+  'portcheck_d': [
+    'Check which TCP ports answer on a host',
+    'ببین کدوم پورت‌های TCP روی یه هاست جواب می‌دن',
+  ],
   'host': ['Host', 'هاست'],
   'ports': ['Ports (comma separated)', 'پورت‌ها (با ویرگول)'],
   'check': ['Check', 'بررسی'],
   'open': ['open', 'باز'],
   'closed': ['closed', 'بسته'],
-  'dnstest_d': ['Measures how fast well-known DNS servers answer, from this phone.', 'سرعت پاسخ سرورهای DNS معروف را از همین گوشی می‌سنجد.'],
+  'dnstest_d': [
+    'Measures how fast well-known DNS servers answer, from this phone.',
+    'سرعت پاسخ سرورهای DNS معروف را از همین گوشی می‌سنجد.',
+  ],
   'domaincheck': ['Domain checker', 'بررسی دامنه‌ها'],
-  'domaincheck_d': ['Checks which popular sites are reachable through the current connection.', 'بررسی می‌کند کدام سایت‌های معروف از طریق اتصال فعلی در دسترس‌اند.'],
+  'domaincheck_d': [
+    'Checks which popular sites are reachable through the current connection.',
+    'بررسی می‌کند کدام سایت‌های معروف از طریق اتصال فعلی در دسترس‌اند.',
+  ],
   'vlessmod': ['Vless config modifier', 'تغییر آی‌پی کانفیگ'],
-  'vlessmod_d': ['Swaps the address in a vless/trojan config for a list of IPs. Useful for fronting through clean IPs.', 'آدرس کانفیگ vless/trojan را با فهرستی از آی‌پی‌ها عوض می‌کند. برای فرانتینگ با آی‌پی تمیز کاربرد دارد.'],
+  'vlessmod_d': [
+    'Swaps the address in a vless/trojan config for a list of IPs. Useful for fronting through clean IPs.',
+    'آدرس کانفیگ vless/trojan را با فهرستی از آی‌پی‌ها عوض می‌کند. برای فرانتینگ با آی‌پی تمیز کاربرد دارد.',
+  ],
   'psi_attempts_total': ['Total Psiphon attempts', 'مجموع تلاش‌های سایفون'],
   'noreply': ['no reply', 'بدون پاسخ'],
   'reachable': ['reachable', 'در دسترس'],
   'blocked': ['blocked', 'مسدود'],
   'generate': ['Generate', 'ساختن'],
-  'pasteconfig': ['Paste a vless / trojan config', 'یک کانفیگ vless / trojan بچسبانید'],
-  'iplist': ['IPs: one per line, a range (a-b), or CIDR', 'آی‌پی‌ها: هر خط یکی، بازه (a-b) یا CIDR'],
+  'pasteconfig': [
+    'Paste a vless / trojan config',
+    'یک کانفیگ vless / trojan بچسبانید',
+  ],
+  'iplist': [
+    'IPs: one per line, a range (a-b), or CIDR',
+    'آی‌پی‌ها: هر خط یکی، بازه (a-b) یا CIDR',
+  ],
   'customdns': ['Custom DNS IP', 'آی‌پی DNS دلخواه'],
   'customdomain': ['Custom domain', 'دامنه دلخواه'],
   'nettools': ['Network tools', 'ابزارهای شبکه'],
-  'nettools_d': ['DNS, domain and config tools, so a separate checker app is not needed.', 'ابزارهای DNS، دامنه و کانفیگ، تا به اپ بررسی جداگانه نیازی نباشد.'],
+  'nettools_d': [
+    'DNS, domain and config tools, so a separate checker app is not needed.',
+    'ابزارهای DNS، دامنه و کانفیگ، تا به اپ بررسی جداگانه نیازی نباشد.',
+  ],
   'addcustom': ['Add', 'افزودن'],
-  'invalidconfig': ['That is not a vless/trojan link', 'این لینک vless/trojan نیست'],
+  'invalidconfig': [
+    'That is not a vless/trojan link',
+    'این لینک vless/trojan نیست',
+  ],
   'fragment': ['TLS fragment', 'فرگمنت TLS'],
-  'fragment_h': ['Cuts the TLS hello into pieces so filtering cannot read the host name.', 'پیام TLS را تکه‌تکه می‌کند تا فیلترینگ نتواند نام هاست را بخواند.'],
+  'fragment_h': [
+    'Cuts the TLS hello into pieces so filtering cannot read the host name.',
+    'پیام TLS را تکه‌تکه می‌کند تا فیلترینگ نتواند نام هاست را بخواند.',
+  ],
   'fraglen': ['Fragment length', 'طول فرگمنت'],
   'fragint': ['Interval (ms)', 'فاصله (میلی‌ثانیه)'],
   'fragall': ['Use fragment in all modes', 'استفاده از فرگمنت در همه حالت‌ها'],
@@ -270,33 +431,63 @@ const _tr = <String, List<String>>{
   'usesub': ['Use this subscription', 'استفاده از این اشتراک'],
   'volume': ['Volume', 'حجم'],
   'inuse': ['In use', 'در حال استفاده'],
-  'nocfg': ['No configs yet. Tap refresh.', 'هنوز کانفیگی نیست. به‌روزرسانی را بزنید.'],
-  'clean_h': ['Leave empty to use each config as it is.', 'خالی بگذارید تا هر کانفیگ همان‌طور که هست استفاده شود.'],
+  'nocfg': [
+    'No configs yet. Tap refresh.',
+    'هنوز کانفیگی نیست. به‌روزرسانی را بزنید.',
+  ],
+  'clean_h': [
+    'Leave empty to use each config as it is.',
+    'خالی بگذارید تا هر کانفیگ همان‌طور که هست استفاده شود.',
+  ],
   'disconnect': ['Disconnect', 'قطع اتصال'],
   'hosts': ['Host / SNI finder', 'یابنده هاست / SNI'],
-  'hosttest': ['Find the best host for my network', 'بهترین هاست را برای شبکه من پیدا کن'],
-  'hostnote': ['Tests real handshakes on your own internet, so the result fits your operator.', 'روی اینترنت خودتان تست واقعی انجام می‌دهد، پس برای اپراتور شما مناسب است.'],
+  'hosttest': [
+    'Find the best host for my network',
+    'بهترین هاست را برای شبکه من پیدا کن',
+  ],
+  'hostnote': [
+    'Tests real handshakes on your own internet, so the result fits your operator.',
+    'روی اینترنت خودتان تست واقعی انجام می‌دهد، پس برای اپراتور شما مناسب است.',
+  ],
   'selftest': ['Core self-test', 'آزمون هسته'],
   'realip': ['IP before VPN', 'آی‌پی قبل از VPN'],
   'speedtest': ['Speed test', 'تست سرعت'],
-  'speedneedconn': ['Connect to a server first to run a speed test.', 'برای تست سرعت اول به یک سرور وصل شو.'],
+  'speedneedconn': [
+    'Connect to a server first to run a speed test.',
+    'برای تست سرعت اول به یک سرور وصل شو.',
+  ],
   'spd_measuring_ping': ['Measuring ping…', 'در حال اندازه‌گیری پینگ…'],
-  'spd_measuring_download': ['Measuring download…', 'در حال اندازه‌گیری دانلود…'],
+  'spd_measuring_download': [
+    'Measuring download…',
+    'در حال اندازه‌گیری دانلود…',
+  ],
   'spd_measuring_upload': ['Measuring upload…', 'در حال اندازه‌گیری آپلود…'],
   'spd_done': ['Done', 'انجام شد'],
-  'spd_failed': ['Speed test failed. Check the connection and try again.', 'تست سرعت ناموفق بود. اتصال را بررسی کن و دوباره تلاش کن.'],
+  'spd_failed': [
+    'Speed test failed. Check the connection and try again.',
+    'تست سرعت ناموفق بود. اتصال را بررسی کن و دوباره تلاش کن.',
+  ],
   'spd_cancelled': ['Test cancelled', 'تست لغو شد'],
   'spd_not_connected': ['not connected', 'متصل نیست'],
   'spd_via_tunnel': ['via active tunnel', 'از طریق تونل فعال'],
-  'spd_bare_network': ['bare network (app bypasses its own tunnel in VPN mode)', 'شبکه بدون تونل (اپ در حالت VPN از تونل خودش رد نمی‌شود)'],
+  'spd_bare_network': [
+    'bare network (app bypasses its own tunnel in VPN mode)',
+    'شبکه بدون تونل (اپ در حالت VPN از تونل خودش رد نمی‌شود)',
+  ],
   'spd_mbps_download': ['Mbps download', 'Mbps دانلود'],
   'spd_jitter': ['Jitter', 'جیتر'],
   'spd_failed_probes': ['Failed probes', 'پروب‌های ناموفق'],
   'spd_duration': ['Duration', 'مدت'],
   'spd_mode': ['Mode', 'حالت'],
-  'spd_dl_unfinished': ['Download did not finish on this tunnel', 'دانلود روی این تونل کامل نشد'],
+  'spd_dl_unfinished': [
+    'Download did not finish on this tunnel',
+    'دانلود روی این تونل کامل نشد',
+  ],
   'spd_ul_unavailable': ['Upload unavailable', 'آپلود در دسترس نیست'],
-  'spd_packet_loss': ['Packet loss is not claimed from HTTP probes; only failed probe counts are shown.', 'از روی پروب‌های HTTP نمی‌شود قطعی بسته را گفت؛ فقط تعداد پروب‌های ناموفق نشان داده می‌شود.'],
+  'spd_packet_loss': [
+    'Packet loss is not claimed from HTTP probes; only failed probe counts are shown.',
+    'از روی پروب‌های HTTP نمی‌شود قطعی بسته را گفت؛ فقط تعداد پروب‌های ناموفق نشان داده می‌شود.',
+  ],
   'spd_graph': ['Download speed over time', 'سرعت دانلود در طول زمان'],
   'spd_no_tests': ['No completed tests yet.', 'هنوز تست کاملی انجام نشده.'],
   'spd_na': ['N/A', 'ناموجود'],
@@ -307,18 +498,30 @@ const _tr = <String, List<String>>{
   'step3': ['Connect', 'اتصال'],
   'step4': ['Verify', 'تأیید'],
   'subtext': ['Copy as sub', 'کپی به صورت ساب'],
-  'empty': ['Nothing here yet. Tap Paste to add configs or subscription links.', 'هنوز چیزی نیست. برای افزودن کانفیگ یا لینک اشتراک روی چسباندن بزنید.'],
+  'empty': [
+    'Nothing here yet. Tap Paste to add configs or subscription links.',
+    'هنوز چیزی نیست. برای افزودن کانفیگ یا لینک اشتراک روی چسباندن بزنید.',
+  ],
   'favorites': ['Favorites', 'موردعلاقه‌ها'],
-  'nofav': ['Add a config to favorites first', 'اول یک کانفیگ را به موردعلاقه‌ها اضافه کن'],
+  'nofav': [
+    'Add a config to favorites first',
+    'اول یک کانفیگ را به موردعلاقه‌ها اضافه کن',
+  ],
   'favdelall': ['Delete all favorites', 'حذف همه موردعلاقه‌ها'],
   'added': ['Added', 'اضافه شد'],
   'copied': ['Copied', 'کپی شد'],
-  'selected': ['Selected. Go to Home and tap the button.', 'انتخاب شد. به خانه بروید و دکمه را بزنید.'],
+  'selected': [
+    'Selected. Go to Home and tap the button.',
+    'انتخاب شد. به خانه بروید و دکمه را بزنید.',
+  ],
   'addsub': ['Add subscription', 'افزودن اشتراک'],
   'refresh': ['Refresh', 'به‌روزرسانی'],
   'import': ['Import configs', 'وارد کردن کانفیگ‌ها'],
   'profiles': ['Profiles', 'پروفایل‌ها'],
-  'mkprofile': ['Create profile from selected servers', 'ساخت پروفایل از سرورهای انتخاب‌شده'],
+  'mkprofile': [
+    'Create profile from selected servers',
+    'ساخت پروفایل از سرورهای انتخاب‌شده',
+  ],
   'name': ['Name', 'نام'],
   'use': ['Use', 'استفاده'],
   'fronting': ['CDN Fronting', 'فرانتینگ CDN'],
@@ -333,29 +536,53 @@ const _tr = <String, List<String>>{
   'language': ['Language', 'زبان'],
   'theme': ['Theme', 'پوسته'],
   'accent': ['Accent color', 'رنگ تأکید'],
-  'testurl': ['Bypass apps (package names)', 'برنامه‌های خارج از VPN (نام بسته)'],
+  'testurl': [
+    'Bypass apps (package names)',
+    'برنامه‌های خارج از VPN (نام بسته)',
+  ],
   'logs': ['Logs', 'گزارش‌ها'],
   'selectnone': ['Clear selection', 'پاک کردن انتخاب'],
   'selectedcount': ['selected', 'انتخاب‌شده'],
-  'searchsubs': ['Search subscriptions and configs', 'جستجوی اشتراک‌ها و کانفیگ‌ها'],
+  'searchsubs': [
+    'Search subscriptions and configs',
+    'جستجوی اشتراک‌ها و کانفیگ‌ها',
+  ],
   'searchfav': ['Search favourites', 'جستجوی علاقه‌مندی‌ها'],
   'sortspeed': ['Sort by speed', 'مرتب‌سازی بر اساس سرعت'],
   'ech': ['ECH config list (base64)', 'لیست کانفیگ ECH (بیس۶۴)'],
-  'ech_d': ['Optional. Applied to TLS configs that have no ECH of their own.', 'اختیاری. روی کانفیگ‌های TLS که ECH خودشان را ندارند اعمال می‌شود.'],
+  'ech_d': [
+    'Optional. Applied to TLS configs that have no ECH of their own.',
+    'اختیاری. روی کانفیگ‌های TLS که ECH خودشان را ندارند اعمال می‌شود.',
+  ],
   'ciphers': ['TLS cipher suites', 'مجموعه رمزهای TLS'],
-  'ciphers_d': ['Optional, colon-separated. Empty keeps the core default.', 'اختیاری، جدا شده با دونقطه. خالی یعنی پیش‌فرض هسته.'],
-  'diag_export': ['Export diagnostics (redacted)', 'خروجی عیب‌یابی (بدون اطلاعات حساس)'],
+  'ciphers_d': [
+    'Optional, colon-separated. Empty keeps the core default.',
+    'اختیاری، جدا شده با دونقطه. خالی یعنی پیش‌فرض هسته.',
+  ],
+  'diag_export': [
+    'Export diagnostics (redacted)',
+    'خروجی عیب‌یابی (بدون اطلاعات حساس)',
+  ],
   'battery': ['Background / battery exemption', 'معافیت پس‌زمینه و باتری'],
-  'battery_d': ['Let Android keep V2rayAG running in the background so tunnels and prewarm are not killed.', 'بگذار اندروید V2rayAG را در پس‌زمینه نگه دارد تا تونل و تست پس‌زمینه کشته نشوند.'],
+  'battery_d': [
+    'Let Android keep V2rayAG running in the background so tunnels and prewarm are not killed.',
+    'بگذار اندروید V2rayAG را در پس‌زمینه نگه دارد تا تونل و تست پس‌زمینه کشته نشوند.',
+  ],
   'dlupdate': ['Download update in app', 'دانلود آپدیت داخل اپ'],
   'downloading': ['Downloading update', 'در حال دانلود آپدیت'],
   'welcome': ['Welcome to V2rayAG', 'به V2rayAG خوش آمدی'],
-  'welcome_d': ['Tap the power button with Automatic mode and the app finds the best real server for you. Add your own subscriptions any time from the Subscriptions tab.', 'با حالت خودکار دکمه پاور را بزن؛ اپ بهترین سرور واقعی را برایت پیدا می‌کند. هر وقت خواستی از تب اشتراک‌ها اشتراک خودت را اضافه کن.'],
+  'welcome_d': [
+    'Tap the power button with Automatic mode and the app finds the best real server for you. Add your own subscriptions any time from the Subscriptions tab.',
+    'با حالت خودکار دکمه پاور را بزن؛ اپ بهترین سرور واقعی را برایت پیدا می‌کند. هر وقت خواستی از تب اشتراک‌ها اشتراک خودت را اضافه کن.',
+  ],
   'gotit': ['Got it', 'فهمیدم'],
   'validate': ['Validate with real delay', 'اعتبارسنجی با پینگ واقعی'],
 
   'about': ['About', 'درباره'],
-  'dev': ['Developer: Alireza Ahmadi (HashtagAlireza)', 'توسعه‌دهنده: علیرضا احمدی (HashtagAlireza)'],
+  'dev': [
+    'Developer: Alireza Ahmadi (HashtagAlireza)',
+    'توسعه‌دهنده: علیرضا احمدی (HashtagAlireza)',
+  ],
   'reset': ['Reset all data', 'بازنشانی همه داده‌ها'],
   'clear': ['Clear', 'پاک کردن'],
   'cancel': ['Cancel', 'انصراف'],
@@ -365,34 +592,122 @@ const _tr = <String, List<String>>{
   'copyaddr': ['Copy address', 'کپی آدرس'],
   'detecting': ['Detecting…', 'در حال تشخیص…'],
   'cat_fronting': ['CDN fronting', 'فرانتینگ CDN'],
-  'cat_fronting_d': ['Your clean IP and front host for CDN mode.', 'آی‌پی تمیز و هاست فرانت شما برای حالت CDN.'],
+  'cat_fronting_d': [
+    'Your clean IP and front host for CDN mode.',
+    'آی‌پی تمیز و هاست فرانت شما برای حالت CDN.',
+  ],
   'cat_scan': ['IP scanner', 'اسکنر آی‌پی'],
-  'cat_scan_d': ['Finds clean, fast IPs on your own network.', 'آی‌پی‌های تمیز و سریع را روی اینترنت خودتان پیدا می‌کند.'],
+  'cat_scan_d': [
+    'Finds clean, fast IPs on your own network.',
+    'آی‌پی‌های تمیز و سریع را روی اینترنت خودتان پیدا می‌کند.',
+  ],
   'cat_hosts': ['Host / SNI finder', 'یابنده هاست / SNI'],
-  'cat_hosts_d': ['Tests which hosts work as a fronting SNI on your operator. Only hosts that answer Cloudflare pass.', 'تست می‌کند کدام هاست‌ها روی اپراتور شما به‌عنوان SNI فرانت کار می‌کنند. فقط هاست‌هایی که به کلادفلر جواب بدهند قبول می‌شوند.'],
+  'cat_hosts_d': [
+    'Tests which hosts work as a fronting SNI on your operator. Only hosts that answer Cloudflare pass.',
+    'تست می‌کند کدام هاست‌ها روی اپراتور شما به‌عنوان SNI فرانت کار می‌کنند. فقط هاست‌هایی که به کلادفلر جواب بدهند قبول می‌شوند.',
+  ],
   'cat_checks': ['Connection checks', 'بررسی‌های اتصال'],
-  'cat_checks_d': ['Quick self-tests and your current IP.', 'تست‌های سریع خودکار و آی‌پی فعلی شما.'],
+  'cat_checks_d': [
+    'Quick self-tests and your current IP.',
+    'تست‌های سریع خودکار و آی‌پی فعلی شما.',
+  ],
   'cat_net': ['Network tools', 'ابزارهای شبکه'],
-  'cat_net_d': ['DNS speed, domain reachability and config editing.', 'سرعت DNS، دسترسی دامین‌ها و ویرایش کانفیگ.'],
+  'cat_net_d': [
+    'DNS speed, domain reachability and config editing.',
+    'سرعت DNS، دسترسی دامین‌ها و ویرایش کانفیگ.',
+  ],
   'cat_codec': ['Base64 encode / decode', 'انکود / دیکود Base64'],
-  'cat_codec_d': ['Encode or decode any text, link or config, both directions.', 'هر متن، لینک یا کانفیگی را در هر دو جهت انکود یا دیکود کنید.'],
+  'cat_codec_d': [
+    'Encode or decode any text, link or config, both directions.',
+    'هر متن، لینک یا کانفیگی را در هر دو جهت انکود یا دیکود کنید.',
+  ],
   'cat_leak': ['Leak test & kill switch', 'تست نشت و کیل‌سوئیچ'],
-  'cat_leak_d': ['Check what the internet sees with the VPN on, and lock the device to the VPN.', 'بررسی کنید با روشن بودن VPN اینترنت چه چیزی می‌بیند، و دستگاه را به VPN قفل کنید.'],
-  'leak_realip': ['Real IP (direct, no tunnel)', 'آی‌پی واقعی (مستقیم، بدون تونل)'],
+  'cat_leak_d': [
+    'Check what the internet sees with the VPN on, and lock the device to the VPN.',
+    'بررسی کنید با روشن بودن VPN اینترنت چه چیزی می‌بیند، و دستگاه را به VPN قفل کنید.',
+  ],
+  // Tools tab groups (Connect/Chain/Share, Scan/Find, Test/Check, Convert)
+  'tools_g_connect': ['Connect, chain & share', 'اتصال، زنجیره و اشتراک'],
+  'tools_g_connect_d': [
+    'CDN fronting address, two-server chain and sharing your tunnel.',
+    'آدرس فرانتینگ CDN، زنجیره دو سروره و اشتراک‌گذاری تونل شما.',
+  ],
+  'tools_g_scan': ['Scan & find', 'اسکن و پیدا کردن'],
+  'tools_g_scan_d': [
+    'Find clean IPs and a working front host on your own network.',
+    'آی‌پی تمیز و هاست فرانت سالم را روی شبکه خودتان پیدا کنید.',
+  ],
+  'tools_g_test': ['Test & check', 'تست و بررسی'],
+  'tools_g_test_d': [
+    'Self-test, your IP, DNS, domains, ports and leak check.',
+    'آزمون هسته، آی‌پی شما، DNS، دامنه‌ها، پورت‌ها و تست نشت.',
+  ],
+  'tools_g_convert': ['Convert', 'تبدیل'],
+  'tools_g_convert_d': [
+    'Rewrite a config address, or encode and decode Base64.',
+    'آدرس کانفیگ را بازنویسی کنید، یا Base64 انکود و دیکود کنید.',
+  ],
+  'tools_chain_d': [
+    'Connect through two servers: entry, then exit.',
+    'از دو سرور وصل شوید: اول ورودی، بعد خروجی.',
+  ],
+  'tools_share_d': [
+    'Share your tunnel on Wi-Fi or hotspot, or join a shared one.',
+    'تونلتان را روی وای‌فای یا هات‌اسپات به اشتراک بگذارید، یا به تونل اشتراکی وصل شوید.',
+  ],
+  'useip': ['Use this IP', 'استفاده از این آی‌پی'],
+  'scanresults': ['Scan results', 'نتایج اسکن'],
+  'importedips': ['Imported IPs', 'آی‌پی‌های واردشده'],
+  'invaliddomain': ['That is not a valid domain', 'دامنه معتبر نیست'],
+  'invalidip': ['That is not a valid IPv4 address', 'آدرس IPv4 معتبر نیست'],
+  'checkfailed': ['Check failed', 'بررسی ناموفق بود'],
+  'realms': ['real', 'واقعی'],
+  'realnotraffic': ['real: no traffic', 'واقعی: ترافیک نگرفت'],
+  'leak_realip': [
+    'Real IP (direct, no tunnel)',
+    'آی‌پی واقعی (مستقیم، بدون تونل)',
+  ],
   'leak_exitip': ['Exit IP (through the tunnel)', 'آی‌پی خروجی (از طریق تونل)'],
   'leak_capture': ['Capture real IP', 'ثبت آی‌پی واقعی'],
   'leak_refresh': ['Refresh', 'به‌روزرسانی'],
-  'leak_dns': ['DNS servers declared by the connected config', 'سرورهای DNS اعلام‌شده در کانفیگ متصل'],
-  'leak_dns_none': ['None declared: the system resolver is used.', 'چیزی اعلام نشده: از resolver سیستم استفاده می‌شود.'],
-  'leak_ok': ['No IP leak: sites see the exit IP, not your real IP.', 'نشت آی‌پی نیست: سایت‌ها آی‌پی خروجی را می‌بینند، نه آی‌پی واقعی شما.'],
-  'leak_warn': ['LEAK: the exit IP equals your real IP — traffic is not tunneled.', 'نشت: آی‌پی خروجی با آی‌پی واقعی یکی است — ترافیک از تونل نمی‌گذرد.'],
-  'leak_unknown': ['Cannot verify: the exit IP is unknown (geo lookup failed).', 'قابل بررسی نیست: آی‌پی خروجی نامشخص است (تشخیص لوکیشن ناموفق بود).'],
-  'leak_off': ['VPN is off: everything sees your real IP. This is not a leak, it is unprotected.', 'VPN خاموش است: همه آی‌پی واقعی شما را می‌بینند. این نشت نیست، بدون محافظت است.'],
+  'leak_dns': [
+    'DNS servers declared by the connected config',
+    'سرورهای DNS اعلام‌شده در کانفیگ متصل',
+  ],
+  'leak_dns_none': [
+    'None declared: the system resolver is used.',
+    'چیزی اعلام نشده: از resolver سیستم استفاده می‌شود.',
+  ],
+  'leak_ok': [
+    'No IP leak: sites see the exit IP, not your real IP.',
+    'نشت آی‌پی نیست: سایت‌ها آی‌پی خروجی را می‌بینند، نه آی‌پی واقعی شما.',
+  ],
+  'leak_warn': [
+    'LEAK: the exit IP equals your real IP — traffic is not tunneled.',
+    'نشت: آی‌پی خروجی با آی‌پی واقعی یکی است — ترافیک از تونل نمی‌گذرد.',
+  ],
+  'leak_unknown': [
+    'Cannot verify: the exit IP is unknown (geo lookup failed).',
+    'قابل بررسی نیست: آی‌پی خروجی نامشخص است (تشخیص لوکیشن ناموفق بود).',
+  ],
+  'leak_off': [
+    'VPN is off: everything sees your real IP. This is not a leak, it is unprotected.',
+    'VPN خاموش است: همه آی‌پی واقعی شما را می‌بینند. این نشت نیست، بدون محافظت است.',
+  ],
   'leak_noconfig': ['No config connected.', 'کانفیگی متصل نیست.'],
-  'kill_title': ['Kill switch (Android system setting)', 'کیل‌سوئیچ (تنظیم سیستمی اندروید)'],
-  'kill_d': ['In the VPN settings, turn on "Always-on VPN" and "Block connections without VPN" for V2rayAG. Then, if the tunnel drops, Android blocks all traffic instead of leaking it.', 'در تنظیمات VPN، برای V2rayAG گزینه‌های «VPN همیشه روشن» و «مسدود کردن اتصالات بدون VPN» را فعال کنید. آن‌وقت اگر تونل قطع شود، اندروید همه ترافیک را مسدود می‌کند به‌جای اینکه نشت بدهد.'],
+  'kill_title': [
+    'Kill switch (Android system setting)',
+    'کیل‌سوئیچ (تنظیم سیستمی اندروید)',
+  ],
+  'kill_d': [
+    'In the VPN settings, turn on "Always-on VPN" and "Block connections without VPN" for V2rayAG. Then, if the tunnel drops, Android blocks all traffic instead of leaking it.',
+    'در تنظیمات VPN، برای V2rayAG گزینه‌های «VPN همیشه روشن» و «مسدود کردن اتصالات بدون VPN» را فعال کنید. آن‌وقت اگر تونل قطع شود، اندروید همه ترافیک را مسدود می‌کند به‌جای اینکه نشت بدهد.',
+  ],
   'kill_open': ['Open VPN settings', 'باز کردن تنظیمات VPN'],
-  'kill_note': ['Android does not let apps read these toggles, so check them yourself on that screen.', 'اندروید اجازه نمی‌دهد اپ‌ها این گزینه‌ها را بخوانند، پس خودتان روی همان صفحه بررسی کنید.'],
+  'kill_note': [
+    'Android does not let apps read these toggles, so check them yourself on that screen.',
+    'اندروید اجازه نمی‌دهد اپ‌ها این گزینه‌ها را بخوانند، پس خودتان روی همان صفحه بررسی کنید.',
+  ],
   'kill_openfail': ['Could not open VPN settings', 'تنظیمات VPN باز نشد'],
   'pingall': ['Ping all', 'پینگ همه'],
   'sortall': ['Sort all', 'مرتب‌سازی همه'],
@@ -403,14 +718,26 @@ const _tr = <String, List<String>>{
   'addfav': ['Add to Favourite', 'افزودن به علاقه‌مندی‌ها'],
   'faved': ['Favourited', 'در علاقه‌مندی‌ها'],
   'cat_backup': ['Backup & restore', 'پشتیبان و بازیابی'],
-  'cat_backup_d': ['Export everything (servers, subscriptions, favorites, settings, chat history) to one file, and restore it after a reinstall.', 'همه‌چیز (سرورها، اشتراک‌ها، علاقه‌مندی‌ها، تنظیمات، تاریخچه چت) را در یک فایل خروجی بگیرید و بعد از نصب دوباره برگردانید.'],
+  'cat_backup_d': [
+    'Export everything (servers, subscriptions, favorites, settings, chat history) to one file, and restore it after a reinstall.',
+    'همه‌چیز (سرورها، اشتراک‌ها، علاقه‌مندی‌ها، تنظیمات، تاریخچه چت) را در یک فایل خروجی بگیرید و بعد از نصب دوباره برگردانید.',
+  ],
   'backup_export': ['Export backup', 'خروجی پشتیبان'],
   'backup_restore': ['Restore backup', 'بازیابی پشتیبان'],
   'backup_exported': ['Backup exported', 'پشتیبان خروجی گرفته شد'],
   'backup_restored': ['Backup restored', 'پشتیبان بازیابی شد'],
-  'backup_invalid': ['Not a valid V2rayAG backup', 'پشتیبان معتبر V2rayAG نیست'],
-  'backup_connected': ['Disconnect first, then restore', 'اول قطع کنید، بعد بازیابی کنید'],
-  'backup_confirm': ['Restore this backup? Current servers, settings and chats will be replaced.', 'این پشتیبان بازیابی شود؟ سرورها، تنظیمات و چت‌های فعلی جایگزین می‌شوند.'],
+  'backup_invalid': [
+    'Not a valid V2rayAG backup',
+    'پشتیبان معتبر V2rayAG نیست',
+  ],
+  'backup_connected': [
+    'Disconnect first, then restore',
+    'اول قطع کنید، بعد بازیابی کنید',
+  ],
+  'backup_confirm': [
+    'Restore this backup? Current servers, settings and chats will be replaced.',
+    'این پشتیبان بازیابی شود؟ سرورها، تنظیمات و چت‌های فعلی جایگزین می‌شوند.',
+  ],
   'codec_input': ['Text', 'متن'],
   'codec_decode': ['Decode', 'دیکود'],
   'codec_encode': ['Encode', 'انکود'],
@@ -418,7 +745,10 @@ const _tr = <String, List<String>>{
   'codec_copy': ['Copy result', 'کپی نتیجه'],
   'codec_clear': ['Clear', 'پاک کردن'],
   'codec_invalid': ['Not valid base64', 'Base64 معتبر نیست'],
-  'hostgrid_d': ['Tap a host to use it as the front host. Green = works on your network, red = no reply.', 'برای استفاده به‌عنوان هاست فرانت روی یک هاست بزنید. سبز یعنی روی شبکه شما کار می‌کند، قرمز یعنی جواب نداد.'],
+  'hostgrid_d': [
+    'Tap a host to use it as the front host. Green = works on your network, red = no reply.',
+    'برای استفاده به‌عنوان هاست فرانت روی یک هاست بزنید. سبز یعنی روی شبکه شما کار می‌کند، قرمز یعنی جواب نداد.',
+  ],
   'importfile': ['Import .txt file', 'وارد کردن فایل txt'],
   'copyhealthy': ['Copy healthy', 'کپی سالم‌ها'],
   'copyworking': ['Copy working', 'کپی موارد سالم'],
@@ -427,33 +757,66 @@ const _tr = <String, List<String>>{
   'importdns': ['Import DNS (.txt)', 'وارد کردن DNS (txt)'],
   'testimported': ['Test imported', 'تست واردشده‌ها'],
   'ipv6': ['IPv6 DNS', 'DNS نسخه ۶'],
-  'ipv6_h': ['When on, core-mode configs resolve domains preferring IPv6 (Xray queryStrategy UseIPv6). Off = today\'s behavior. Core modes only, never Psiphon; configs with a literal IP are unaffected.', 'وقتی روشن باشد، کانفیگ‌های حالت‌های اصلی دامین‌ها را با اولویت IPv6 resolve می‌کنند (queryStrategy UseIPv6 در Xray). خاموش = رفتار امروز. فقط حالت‌های اصلی، هرگز سایفون؛ کانفیگ‌هایی که آی‌پی مستقیم دارند تأثیری نمی‌گیرند.'],
+  'ipv6_h': [
+    'When on, core-mode configs resolve domains preferring IPv6 (Xray queryStrategy UseIPv6). Off = today\'s behavior. Core modes only, never Psiphon; configs with a literal IP are unaffected.',
+    'وقتی روشن باشد، کانفیگ‌های حالت‌های اصلی دامین‌ها را با اولویت IPv6 resolve می‌کنند (queryStrategy UseIPv6 در Xray). خاموش = رفتار امروز. فقط حالت‌های اصلی، هرگز سایفون؛ کانفیگ‌هایی که آی‌پی مستقیم دارند تأثیری نمی‌گیرند.',
+  ],
   'sharevpn': ['Share VPN', 'اشتراک‌گذاری VPN'],
-  'sharenotconn': ['Connect first, then share.', 'اول وصل شوید، بعد اشتراک بگذارید.'],
-  'shareunavail': ['No shareable local proxy found. In VPN mode the local proxy needs credentials only the system knows, so sharing needs Proxy mode: switch the connection type to Proxy and reconnect, then start sharing.', 'پروکسی محلی قابل اشتراک پیدا نشد. در حالت VPN پروکسی محلی به رمزهایی نیاز دارد که فقط سیستم می‌داند، پس اشتراک‌گذاری به حالت پروکسی نیاز دارد: نوع اتصال را به پروکسی تغییر بدهید و دوباره وصل شوید، بعد اشتراک را شروع کنید.'],
+  'sharenotconn': [
+    'Connect first, then share.',
+    'اول وصل شوید، بعد اشتراک بگذارید.',
+  ],
+  'shareunavail': [
+    'No shareable local proxy found. In VPN mode the local proxy needs credentials only the system knows, so sharing needs Proxy mode: switch the connection type to Proxy and reconnect, then start sharing.',
+    'پروکسی محلی قابل اشتراک پیدا نشد. در حالت VPN پروکسی محلی به رمزهایی نیاز دارد که فقط سیستم می‌داند، پس اشتراک‌گذاری به حالت پروکسی نیاز دارد: نوع اتصال را به پروکسی تغییر بدهید و دوباره وصل شوید، بعد اشتراک را شروع کنید.',
+  ],
   'sharefailed': ['Sharing failed:', 'اشتراک‌گذاری ناموفق بود:'],
-  'sharewarn': ['Warning: anyone on the same Wi-Fi or hotspot can use your tunnel while sharing is on. Sharing stops the moment you disconnect.', 'هشدار: هر کسی که روی همان وای‌فای یا هات‌اسپات باشد، تا وقتی اشتراک روشن است می‌تواند از تونل شما استفاده کند. اشتراک با قطع اتصال شما متوقف می‌شود.'],
+  'sharewarn': [
+    'Warning: anyone on the same Wi-Fi or hotspot can use your tunnel while sharing is on. Sharing stops the moment you disconnect.',
+    'هشدار: هر کسی که روی همان وای‌فای یا هات‌اسپات باشد، تا وقتی اشتراک روشن است می‌تواند از تونل شما استفاده کند. اشتراک با قطع اتصال شما متوقف می‌شود.',
+  ],
   'sharestart': ['Start sharing', 'شروع اشتراک‌گذاری'],
   'sharestop': ['Stop sharing', 'توقف اشتراک‌گذاری'],
   'shareaddr': ['Share address', 'آدرس اشتراک'],
   'sharecopy': ['Copy share address', 'کپی آدرس اشتراک'],
   'sharevia': ['Sharing via', 'اشتراک از طریق'],
   'sharejoin': ['Join a shared VPN', 'وصل شدن به VPN اشتراکی'],
-  'sharejoin_d': ['Enter the address someone sharing their VPN gave you. No subscription or config of your own is needed.', 'آدرسی را که کسی که VPN خودش را به اشتراک گذاشته به شما داده وارد کنید. به اشتراک یا کانفیگ خودتان نیازی نیست.'],
+  'sharejoin_d': [
+    'Enter the address someone sharing their VPN gave you. No subscription or config of your own is needed.',
+    'آدرسی را که کسی که VPN خودش را به اشتراک گذاشته به شما داده وارد کنید. به اشتراک یا کانفیگ خودتان نیازی نیست.',
+  ],
   'sharehost': ['Sharer IP', 'آیپی اشتراک‌گذارنده'],
   'shareport': ['Port', 'پورت'],
   'shareuser': ['Username (optional)', 'نام کاربری (اختیاری)'],
   'sharepass': ['Password (optional)', 'رمز (اختیاری)'],
   'shareconnect': ['Connect via shared proxy', 'اتصال از طریق پروکسی اشتراکی'],
   'shareinfo': ['How sharing works', 'اشتراک‌گذاری چطور کار می‌کند'],
-  'shareswitchproxy': ['Switch to Proxy mode and reconnect', 'تغییر به حالت پروکسی و اتصال دوباره'],
-  'shareswitchproxy_d': ['Sharing needs Proxy mode (in VPN mode the local proxy is locked). This disconnects and reconnects in Proxy mode; start sharing afterwards.', 'اشتراک‌گذاری به حالت پروکسی نیاز دارد (در حالت VPN پروکسی محلی قفل است). این کار اتصال را قطع و در حالت پروکسی دوباره وصل می‌کند؛ بعد از آن اشتراک را شروع کنید.'],
-  'shareinfo1': ['Shared Wi-Fi: both phones on the same Wi-Fi. The sharer connects V2rayAG (Proxy mode) and starts sharing; the joiner enters the sharer\'s IP and port in this page (or as a SOCKS5 proxy in another app) and connects. The joiner\'s traffic then rides the sharer\'s tunnel.', 'وای‌فای مشترک: هر دو گوشی روی یک وای‌فای باشند. اشتراک‌گذارنده V2rayAG را (در حالت پروکسی) وصل می‌کند و اشتراک را شروع می‌کند؛ وصل‌شونده آیپی و پورت او را در همین صفحه (یا به‌عنوان پروکسی SOCKS5 در اپ دیگر) وارد می‌کند و وصل می‌شود. ترافیک وصل‌شونده بعد از تونل اشتراک‌گذارنده رد می‌شود.'],
-  'shareinfo2': ['Hotspot: the sharer turns on the phone hotspot and connects V2rayAG (Proxy mode). The joiner joins the hotspot, then enters the sharer\'s hotspot IP (usually 192.168.43.1) and the share port here and connects. Note: Android hotspot clients bypass the sharer\'s VPN by default — that is exactly why the joiner must set the proxy; without it, the joiner is NOT tunneled.', 'هات‌اسپات: اشتراک‌گذارنده هات‌اسپات گوشی را روشن و V2rayAG را (در حالت پروکسی) وصل می‌کند. وصل‌شونده به هات‌اسپات وصل می‌شود، بعد آیپی هات‌اسپات اشتراک‌گذارنده (معمولاً 192.168.43.1) و پورت اشتراک را اینجا وارد می‌کند و وصل می‌شود. توجه: کلاینت‌های هات‌اسپات اندروید به‌طور پیش‌فرض VPN اشتراک‌گذارنده را دور می‌زنند — دقیقاً به همین دلیل وصل‌شونده باید پروکسی را تنظیم کند؛ بدون آن، وصل‌شونده تونل نمی‌شود.'],
-  'shareinfo3': ['Through the V2rayAG app (recommended): the joiner needs no subscription and no config — just the sharer\'s IP and port (and username/password only if the sharer set them; V2rayAG shares need none). Enter them above and tap Connect: the whole device routes through the sharer\'s tunnel, verified with the same real-traffic check as any other connection. In another app (for example Telegram: Settings → Data and Storage → Proxy), add the same address as a SOCKS5 proxy — only that app is tunneled, not the whole device.', 'از طریق اپ V2rayAG (پیشنهادی): وصل‌شونده به اشتراک یا کانفیگ نیازی ندارد — فقط آیپی و پورت اشتراک‌گذارنده (و نام کاربری/رمز فقط اگر اشتراک‌گذارنده گذاشته باشد؛ اشتراک V2rayAG نیازی به آن ندارد). آن‌ها را بالا وارد کنید و «اتصال» را بزنید: کل گوشی از تونل اشتراک‌گذارنده رد می‌شود، با همان بررسی ترافیک واقعی مثل هر اتصال دیگر. در اپ دیگر (مثلاً تلگرام: تنظیمات → داده و حافظه → پروکسی)، همان آدرس را به‌عنوان پروکسی SOCKS5 اضافه کنید — فقط همان اپ تونل می‌شود، نه کل گوشی.'],
+  'shareswitchproxy': [
+    'Switch to Proxy mode and reconnect',
+    'تغییر به حالت پروکسی و اتصال دوباره',
+  ],
+  'shareswitchproxy_d': [
+    'Sharing needs Proxy mode (in VPN mode the local proxy is locked). This disconnects and reconnects in Proxy mode; start sharing afterwards.',
+    'اشتراک‌گذاری به حالت پروکسی نیاز دارد (در حالت VPN پروکسی محلی قفل است). این کار اتصال را قطع و در حالت پروکسی دوباره وصل می‌کند؛ بعد از آن اشتراک را شروع کنید.',
+  ],
+  'shareinfo1': [
+    'Shared Wi-Fi: both phones on the same Wi-Fi. The sharer connects V2rayAG (Proxy mode) and starts sharing; the joiner enters the sharer\'s IP and port in this page (or as a SOCKS5 proxy in another app) and connects. The joiner\'s traffic then rides the sharer\'s tunnel.',
+    'وای‌فای مشترک: هر دو گوشی روی یک وای‌فای باشند. اشتراک‌گذارنده V2rayAG را (در حالت پروکسی) وصل می‌کند و اشتراک را شروع می‌کند؛ وصل‌شونده آیپی و پورت او را در همین صفحه (یا به‌عنوان پروکسی SOCKS5 در اپ دیگر) وارد می‌کند و وصل می‌شود. ترافیک وصل‌شونده بعد از تونل اشتراک‌گذارنده رد می‌شود.',
+  ],
+  'shareinfo2': [
+    'Hotspot: the sharer turns on the phone hotspot and connects V2rayAG (Proxy mode). The joiner joins the hotspot, then enters the sharer\'s hotspot IP (usually 192.168.43.1) and the share port here and connects. Note: Android hotspot clients bypass the sharer\'s VPN by default — that is exactly why the joiner must set the proxy; without it, the joiner is NOT tunneled.',
+    'هات‌اسپات: اشتراک‌گذارنده هات‌اسپات گوشی را روشن و V2rayAG را (در حالت پروکسی) وصل می‌کند. وصل‌شونده به هات‌اسپات وصل می‌شود، بعد آیپی هات‌اسپات اشتراک‌گذارنده (معمولاً 192.168.43.1) و پورت اشتراک را اینجا وارد می‌کند و وصل می‌شود. توجه: کلاینت‌های هات‌اسپات اندروید به‌طور پیش‌فرض VPN اشتراک‌گذارنده را دور می‌زنند — دقیقاً به همین دلیل وصل‌شونده باید پروکسی را تنظیم کند؛ بدون آن، وصل‌شونده تونل نمی‌شود.',
+  ],
+  'shareinfo3': [
+    'Through the V2rayAG app (recommended): the joiner needs no subscription and no config — just the sharer\'s IP and port (and username/password only if the sharer set them; V2rayAG shares need none). Enter them above and tap Connect: the whole device routes through the sharer\'s tunnel, verified with the same real-traffic check as any other connection. In another app (for example Telegram: Settings → Data and Storage → Proxy), add the same address as a SOCKS5 proxy — only that app is tunneled, not the whole device.',
+    'از طریق اپ V2rayAG (پیشنهادی): وصل‌شونده به اشتراک یا کانفیگ نیازی ندارد — فقط آیپی و پورت اشتراک‌گذارنده (و نام کاربری/رمز فقط اگر اشتراک‌گذارنده گذاشته باشد؛ اشتراک V2rayAG نیازی به آن ندارد). آن‌ها را بالا وارد کنید و «اتصال» را بزنید: کل گوشی از تونل اشتراک‌گذارنده رد می‌شود، با همان بررسی ترافیک واقعی مثل هر اتصال دیگر. در اپ دیگر (مثلاً تلگرام: تنظیمات → داده و حافظه → پروکسی)، همان آدرس را به‌عنوان پروکسی SOCKS5 اضافه کنید — فقط همان اپ تونل می‌شود، نه کل گوشی.',
+  ],
   'aichat': ['AI chat', 'چت هوش مصنوعی'],
   'aiask': ['Ask about V2rayAG…', 'درباره V2rayAG بپرسید…'],
-  'ainokey': ['No AI key is set yet. The key comes from the project\'s AI_API_KEY secret (or type your own key in Settings → AI). Nothing was sent.', 'هنوز کلید هوش مصنوعی تنظیم نشده است. کلید از سکرت AI_API_KEY پروژه می‌آید (یا کلید خودتان را در تنظیمات → هوش مصنوعی وارد کنید). چیزی ارسال نشد.'],
+  'ainokey': [
+    'No AI key is set yet. The key comes from the project\'s AI_API_KEY secret (or type your own key in Settings → AI). Nothing was sent.',
+    'هنوز کلید هوش مصنوعی تنظیم نشده است. کلید از سکرت AI_API_KEY پروژه می‌آید (یا کلید خودتان را در تنظیمات → هوش مصنوعی وارد کنید). چیزی ارسال نشد.',
+  ],
   'aifailed': ['AI request failed', 'درخواست هوش مصنوعی ناموفق بود'],
   'aithinking': ['Thinking…', 'در حال فکر کردن…'],
   'aiattach': ['log attached', 'لاگ پیوست شد'],
@@ -461,20 +824,53 @@ const _tr = <String, List<String>>{
   'aiquestions': ['Questions you can tap', 'سؤال‌هایی که می‌توانید بزنید'],
   'aisettings': ['AI settings', 'تنظیمات هوش مصنوعی'],
   'aikey': ['Your AI key (optional)', 'کلید هوش مصنوعی شما (اختیاری)'],
-  'aikey_h': ['Leave empty to use the key built into the app (project secret AI_API_KEY). Your own key here overrides it on this phone only, and is never sent anywhere except the AI provider when you ask a question.', 'خالی بگذارید تا از کلید داخل اپ استفاده شود (سکرت AI_API_KEY پروژه). کلید خودتان در اینجا فقط روی همین گوشی جایگزین آن می‌شود و جز هنگام پرسیدن سؤال به ارائه‌دهنده هوش مصنوعی، هیچ‌جا ارسال نمی‌شود.'],
-  'aiexplain_q': ['Explain this log line in simple language.', 'این خط لاگ را به زبان ساده توضیح بده.'],
-  'aikey_own': ['Your own key is set on this phone.', 'کلید خودتان روی همین گوشی تنظیم شده است.'],
-  'aikey_builtin': ['Built-in project key is active.', 'کلید داخلی پروژه فعال است.'],
-  'aikey_none': ['No key yet — AI chat will explain how to set one.', 'هنوز کلیدی نیست — چت هوش مصنوعی نحوه تنظیم آن را توضیح می‌دهد.'],
-  'aimodel': ['Model (GLM-4.5 Flash is the default — changeable)', 'مدل (پیش‌فرض GLM-4.5 Flash است — قابل تغییر)'],
+  'aikey_h': [
+    'Leave empty to use the key built into the app (project secret AI_API_KEY). Your own key here overrides it on this phone only, and is never sent anywhere except the AI provider when you ask a question.',
+    'خالی بگذارید تا از کلید داخل اپ استفاده شود (سکرت AI_API_KEY پروژه). کلید خودتان در اینجا فقط روی همین گوشی جایگزین آن می‌شود و جز هنگام پرسیدن سؤال به ارائه‌دهنده هوش مصنوعی، هیچ‌جا ارسال نمی‌شود.',
+  ],
+  'aiexplain_q': [
+    'Explain this log line in simple language.',
+    'این خط لاگ را به زبان ساده توضیح بده.',
+  ],
+  'aikey_own': [
+    'Your own key is set on this phone.',
+    'کلید خودتان روی همین گوشی تنظیم شده است.',
+  ],
+  'aikey_builtin': [
+    'Built-in project key is active.',
+    'کلید داخلی پروژه فعال است.',
+  ],
+  'aikey_none': [
+    'No key yet — AI chat will explain how to set one.',
+    'هنوز کلیدی نیست — چت هوش مصنوعی نحوه تنظیم آن را توضیح می‌دهد.',
+  ],
+  'aimodel': [
+    'Model (GLM-4.5 Flash is the default — changeable)',
+    'مدل (پیش‌فرض GLM-4.5 Flash است — قابل تغییر)',
+  ],
   'gonkakey': ['GonkaRouter API key', 'کلید API گونکا راوتر'],
-  'gonkakey_h': ['Optional: the GonkaRouter key from gonkarouter.io (or the GONKA_API_KEY repo secret, baked at build). Overrides the baked key on this device.', 'اختیاری: کلید گونکا راوتر از gonkarouter.io (یا سکرت GONKA_API_KEY که در بیلد پخته می‌شود). روی همین گوشی جایگزین کلید پخته‌شده می‌شود.'],
-  'gonkanokey': ['No GonkaRouter key set. Add it in Settings → AI, or set the GONKA_API_KEY repo secret and rebuild.', 'کلید گونکا راوتر تنظیم نشده. آن را در Settings → AI وارد کنید، یا سکرت GONKA_API_KEY را بگذارید و دوباره بیلد بگیرید.'],
+  'gonkakey_h': [
+    'Optional: the GonkaRouter key from gonkarouter.io (or the GONKA_API_KEY repo secret, baked at build). Overrides the baked key on this device.',
+    'اختیاری: کلید گونکا راوتر از gonkarouter.io (یا سکرت GONKA_API_KEY که در بیلد پخته می‌شود). روی همین گوشی جایگزین کلید پخته‌شده می‌شود.',
+  ],
+  'gonkanokey': [
+    'No GonkaRouter key set. Add it in Settings → AI, or set the GONKA_API_KEY repo secret and rebuild.',
+    'کلید گونکا راوتر تنظیم نشده. آن را در Settings → AI وارد کنید، یا سکرت GONKA_API_KEY را بگذارید و دوباره بیلد بگیرید.',
+  ],
   'cfaccount': ['Cloudflare account ID', 'شناسه حساب Cloudflare'],
   'cfapikey': ['Cloudflare API key', 'کلید API Cloudflare'],
-  'cfhint': ['Used only by the V2rayAG Ai provider, on this phone only. Your key is never sent anywhere except Cloudflare when you ask a question.', 'فقط برای ارائه‌دهنده V2rayAG Ai و فقط روی همین گوشی استفاده می‌شود. کلید شما جز هنگام پرسیدن سؤال به Cloudflare، هیچ‌جا ارسال نمی‌شود.'],
-  'cfnokey': ['V2rayAG Ai is not set up yet. Enter your Cloudflare account ID and API key in Settings → AI.', 'V2rayAG Ai هنوز تنظیم نشده است. شناسه حساب و کلید API خود را در تنظیمات → هوش مصنوعی وارد کنید.'],
-  'gonkacredit': ['AI credit exhausted — top up the provider account.', 'اعتبار هوش مصنوعی تمام شده — حساب ارائه‌دهنده را شارژ کنید.'],
+  'cfhint': [
+    'Used only by the V2rayAG Ai provider, on this phone only. Your key is never sent anywhere except Cloudflare when you ask a question.',
+    'فقط برای ارائه‌دهنده V2rayAG Ai و فقط روی همین گوشی استفاده می‌شود. کلید شما جز هنگام پرسیدن سؤال به Cloudflare، هیچ‌جا ارسال نمی‌شود.',
+  ],
+  'cfnokey': [
+    'V2rayAG Ai is not set up yet. Enter your Cloudflare account ID and API key in Settings → AI.',
+    'V2rayAG Ai هنوز تنظیم نشده است. شناسه حساب و کلید API خود را در تنظیمات → هوش مصنوعی وارد کنید.',
+  ],
+  'gonkacredit': [
+    'AI credit exhausted — top up the provider account.',
+    'اعتبار هوش مصنوعی تمام شده — حساب ارائه‌دهنده را شارژ کنید.',
+  ],
   'aionline': ['Online', 'آنلاین'],
   'aioffline': ['Offline — no key', 'آفلاین — بدون کلید'],
   'aiattachlogs': ['Attach current logs', 'پیوست لاگ‌های فعلی'],
@@ -482,43 +878,100 @@ const _tr = <String, List<String>>{
   'aiphotos': ['Send Photos', 'ارسال عکس'],
   'aifiles': ['Send Files', 'ارسال فایل'],
   'ailogs': ['Send current Logs', 'ارسال لاگ‌های فعلی'],
-  'ainovision': ['This model cannot see images — pick a vision-capable model, or send your question as text.', 'این مدل نمی‌تواند عکس ببیند — یک مدل با قابلیت دیدن عکس انتخاب کنید، یا سؤالتان را متنی بفرستید.'],
-  'aibigimage': ['That image is too large to send (max 4 MB).', 'این عکس برای ارسال خیلی بزرگ است (حداکثر ۴ مگابایت).'],
-  'aibigfile': ['That file is too large to attach (max 2 MB of text).', 'این فایل برای پیوست خیلی بزرگ است (حداکثر ۲ مگابایت متن).'],
-  'aibadfile': ['Could not read that file as text.', 'نتوانستم آن فایل را به‌صورت متن بخوانم.'],
+  'ainovision': [
+    'This model cannot see images — pick a vision-capable model, or send your question as text.',
+    'این مدل نمی‌تواند عکس ببیند — یک مدل با قابلیت دیدن عکس انتخاب کنید، یا سؤالتان را متنی بفرستید.',
+  ],
+  'aibigimage': [
+    'That image is too large to send (max 4 MB).',
+    'این عکس برای ارسال خیلی بزرگ است (حداکثر ۴ مگابایت).',
+  ],
+  'aibigfile': [
+    'That file is too large to attach (max 2 MB of text).',
+    'این فایل برای پیوست خیلی بزرگ است (حداکثر ۲ مگابایت متن).',
+  ],
+  'aibadfile': [
+    'Could not read that file as text.',
+    'نتوانستم آن فایل را به‌صورت متن بخوانم.',
+  ],
   'aiaddmine': ['Add yours', 'افزودن مدل خودم'],
   'aicustom': ['Add your own model', 'افزودن مدل خودت'],
   'aiprovider': ['Provider name', 'نام ارائه‌دهنده'],
   'aibaseurl': ['Base URL', 'آدرس پایه'],
   'aiapikey': ['API key', 'کلید API'],
   'aitestadd': ['Test & Add', 'تست و افزودن'],
-  'aitestok': ['Provider added with its real models.', 'ارائه‌دهنده با مدل‌های واقعی‌اش اضافه شد.'],
+  'aitestok': [
+    'Provider added with its real models.',
+    'ارائه‌دهنده با مدل‌های واقعی‌اش اضافه شد.',
+  ],
   'aitestfail': ['Test failed', 'تست ناموفق بود'],
   'aifillall': ['Fill in all three fields.', 'هر سه کادر را پر کنید.'],
   'ainewchat': ['New chat', 'چت جدید'],
   'aichats': ['Chats', 'چت‌ها'],
   'aichatempty': ['No chats yet', 'هنوز چتی نیست'],
   'aideletechat': ['Delete chat', 'حذف چت'],
-  'customnokey': ['That custom provider is gone — pick a model again.', 'آن ارائه‌دهنده دیگر نیست — دوباره یک مدل انتخاب کنید.'],
-  'airemote': ['AI remote config URL (optional)', 'آدرس فایل تنظیمات از راه دور هوش مصنوعی (اختیاری)'],
-  'airemote_h': ['A JSON file you host anywhere (for example {"key": "…", "base_url": "…", "model": "…"}). When AI work starts, the app fetches it once and applies the key, base URL and model — so a rotated key reaches all phones with no new app version. Empty = off. Note: anyone with this URL can read the key inside it, just like a key baked into the app.', 'یک فایل JSON که هرجا می‌خواهید میزبانی می‌کنید (مثلاً {"key": "…", "base_url": "…", "model": "…"}). موقع شروع کار با هوش مصنوعی، اپ یک بار آن را می‌خواند و کلید، آدرس پایه و مدل را اعمال می‌کند — پس کلید چرخانده‌شده بدون نسخه جدید اپ به همه گوشی‌ها می‌رسد. خالی = خاموش. توجه: هرکس این آدرس را داشته باشد می‌تواند کلید داخلش را بخواند، درست مثل کلیدی که داخل اپ جاسازی شده است.'],
-  'airemoteempty': ['No remote config URL is set.', 'آدرس تنظیمات از راه دور تنظیم نشده است.'],
+  'customnokey': [
+    'That custom provider is gone — pick a model again.',
+    'آن ارائه‌دهنده دیگر نیست — دوباره یک مدل انتخاب کنید.',
+  ],
+  'airemote': [
+    'AI remote config URL (optional)',
+    'آدرس فایل تنظیمات از راه دور هوش مصنوعی (اختیاری)',
+  ],
+  'airemote_h': [
+    'A JSON file you host anywhere (for example {"key": "…", "base_url": "…", "model": "…"}). When AI work starts, the app fetches it once and applies the key, base URL and model — so a rotated key reaches all phones with no new app version. Empty = off. Note: anyone with this URL can read the key inside it, just like a key baked into the app.',
+    'یک فایل JSON که هرجا می‌خواهید میزبانی می‌کنید (مثلاً {"key": "…", "base_url": "…", "model": "…"}). موقع شروع کار با هوش مصنوعی، اپ یک بار آن را می‌خواند و کلید، آدرس پایه و مدل را اعمال می‌کند — پس کلید چرخانده‌شده بدون نسخه جدید اپ به همه گوشی‌ها می‌رسد. خالی = خاموش. توجه: هرکس این آدرس را داشته باشد می‌تواند کلید داخلش را بخواند، درست مثل کلیدی که داخل اپ جاسازی شده است.',
+  ],
+  'airemoteempty': [
+    'No remote config URL is set.',
+    'آدرس تنظیمات از راه دور تنظیم نشده است.',
+  ],
   'airefresh': ['Refresh AI settings', 'به‌روزرسانی تنظیمات هوش مصنوعی'],
-  'airemoteok': ['AI settings updated from the remote config.', 'تنظیمات هوش مصنوعی از فایل از راه دور به‌روز شد.'],
-  'airemotefail': ['Could not fetch the remote AI settings', 'دریافت تنظیمات از راه دور هوش مصنوعی ممکن نشد'],
-  'aikeybad': ['The AI key looks invalid or expired (HTTP 401). Check the key in Settings → AI, or the project secret if you use the built-in key.', 'کلید هوش مصنوعی نامعتبر یا منقضی به نظر می‌رسد (خطای HTTP 401). کلید را در تنظیمات → هوش مصنوعی بررسی کنید، یا اگر از کلید داخلی استفاده می‌کنید سکرت پروژه را.'],
-  'aiquota': ['AI quota or rate limit reached (HTTP 429). Wait a bit and try again, or replace the key.', 'سهمیه یا محدودیت سرعت هوش مصنوعی تمام شده است (خطای HTTP 429). کمی صبر کنید و دوباره تلاش کنید، یا کلید را عوض کنید.'],
-  'aiforbidden': ['AI access forbidden (HTTP 403). The key may not have access to this model.', 'دسترسی به هوش مصنوعی ممنوع است (خطای HTTP 403). شاید کلید به این مدل دسترسی ندارد.'],
-  'aiserver': ['AI server error — try again shortly', 'خطای سرور هوش مصنوعی — کمی بعد دوباره تلاش کنید'],
-  'ainet': ['Network error reaching the AI service. Check your connection (if the AI endpoint is filtered, connect the VPN first).', 'خطای شبکه در رسیدن به سرویس هوش مصنوعی. اتصال را بررسی کنید (اگر آدرس هوش مصنوعی فیلتر است، اول VPN را وصل کنید).'],
-  'ainetconn': ['Network error reaching the AI service even though you are connected — this server may block it. Try another server, or briefly disconnect and retry.', 'خطای شبکه در رسیدن به سرویس هوش مصنوعی با اینکه وصل هستید — شاید این سرور جلویش را گرفته است. سرور دیگری را امتحان کنید، یا لحظه‌ای قطع کنید و دوباره تلاش کنید.'],
-  'aifilter': ['The AI provider refused this question (its safety filter flagged the wording). Try rephrasing it — for example, ask about the feature in general terms.', 'ارائه‌دهنده هوش مصنوعی این سؤال را رد کرد (فیلتر ایمنی‌اش عبارت‌بندی را حساس تشخیص داد). سؤال را جور دیگری بپرسید — مثلاً درباره کلیت قابلیت بپرسید.'],
+  'airemoteok': [
+    'AI settings updated from the remote config.',
+    'تنظیمات هوش مصنوعی از فایل از راه دور به‌روز شد.',
+  ],
+  'airemotefail': [
+    'Could not fetch the remote AI settings',
+    'دریافت تنظیمات از راه دور هوش مصنوعی ممکن نشد',
+  ],
+  'aikeybad': [
+    'The AI key looks invalid or expired (HTTP 401). Check the key in Settings → AI, or the project secret if you use the built-in key.',
+    'کلید هوش مصنوعی نامعتبر یا منقضی به نظر می‌رسد (خطای HTTP 401). کلید را در تنظیمات → هوش مصنوعی بررسی کنید، یا اگر از کلید داخلی استفاده می‌کنید سکرت پروژه را.',
+  ],
+  'aiquota': [
+    'AI quota or rate limit reached (HTTP 429). Wait a bit and try again, or replace the key.',
+    'سهمیه یا محدودیت سرعت هوش مصنوعی تمام شده است (خطای HTTP 429). کمی صبر کنید و دوباره تلاش کنید، یا کلید را عوض کنید.',
+  ],
+  'aiforbidden': [
+    'AI access forbidden (HTTP 403). The key may not have access to this model.',
+    'دسترسی به هوش مصنوعی ممنوع است (خطای HTTP 403). شاید کلید به این مدل دسترسی ندارد.',
+  ],
+  'aiserver': [
+    'AI server error — try again shortly',
+    'خطای سرور هوش مصنوعی — کمی بعد دوباره تلاش کنید',
+  ],
+  'ainet': [
+    'Network error reaching the AI service. Check your connection (if the AI endpoint is filtered, connect the VPN first).',
+    'خطای شبکه در رسیدن به سرویس هوش مصنوعی. اتصال را بررسی کنید (اگر آدرس هوش مصنوعی فیلتر است، اول VPN را وصل کنید).',
+  ],
+  'ainetconn': [
+    'Network error reaching the AI service even though you are connected — this server may block it. Try another server, or briefly disconnect and retry.',
+    'خطای شبکه در رسیدن به سرویس هوش مصنوعی با اینکه وصل هستید — شاید این سرور جلویش را گرفته است. سرور دیگری را امتحان کنید، یا لحظه‌ای قطع کنید و دوباره تلاش کنید.',
+  ],
+  'aifilter': [
+    'The AI provider refused this question (its safety filter flagged the wording). Try rephrasing it — for example, ask about the feature in general terms.',
+    'ارائه‌دهنده هوش مصنوعی این سؤال را رد کرد (فیلتر ایمنی‌اش عبارت‌بندی را حساس تشخیص داد). سؤال را جور دیگری بپرسید — مثلاً درباره کلیت قابلیت بپرسید.',
+  ],
   'aiwhere': ['You are connected to', 'شما به این وصل هستید'],
   'ainotconn': ['You are not connected.', 'شما وصل نیستید.'],
   'aiconnecting': ['Connecting you to', 'در حال اتصال شما به'],
   'aitesting': ['Testing servers', 'در حال تست سرورها'],
   'aicancelled': ['Cancelled.', 'لغو شد.'],
-  'ainopass': ['No server passed the test. Try Update all in the Providers tab, then ask again.', 'هیچ سروری تست را رد نکرد. اول در تب پروایدرها «به‌روزرسانی همه» را بزنید، بعد دوباره بپرسید.'],
+  'ainopass': [
+    'No server passed the test. Try Update all in the Providers tab, then ask again.',
+    'هیچ سروری تست را رد نکرد. اول در تب پروایدرها «به‌روزرسانی همه» را بزنید، بعد دوباره بپرسید.',
+  ],
   'aipingtraffic': ['Ping & traffic', 'پینگ و ترافیک'],
   'aifavadded': ['Added to favorites.', 'به علاقه‌مندی‌ها اضافه شد.'],
   'aifavremoved': ['Removed from favorites.', 'از علاقه‌مندی‌ها حذف شد.'],
@@ -526,14 +979,29 @@ const _tr = <String, List<String>>{
   'aiswitched': ['Switched to', 'تغییر به'],
   'aiconnected': ['Connected to', 'وصل شدید به'],
   'aipsiconnected': ['Connected via Psiphon to', 'از طریق سایفون وصل شدید به'],
-  'aistatsnone': ['You are not connected right now.', 'در حال حاضر متصل نیستید.'],
+  'aistatsnone': [
+    'You are not connected right now.',
+    'در حال حاضر متصل نیستید.',
+  ],
   'aidelprovider': ['Delete this provider?', 'این ارائه‌دهنده حذف شود؟'],
-  'aidelprovider_h': ['This removes the provider and all its models.', 'این کار ارائه‌دهنده و همه مدل‌هایش را حذف می‌کند.'],
+  'aidelprovider_h': [
+    'This removes the provider and all its models.',
+    'این کار ارائه‌دهنده و همه مدل‌هایش را حذف می‌کند.',
+  ],
   'aidelmodel': ['Delete this model?', 'این مدل حذف شود؟'],
-  'aidelmodel_h': ['Only this model will be removed. The rest stay.', 'فقط همین مدل حذف می‌شود. بقیه می‌مانند.'],
+  'aidelmodel_h': [
+    'Only this model will be removed. The rest stay.',
+    'فقط همین مدل حذف می‌شود. بقیه می‌مانند.',
+  ],
   'aidelete': ['Delete', 'حذف'],
-  'aicountrymismatch': ['Tried several servers, but none had an exit IP in', 'چند سرور امتحان شد ولی هیچ‌کدام آی‌پی خروجی در'],
-  'aipsistopped': ['Psiphon stopped before connecting.', 'سایفون پیش از اتصال متوقف شد.'],
+  'aicountrymismatch': [
+    'Tried several servers, but none had an exit IP in',
+    'چند سرور امتحان شد ولی هیچ‌کدام آی‌پی خروجی در',
+  ],
+  'aipsistopped': [
+    'Psiphon stopped before connecting.',
+    'سایفون پیش از اتصال متوقف شد.',
+  ],
   'airetry': ['Try again', 'تلاش مجدد'],
   'aireply': ['Reply', 'پاسخ دادن'],
   'aireplying': ['Replying to', 'در حال پاسخ به'],
@@ -542,9 +1010,15 @@ const _tr = <String, List<String>>{
   'aiunpin': ['Unpin chat', 'برداشتن سنجاق'],
   'aisave': ['Save', 'ذخیره'],
   'aiconnectfail': ['Could not connect:', 'اتصال ممکن نشد:'],
-  'aiconnectwait': ['Still connecting — check the Home tab for the result.', 'هنوز در حال اتصال است — نتیجه را در تب خانه ببینید.'],
+  'aiconnectwait': [
+    'Still connecting — check the Home tab for the result.',
+    'هنوز در حال اتصال است — نتیجه را در تب خانه ببینید.',
+  ],
   'aifound': ['Found these servers:', 'این سرورها پیدا شد:'],
-  'ainofound': ['No server for that country in the app\'s current lists (providers and Psiphon). A very rare country may simply not be offered; otherwise try Update all in the Providers tab, then ask again.', 'برای آن کشور در لیست‌های فعلی اپ (پروایدرها و سایفون) سروری نیست. اگر کشور خیلی کمیابی است، ممکن است اصلاً ارائه نشود؛ وگرنه اول در تب پروایدرها «به‌روزرسانی همه» را بزنید، بعد دوباره بپرسید.'],
+  'ainofound': [
+    'No server for that country in the app\'s current lists (providers and Psiphon). A very rare country may simply not be offered; otherwise try Update all in the Providers tab, then ask again.',
+    'برای آن کشور در لیست‌های فعلی اپ (پروایدرها و سایفون) سروری نیست. اگر کشور خیلی کمیابی است، ممکن است اصلاً ارائه نشود؛ وگرنه اول در تب پروایدرها «به‌روزرسانی همه» را بزنید، بعد دوباره بپرسید.',
+  ],
   'aidisconnected': ['Disconnected.', 'قطع شد.'],
   'aimodeset': ['Mode set to', 'حالت تنظیم شد به'],
   'nologs': ['No logs yet.', 'هنوز لاگی نیست.'],
@@ -552,92 +1026,209 @@ const _tr = <String, List<String>>{
   'logvital': ['Important only', 'فقط مهم‌ها'],
   'logexport': ['Export logs as .txt', 'خروجی لاگ به‌صورت txt'],
   'logexported': ['Logs saved.', 'لاگ‌ها ذخیره شد.'],
-  'logvitalempty': ['No important events yet — tap the bug icon for the full log.', 'هنوز رویداد مهمی نیست — برای لاگ کامل آیکن سوسک را بزنید.'],
-  'aipsi': ['VPN is off, so I am starting Psiphon in proxy mode just for this answer…', 'چون VPN خاموش است، سایفون را فقط برای همین پاسخ در حالت پروکسی روشن می‌کنم…'],
-  'aipsifail': ['Psiphon could not start, so the AI service is unreachable while the VPN is off. Connect the VPN (or Psiphon) and try again.', 'سایفون روشن نشد، پس تا وقتی VPN خاموش است به سرویس هوش مصنوعی دسترسی نیست. VPN (یا سایفون) را وصل کنید و دوباره تلاش کنید.'],
-  'aipsi_set': ['Use Psiphon for AI when VPN is off', 'وقتی VPN خاموش است، برای هوش مصنوعی از سایفون استفاده کن'],
-  'aipsi_set_h': ['When the AI endpoint is unreachable with the VPN off, the chat starts Psiphon in proxy mode for that answer only, and stops it when the chat closes.', 'وقتی با VPN خاموش به هوش مصنوعی دسترسی نیست، چت سایفون را فقط برای همان پاسخ در حالت پروکسی روشن می‌کند و با بستن چت خاموشش می‌کند.'],
+  'logvitalempty': [
+    'No important events yet — tap the bug icon for the full log.',
+    'هنوز رویداد مهمی نیست — برای لاگ کامل آیکن سوسک را بزنید.',
+  ],
+  'aipsi': [
+    'VPN is off, so I am starting Psiphon in proxy mode just for this answer…',
+    'چون VPN خاموش است، سایفون را فقط برای همین پاسخ در حالت پروکسی روشن می‌کنم…',
+  ],
+  'aipsifail': [
+    'Psiphon could not start, so the AI service is unreachable while the VPN is off. Connect the VPN (or Psiphon) and try again.',
+    'سایفون روشن نشد، پس تا وقتی VPN خاموش است به سرویس هوش مصنوعی دسترسی نیست. VPN (یا سایفون) را وصل کنید و دوباره تلاش کنید.',
+  ],
+  'aipsi_set': [
+    'Use Psiphon for AI when VPN is off',
+    'وقتی VPN خاموش است، برای هوش مصنوعی از سایفون استفاده کن',
+  ],
+  'aipsi_set_h': [
+    'When the AI endpoint is unreachable with the VPN off, the chat starts Psiphon in proxy mode for that answer only, and stops it when the chat closes.',
+    'وقتی با VPN خاموش به هوش مصنوعی دسترسی نیست، چت سایفون را فقط برای همان پاسخ در حالت پروکسی روشن می‌کند و با بستن چت خاموشش می‌کند.',
+  ],
 
-  'set_sub': ['Everything in one place, grouped by job. Changes that affect a live tunnel ask for one reconnect.', 'همه‌چیز در یک جا و دسته‌بندی‌شده. تغییرهایی که روی اتصال فعلی اثر می‌گذارند، یک بار اتصال دوباره می‌خواهند.'],
+  'set_sub': [
+    'Everything in one place, grouped by job. Changes that affect a live tunnel ask for one reconnect.',
+    'همه‌چیز در یک جا و دسته‌بندی‌شده. تغییرهایی که روی اتصال فعلی اثر می‌گذارند، یک بار اتصال دوباره می‌خواهند.',
+  ],
   'set_search': ['Search settings', 'جستجو در تنظیمات'],
-  'set_no_results': ['No setting matches that search.', 'تنظیمی با این جستجو پیدا نشد.'],
+  'set_no_results': [
+    'No setting matches that search.',
+    'تنظیمی با این جستجو پیدا نشد.',
+  ],
   'set_connected': ['Connected', 'متصل'],
   'set_disconnected': ['Disconnected', 'قطع'],
-  'set_reconnect_needed': ['Connection settings changed. Reconnect once to apply them to the live tunnel.', 'تنظیمات اتصال عوض شده. برای اعمال روی اتصال فعلی، یک بار دوباره وصل شو.'],
+  'set_reconnect_needed': [
+    'Connection settings changed. Reconnect once to apply them to the live tunnel.',
+    'تنظیمات اتصال عوض شده. برای اعمال روی اتصال فعلی، یک بار دوباره وصل شو.',
+  ],
   'set_reconnect': ['Reconnect now', 'همین حالا دوباره وصل شو'],
   'set_apply': ['Apply', 'اعمال'],
   'set_saved': ['Saved', 'ذخیره شد'],
-  'set_invalid': ['Check the value and try again.', 'مقدار را بررسی کن و دوباره تلاش کن.'],
+  'set_invalid': [
+    'Check the value and try again.',
+    'مقدار را بررسی کن و دوباره تلاش کن.',
+  ],
   'set_reset_default': ['Default', 'پیش‌فرض'],
   'cat_appearance': ['Appearance & language', 'ظاهر و زبان'],
-  'cat_appearance_d': ['Language, theme and accent color.', 'زبان، پوسته و رنگ تأکید.'],
+  'cat_appearance_d': [
+    'Language, theme and accent color.',
+    'زبان، پوسته و رنگ تأکید.',
+  ],
   'cat_connection': ['Connection', 'اتصال'],
-  'cat_connection_d': ['Default mode, VPN/proxy type, per-app routing and traffic proof.', 'حالت پیش‌فرض، نوع VPN/پروکسی، مسیریابی برنامه‌ها و بررسی ترافیک.'],
+  'cat_connection_d': [
+    'Default mode, VPN/proxy type, per-app routing and traffic proof.',
+    'حالت پیش‌فرض، نوع VPN/پروکسی، مسیریابی برنامه‌ها و بررسی ترافیک.',
+  ],
   'cat_routing': ['Routing & DNS', 'مسیریابی و DNS'],
-  'cat_routing_d': ['DNS resolver, Iran-direct, IPv6, QUIC and kill-switch guidance.', 'DNS، مستقیم ایران، IPv6، QUIC و راهنمای کیل‌سوئیچ.'],
+  'cat_routing_d': [
+    'DNS resolver, Iran-direct, IPv6, QUIC and kill-switch guidance.',
+    'DNS، مستقیم ایران، IPv6، QUIC و راهنمای کیل‌سوئیچ.',
+  ],
   'cat_antifilter': ['Anti-filter transport', 'انتقال ضدفیلتر'],
-  'cat_antifilter_d': ['TLS fragment, clean IP and front host.', 'فرگمنت TLS، آی‌پی تمیز و هاست فرانت.'],
+  'cat_antifilter_d': [
+    'TLS fragment, clean IP and front host.',
+    'فرگمنت TLS، آی‌پی تمیز و هاست فرانت.',
+  ],
   'cat_modes': ['Modes & emergency lanes', 'حالت‌ها و مسیرهای اضطراری'],
-  'cat_modes_d': ['Psiphon, WARP identity and CDN fronting setup.', 'تنظیم سایفون، هویت WARP و فرانتینگ CDN.'],
+  'cat_modes_d': [
+    'Psiphon, WARP identity and CDN fronting setup.',
+    'تنظیم سایفون، هویت WARP و فرانتینگ CDN.',
+  ],
   'cat_providers': ['Providers', 'پروایدرها'],
-  'cat_providers_d': ['Enabled providers, order and manual refresh. Ticking never refreshes by itself.', 'پروایدرهای فعال، ترتیب و به‌روزرسانی دستی. تیک زدن به‌تنهایی به‌روزرسانی نمی‌کند.'],
+  'cat_providers_d': [
+    'Enabled providers, order and manual refresh. Ticking never refreshes by itself.',
+    'پروایدرهای فعال، ترتیب و به‌روزرسانی دستی. تیک زدن به‌تنهایی به‌روزرسانی نمی‌کند.',
+  ],
   'cat_testing': ['Testing & servers', 'تست و سرورها'],
-  'cat_testing_d': ['Real-delay endpoint, sorting and delete confirmation.', 'آدرس تست تأخیر واقعی، مرتب‌سازی و تأیید حذف.'],
+  'cat_testing_d': [
+    'Real-delay endpoint, sorting and delete confirmation.',
+    'آدرس تست تأخیر واقعی، مرتب‌سازی و تأیید حذف.',
+  ],
   'cat_sharing': ['Sharing', 'اشتراک‌گذاری'],
-  'cat_sharing_d': ['Share this tunnel on the local network, or join another shared tunnel.', 'این تونل را در شبکه محلی به اشتراک بگذار یا به تونل اشتراکی دیگری وصل شو.'],
+  'cat_sharing_d': [
+    'Share this tunnel on the local network, or join another shared tunnel.',
+    'این تونل را در شبکه محلی به اشتراک بگذار یا به تونل اشتراکی دیگری وصل شو.',
+  ],
   'cat_ai': ['AI assistant', 'دستیار هوش مصنوعی'],
-  'cat_ai_d': ['Chat, emergency routing and optional provider settings.', 'چت، مسیر اضطراری و تنظیمات اختیاری ارائه‌دهنده.'],
+  'cat_ai_d': [
+    'Chat, emergency routing and optional provider settings.',
+    'چت، مسیر اضطراری و تنظیمات اختیاری ارائه‌دهنده.',
+  ],
   'cat_data': ['Data & backup', 'داده و پشتیبان'],
-  'cat_data_d': ['Export, restore and reset local data.', 'خروجی، بازیابی و بازنشانی داده‌های محلی.'],
+  'cat_data_d': [
+    'Export, restore and reset local data.',
+    'خروجی، بازیابی و بازنشانی داده‌های محلی.',
+  ],
   'cat_about': ['Diagnostics & about', 'عیب‌یابی و درباره'],
-  'cat_about_d': ['Logs, updates, version and support.', 'گزارش‌ها، به‌روزرسانی، نسخه و پشتیبانی.'],
+  'cat_about_d': [
+    'Logs, updates, version and support.',
+    'گزارش‌ها، به‌روزرسانی، نسخه و پشتیبانی.',
+  ],
   'defaultmode': ['Default connection mode', 'حالت اتصال پیش‌فرض'],
-  'defaultmode_d': ['The mode selected on Home and used by the Quick Settings tile.', 'حالتی که در خانه انتخاب شده و کاشی تنظیمات سریع هم از آن استفاده می‌کند.'],
+  'defaultmode_d': [
+    'The mode selected on Home and used by the Quick Settings tile.',
+    'حالتی که در خانه انتخاب شده و کاشی تنظیمات سریع هم از آن استفاده می‌کند.',
+  ],
   'dnsmode': ['DNS resolver', 'DNS Resolver'],
-  'dnsmode_d': ['Used when a config has no DNS of its own. TCP/DoH choices avoid plain UDP DNS inside the tunnel.', 'وقتی کانفیگ DNS خودش را ندارد استفاده می‌شود. گزینه‌های TCP/DoH از DNS ساده UDP داخل تونل جلوگیری می‌کنند.'],
+  'dnsmode_d': [
+    'Used when a config has no DNS of its own. TCP/DoH choices avoid plain UDP DNS inside the tunnel.',
+    'وقتی کانفیگ DNS خودش را ندارد استفاده می‌شود. گزینه‌های TCP/DoH از DNS ساده UDP داخل تونل جلوگیری می‌کنند.',
+  ],
   'dns_auto': ['Automatic (TCP)', 'خودکار (TCP)'],
   'dns_cloudflare': ['Cloudflare TCP', 'Cloudflare TCP'],
   'dns_google': ['Google TCP', 'Google TCP'],
   'dns_doh': ['Cloudflare DoH', 'Cloudflare DoH'],
   'dns_system': ['System only', 'فقط سیستم'],
   'blockquic': ['Block QUIC (UDP 443)', 'مسدود کردن QUIC (UDP 443)'],
-  'blockquic_d': ['Forces browsers back to TCP when HTTP/3 would stall inside the tunnel.', 'مرورگر را به TCP برمی‌گرداند تا HTTP/3 داخل تونل گیر نکند.'],
+  'blockquic_d': [
+    'Forces browsers back to TCP when HTTP/3 would stall inside the tunnel.',
+    'مرورگر را به TCP برمی‌گرداند تا HTTP/3 داخل تونل گیر نکند.',
+  ],
   'autofailover': ['Automatic server switching', 'تعویض خودکار سرور'],
-  'autofailover_d': ['If the connected server stops carrying traffic, move to the next working server automatically.', 'اگر سرور متصل دیگر ترافیک نداد، خودکار به سرور سالم بعدی برو.'],
+  'autofailover_d': [
+    'If the connected server stops carrying traffic, move to the next working server automatically.',
+    'اگر سرور متصل دیگر ترافیک نداد، خودکار به سرور سالم بعدی برو.',
+  ],
   'fragpreset': ['Fragment preset', 'پیش‌تنظیم فرگمنت'],
   'frag_balanced': ['Balanced', 'متعادل'],
   'frag_strong': ['Strong', 'قوی'],
   'frag_gentle': ['Gentle', 'ملایم'],
   'frag_custom': ['Custom', 'سفارشی'],
-  'frag_values_invalid': ['Use ranges like 4-16 and 5-12, with the smaller number first.', 'بازه‌هایی مثل 4-16 و 5-12 وارد کن؛ عدد کوچک‌تر اول باشد.'],
+  'frag_values_invalid': [
+    'Use ranges like 4-16 and 5-12, with the smaller number first.',
+    'بازه‌هایی مثل 4-16 و 5-12 وارد کن؛ عدد کوچک‌تر اول باشد.',
+  ],
   'warpidentity': ['WARP identity', 'هویت WARP'],
   'warp_registered': ['Registered and ready', 'ثبت شده و آماده است'],
-  'warp_notregistered': ['Not registered yet; first WARP connect registers it.', 'هنوز ثبت نشده؛ اولین اتصال WARP آن را ثبت می‌کند.'],
+  'warp_notregistered': [
+    'Not registered yet; first WARP connect registers it.',
+    'هنوز ثبت نشده؛ اولین اتصال WARP آن را ثبت می‌کند.',
+  ],
   'warp_refreshkey': ['Register a fresh key', 'ثبت کلید تازه'],
   'warp_resetkey': ['Remove saved identity', 'حذف هویت ذخیره‌شده'],
-  'warp_key_h': ['A fresh key replaces the saved WARP identity. Do it while disconnected; the next WARP connect uses the new key.', 'کلید تازه جای هویت ذخیره‌شده WARP را می‌گیرد. وقتی قطع هستی انجامش بده؛ اتصال بعدی WARP با کلید جدید است.'],
-  'warp_key_done': ['Fresh WARP identity registered.', 'هویت تازه WARP ثبت شد.'],
-  'warp_key_failed': ['WARP registration failed. The registration service may be filtered on this network.', 'ثبت WARP ناموفق بود. ممکن است سرویس ثبت‌نام روی این شبکه فیلتر باشد.'],
-  'warp_key_removed': ['Saved WARP identity removed.', 'هویت ذخیره‌شده WARP حذف شد.'],
+  'warp_key_h': [
+    'A fresh key replaces the saved WARP identity. Do it while disconnected; the next WARP connect uses the new key.',
+    'کلید تازه جای هویت ذخیره‌شده WARP را می‌گیرد. وقتی قطع هستی انجامش بده؛ اتصال بعدی WARP با کلید جدید است.',
+  ],
+  'warp_key_done': [
+    'Fresh WARP identity registered.',
+    'هویت تازه WARP ثبت شد.',
+  ],
+  'warp_key_failed': [
+    'WARP registration failed. The registration service may be filtered on this network.',
+    'ثبت WARP ناموفق بود. ممکن است سرویس ثبت‌نام روی این شبکه فیلتر باشد.',
+  ],
+  'warp_key_removed': [
+    'Saved WARP identity removed.',
+    'هویت ذخیره‌شده WARP حذف شد.',
+  ],
   'share_status_on': ['Sharing is on', 'اشتراک‌گذاری روشن است'],
   'share_status_off': ['Sharing is off', 'اشتراک‌گذاری خاموش است'],
-  'backup_warn': ['The backup file is not encrypted and can contain keys and subscription links. Keep it private.', 'فایل پشتیبان رمزگذاری نشده و ممکن است کلیدها و لینک اشتراک‌ها داخلش باشد. خصوصی نگهش دار.'],
-  'backup_empty': ['There is no valid data to export yet.', 'هنوز داده معتبری برای خروجی گرفتن نیست.'],
+  'backup_warn': [
+    'The backup file is not encrypted and can contain keys and subscription links. Keep it private.',
+    'فایل پشتیبان رمزگذاری نشده و ممکن است کلیدها و لینک اشتراک‌ها داخلش باشد. خصوصی نگهش دار.',
+  ],
+  'backup_empty': [
+    'There is no valid data to export yet.',
+    'هنوز داده معتبری برای خروجی گرفتن نیست.',
+  ],
   'backup_nosecrets': ['Export without secrets', 'خروجی بدون کلیدها'],
-  'backup_nosecrets_d': ['Removes WARP/MASQUE keys, AI keys, subscription links and chat connection links. Server configs stay in the file, so still keep it private.', 'کلیدهای WARP/MASQUE، کلیدهای هوش مصنوعی، لینک اشتراک‌ها و لینک اتصال چت‌ها حذف می‌شوند. کانفیگ سرورها داخل فایل می‌ماند، پس باز هم خصوصی نگهش دار.'],
-  'backup_withsecrets': ['Export with secrets (full backup)', 'خروجی با کلیدها (پشتیبان کامل)'],
-  'backup_withsecrets_d': ['Includes every key and subscription link, so a restore brings everything back. Anyone with this file can use them.', 'همه کلیدها و لینک اشتراک‌ها داخلش است تا بازیابی همه‌چیز را برگرداند. هرکسی این فایل را داشته باشد می‌تواند از آن‌ها استفاده کند.'],
-  'backup_secrets_warn': ['This file contains live keys and subscription links and is not encrypted. Keep it private and never share it.', 'این فایل کلیدهای فعال و لینک اشتراک‌ها را دارد و رمزگذاری نشده است. خصوصی نگهش دار و هرگز به اشتراک نگذار.'],
-  'backup_restore_nosecrets': ['This backup has no secrets. Your saved keys, subscriptions and WARP identity on this phone will be kept; everything else is restored from the backup.', 'این پشتیبان کلید ندارد. کلیدها، اشتراک‌ها و هویت وارپ ذخیره‌شده روی این گوشی می‌مانند؛ بقیه از پشتیبان بازیابی می‌شود.'],
+  'backup_nosecrets_d': [
+    'Removes WARP/MASQUE keys, AI keys, subscription links and chat connection links. Server configs stay in the file, so still keep it private.',
+    'کلیدهای WARP/MASQUE، کلیدهای هوش مصنوعی، لینک اشتراک‌ها و لینک اتصال چت‌ها حذف می‌شوند. کانفیگ سرورها داخل فایل می‌ماند، پس باز هم خصوصی نگهش دار.',
+  ],
+  'backup_withsecrets': [
+    'Export with secrets (full backup)',
+    'خروجی با کلیدها (پشتیبان کامل)',
+  ],
+  'backup_withsecrets_d': [
+    'Includes every key and subscription link, so a restore brings everything back. Anyone with this file can use them.',
+    'همه کلیدها و لینک اشتراک‌ها داخلش است تا بازیابی همه‌چیز را برگرداند. هرکسی این فایل را داشته باشد می‌تواند از آن‌ها استفاده کند.',
+  ],
+  'backup_secrets_warn': [
+    'This file contains live keys and subscription links and is not encrypted. Keep it private and never share it.',
+    'این فایل کلیدهای فعال و لینک اشتراک‌ها را دارد و رمزگذاری نشده است. خصوصی نگهش دار و هرگز به اشتراک نگذار.',
+  ],
+  'backup_restore_nosecrets': [
+    'This backup has no secrets. Your saved keys, subscriptions and WARP identity on this phone will be kept; everything else is restored from the backup.',
+    'این پشتیبان کلید ندارد. کلیدها، اشتراک‌ها و هویت وارپ ذخیره‌شده روی این گوشی می‌مانند؛ بقیه از پشتیبان بازیابی می‌شود.',
+  ],
   'version': ['Version', 'نسخه'],
   'latestversion': ['Latest known', 'آخرین نسخه شناخته‌شده'],
   'update_none': ['You have the latest version.', 'آخرین نسخه را داری.'],
   'update_new': ['New version available', 'نسخه جدید موجود است'],
-  'update_fail': ['Could not check for updates.', 'بررسی به‌روزرسانی ممکن نشد.'],
+  'update_fail': [
+    'Could not check for updates.',
+    'بررسی به‌روزرسانی ممکن نشد.',
+  ],
   'telegram': ['Telegram channel', 'کانال تلگرام'],
   'powered': ['Powered by HashtagAlireza', 'ساخته HashtagAlireza'],
   'coreloglevel': ['Core log level', 'سطح گزارش هسته'],
-  'coreloglevel_d': ['Warning is enough for normal use. Debug helps diagnosis but makes core logs much larger.', 'برای استفاده عادی Warning کافی است. Debug برای عیب‌یابی کمک می‌کند ولی گزارش هسته را خیلی بزرگ می‌کند.'],
+  'coreloglevel_d': [
+    'Warning is enough for normal use. Debug helps diagnosis but makes core logs much larger.',
+    'برای استفاده عادی Warning کافی است. Debug برای عیب‌یابی کمک می‌کند ولی گزارش هسته را خیلی بزرگ می‌کند.',
+  ],
   'log_error': ['Error', 'خطا'],
   'log_warning': ['Warning', 'هشدار'],
   'log_info': ['Info', 'اطلاعات'],
@@ -647,14 +1238,32 @@ const _tr = <String, List<String>>{
   'theme_graphite': ['Graphite', 'گرافیتی'],
   'theme_midnight': ['Midnight', 'نیمه‌شب'],
   'theme_light': ['Light', 'روشن'],
-  'bypass_h': ['One package name per line or separated by spaces. These apps always skip the VPN.', 'هر خط یک نام بسته یا با فاصله جدا کن. این برنامه‌ها همیشه از VPN رد نمی‌شوند.'],
-  'data_reset_d': ['Clears servers, subscriptions, favorites, history, provider cache and the saved WARP identity. Appearance and AI keys stay.', 'سرورها، اشتراک‌ها، علاقه‌مندی‌ها، تاریخچه، کش پروایدرها و هویت ذخیره‌شده WARP پاک می‌شوند. ظاهر و کلیدهای هوش مصنوعی می‌مانند.'],
+  'bypass_h': [
+    'One package name per line or separated by spaces. These apps always skip the VPN.',
+    'هر خط یک نام بسته یا با فاصله جدا کن. این برنامه‌ها همیشه از VPN رد نمی‌شوند.',
+  ],
+  'data_reset_d': [
+    'Clears servers, subscriptions, favorites, history, provider cache and the saved WARP identity. Appearance and AI keys stay.',
+    'سرورها، اشتراک‌ها، علاقه‌مندی‌ها، تاریخچه، کش پروایدرها و هویت ذخیره‌شده WARP پاک می‌شوند. ظاهر و کلیدهای هوش مصنوعی می‌مانند.',
+  ],
   'ai_open': ['Open AI chat', 'باز کردن چت هوش مصنوعی'],
   'ai_status_ready': ['A provider is ready', 'یک ارائه‌دهنده آماده است'],
-  'ai_status_none': ['No provider key is ready yet', 'هنوز کلید ارائه‌دهنده‌ای آماده نیست'],
-  'shareaddr_h': ['Give this address to the other phone — this is the Share IP they must enter:', 'این آدرس را به گوشی دیگر بدهید — همین آیپی اشتراکی است که باید وارد کنند:'],
-  'shareaddr_n': ['The other phone must be on the same Wi-Fi or hotspot as this phone.', 'گوشی دیگر باید به همان وای‌فای یا هات‌اسپاتی وصل باشد که این گوشی به آن وصل است.'],
-  'sharehost_h': ['The Share IP shown on the sharer’s Share VPN page (the SOCKS5 address).', 'آیپی اشتراکی که در صفحه Share VPN گوشی اشتراک‌گذارنده نمایش داده می‌شود (همان آدرس SOCKS5).'],
+  'ai_status_none': [
+    'No provider key is ready yet',
+    'هنوز کلید ارائه‌دهنده‌ای آماده نیست',
+  ],
+  'shareaddr_h': [
+    'Give this address to the other phone — this is the Share IP they must enter:',
+    'این آدرس را به گوشی دیگر بدهید — همین آیپی اشتراکی است که باید وارد کنند:',
+  ],
+  'shareaddr_n': [
+    'The other phone must be on the same Wi-Fi or hotspot as this phone.',
+    'گوشی دیگر باید به همان وای‌فای یا هات‌اسپاتی وصل باشد که این گوشی به آن وصل است.',
+  ],
+  'sharehost_h': [
+    'The Share IP shown on the sharer’s Share VPN page (the SOCKS5 address).',
+    'آیپی اشتراکی که در صفحه Share VPN گوشی اشتراک‌گذارنده نمایش داده می‌شود (همان آدرس SOCKS5).',
+  ],
 };
 
 /// Stage 5: field names that carry a live secret wherever they
@@ -663,8 +1272,16 @@ const _tr = <String, List<String>>{
 /// recursively from a secret-free backup, so a future field with
 /// one of these names is stripped by default too.
 const _backupSecretKeys = {
-  'privateKey', 'token', 'apiKey', 'password', 'passwd', 'secret',
-  'authorization', 'connLink', 'cl', 'key',
+  'privateKey',
+  'token',
+  'apiKey',
+  'password',
+  'passwd',
+  'secret',
+  'authorization',
+  'connLink',
+  'cl',
+  'key',
 };
 
 void _scrubSecretKeys(Object? v) {
@@ -694,9 +1311,15 @@ void _scrubSecretKeys(Object? v) {
 Map<String, dynamic> stripBackupStoreSecrets(Map<String, dynamic> storeJson) {
   final s = jsonDecode(jsonEncode(storeJson)) as Map<String, dynamic>;
   for (final k in const [
-    'aiApiKey', 'gonkaApiKey', 'cfApiKey', 'cfAccountId',
-    'aiRemoteKey', 'aiRemoteUrl', 'lastWarpLink',
-    'sharedProxyUser', 'sharedProxyPass',
+    'aiApiKey',
+    'gonkaApiKey',
+    'cfApiKey',
+    'cfAccountId',
+    'aiRemoteKey',
+    'aiRemoteUrl',
+    'lastWarpLink',
+    'sharedProxyUser',
+    'sharedProxyPass',
   ]) {
     if (s.containsKey(k)) s[k] = '';
   }
@@ -705,8 +1328,14 @@ Map<String, dynamic> stripBackupStoreSecrets(Map<String, dynamic> storeJson) {
   }
   if (s.containsKey('mySubs')) s['mySubs'] = <String>[];
   for (final k in const [
-    'subNames', 'subLinks', 'subRemoved', 'subFirst', 'subUpdated',
-    'subInfo', 'bestBySub', 'srcCache',
+    'subNames',
+    'subLinks',
+    'subRemoved',
+    'subFirst',
+    'subUpdated',
+    'subInfo',
+    'bestBySub',
+    'srcCache',
   ]) {
     if (s.containsKey(k)) s[k] = <String, dynamic>{};
   }
@@ -730,13 +1359,17 @@ Object? stripBackupChatSecrets(Object? chatsJson) {
 /// Stage 5: secrets are stripped unless [includeSecrets] is
 /// explicitly true; 'secretsIncluded' records which kind of
 /// backup this is (older builds ignore the extra field).
-String buildBackup(Map<String, dynamic> storeJson, Object? chatsJson, {bool includeSecrets = false}) => jsonEncode({
-      'app': 'V2rayAG',
-      'v': 1,
-      'secretsIncluded': includeSecrets,
-      'store': includeSecrets ? storeJson : stripBackupStoreSecrets(storeJson),
-      'chats': includeSecrets ? chatsJson : stripBackupChatSecrets(chatsJson),
-    });
+String buildBackup(
+  Map<String, dynamic> storeJson,
+  Object? chatsJson, {
+  bool includeSecrets = false,
+}) => jsonEncode({
+  'app': 'V2rayAG',
+  'v': 1,
+  'secretsIncluded': includeSecrets,
+  'store': includeSecrets ? storeJson : stripBackupStoreSecrets(storeJson),
+  'chats': includeSecrets ? chatsJson : stripBackupChatSecrets(chatsJson),
+});
 
 /// Stage 6: when restoring a secret-free backup over an
 /// existing install, carry the phone's current secret fields
@@ -745,17 +1378,37 @@ String buildBackup(Map<String, dynamic> storeJson, Object? chatsJson, {bool incl
 /// them. Only fields the strip step empties are preserved,
 /// and only when the current value is non-empty.
 Map<String, dynamic> mergePreservedSecrets(
-    Map<String, dynamic> restored, Map<String, dynamic> current) {
+  Map<String, dynamic> restored,
+  Map<String, dynamic> current,
+) {
   final out = jsonDecode(jsonEncode(restored)) as Map<String, dynamic>;
   bool filled(Object? v) =>
-      v != null && !(v is String && v.isEmpty) && !(v is List && v.isEmpty) && !(v is Map && v.isEmpty);
+      v != null &&
+      !(v is String && v.isEmpty) &&
+      !(v is List && v.isEmpty) &&
+      !(v is Map && v.isEmpty);
   for (final k in const [
-    'aiApiKey', 'gonkaApiKey', 'cfApiKey', 'cfAccountId',
-    'aiRemoteKey', 'aiRemoteUrl', 'lastWarpLink',
-    'sharedProxyUser', 'sharedProxyPass', 'warpAccount',
-    'masqueAccount', 'mySubs', 'subNames', 'subLinks',
-    'subRemoved', 'subFirst', 'subUpdated', 'subInfo',
-    'bestBySub', 'srcCache',
+    'aiApiKey',
+    'gonkaApiKey',
+    'cfApiKey',
+    'cfAccountId',
+    'aiRemoteKey',
+    'aiRemoteUrl',
+    'lastWarpLink',
+    'sharedProxyUser',
+    'sharedProxyPass',
+    'warpAccount',
+    'masqueAccount',
+    'mySubs',
+    'subNames',
+    'subLinks',
+    'tgProxies',
+    'subRemoved',
+    'subFirst',
+    'subUpdated',
+    'subInfo',
+    'bestBySub',
+    'srcCache',
   ]) {
     if (filled(current[k])) out[k] = jsonDecode(jsonEncode(current[k]));
   }
@@ -799,10 +1452,21 @@ class Store extends ChangeNotifier {
         // v1.0.5: same post-connect zero refresh as the core engine
         // path — the Psiphon tunnel can reach the same hosts.
         if (e.phase == PsiphonPhase.connected) _afterConnectRefresh();
+        // Allow LAN relay lives exactly as long as the tunnel.
+        if (e.phase == PsiphonPhase.connected && extra.psiAllowLan) {
+          unawaited(_startLanRelay());
+        } else if (e.phase == PsiphonPhase.idle ||
+            e.phase == PsiphonPhase.failed) {
+          unawaited(lanRelay.stop());
+        }
       }
     });
     engine.states.listen((e) {
-      final busy = e.phase == Phase.searching || e.phase == Phase.testing || e.phase == Phase.connecting || e.phase == Phase.switching;
+      final busy =
+          e.phase == Phase.searching ||
+          e.phase == Phase.testing ||
+          e.phase == Phase.connecting ||
+          e.phase == Phase.switching;
       final changed = phase != e.phase;
       phase = e.phase;
       curLink = engine.currentLink;
@@ -838,7 +1502,9 @@ class Store extends ChangeNotifier {
         // could not — fill zero-config providers from it now.
         _afterConnectRefresh();
       }
-      if (changed && (e.phase == Phase.idle || e.phase == Phase.failed) && sessionData != null) {
+      if (changed &&
+          (e.phase == Phase.idle || e.phase == Phase.failed) &&
+          sessionData != null) {
         sessionData = null;
         save();
       }
@@ -885,19 +1551,27 @@ class Store extends ChangeNotifier {
         'region': e.region,
         'at': e.connectedAt?.millisecondsSinceEpoch,
       };
-    } else if (psiphon.state.phase == PsiphonPhase.idle || psiphon.state.phase == PsiphonPhase.failed) {
+    } else if (psiphon.state.phase == PsiphonPhase.idle ||
+        psiphon.state.phase == PsiphonPhase.failed) {
       psiSessionData = null;
     } else {
       return;
     }
     save();
   }
+
   final VpnCore core;
   final List<String> pool;
   late final PoolEngine engine;
   late final PsiphonEngine psiphon;
 
-  String lang = 'en', theme = 'graphite', mode = 'auto', cleanIp = '', frontHost = '', bypass = '', activeProfile = '';
+  String lang = 'en',
+      theme = 'graphite',
+      mode = 'auto',
+      cleanIp = '',
+      frontHost = '',
+      bypass = '',
+      activeProfile = '';
   String? single, activeSub, curLink;
   // v46: Psiphon mode: 'vpn' (whole device, default), 'proxy' (local
   // only), 'combo' (Psiphon+V2ray). Migrated from the old psiphonVpn
@@ -914,10 +1588,43 @@ class Store extends ChangeNotifier {
   bool psiComboBusy = false;
   // Egress country for Psiphon (ISO code, '' = all regions). v45.
   String psiCountry = '';
+  // Advanced settings (Psiphon page, CDN fronting, ads/malicious
+  // blocking, custom DNS, geo status) in one persisted map.
+  ExtraSettings extra = ExtraSettings();
+  final LanRelay lanRelay = LanRelay();
+  bool geoBusy = false;
+  String geoStatus = '';
+  bool antiBusy = false;
+  String antiStatus = '';
+  // Wild sweep: remembered winning family/region, live progress
+  // and per-attempt results for the setup page.
+  String psiWildFamily = '';
+  String psiWildRegion = '';
+  bool wildRunning = false;
+  bool _wildCancel = false;
+  String wildStatus = '';
+  List<WildResult> wildResults = [];
+  // Volunteer inproxy relay (off by default; uses this phone's
+  // bandwidth/IP for other users while Psiphon runs).
+  bool psiInproxy = false;
+  int psiInproxyMaxClients = 10;
+  int psiInproxyMbps = 2;
+  // Smart group connect progress.
+  bool smartGroupBusy = false;
+  String smartGroupStatus = '';
   Phase phase = Phase.idle;
-  bool pulse = false, fragment = true, fragAll = false, strict = true, appsLoading = false;
+  bool pulse = false,
+      fragment = true,
+      fragAll = false,
+      strict = true,
+      appsLoading = false;
   String connType = 'vpn', appMode = 'all';
-  Map<String, bool> providerEnabled = {for (final p in kProviders) p.id: (String.fromEnvironment('PROVIDERS_B64').isNotEmpty ? p.defaultEnabled : true)};
+  Map<String, bool> providerEnabled = {
+    for (final p in kProviders)
+      p.id: (String.fromEnvironment('PROVIDERS_B64').isNotEmpty
+          ? p.defaultEnabled
+          : true),
+  };
   // v1.0.6: the order is always the full provider list. The old
   // default fell back to a hardcoded 5-item list whenever the Fast
   // secret define was empty, so a fresh install hid the AI provider
@@ -926,7 +1633,12 @@ class Store extends ChangeNotifier {
   // already embodies "secrets merged over fallback", so it is the
   // only correct default; the migration below re-sorts it to the
   // user's priority order on first run.
-  List<String> providerOrder = kProviders.map((p) => p.id).toList();
+  List<String> providerOrder = [
+    ...kDefaultProviderOrder.where((id) => kProviders.any((p) => p.id == id)),
+    ...kProviders
+        .map((p) => p.id)
+        .where((id) => !kDefaultProviderOrder.contains(id)),
+  ];
   Map<String, int> providerLastRefresh = {};
   Map<String, Map<String, dynamic>> srcCache = {};
   final Map<String, String> providerStatus = {};
@@ -970,7 +1682,10 @@ class Store extends ChangeNotifier {
   List<CdnHit> scanHits = [];
   final Map<String, List<String>> liveRanges = {};
   final Map<String, String> rangesStamp = {};
-  bool sortPing = false, testing = false, hostTesting = false, speedBusy = false;
+  bool sortPing = false,
+      testing = false,
+      hostTesting = false,
+      speedBusy = false;
   String speedResult = '';
   final Map<String, int> hostMs = {};
   // v1.0.7: IPv6 switch (Settings, default off = exactly today's
@@ -1067,6 +1782,11 @@ class Store extends ChangeNotifier {
   // an entry shows its URL host, exactly as before).
   Map<String, String> subNames = {};
   List<String> favorites = [];
+  // User-added Telegram MTProto proxies as plain maps
+  // ({name, server, port, secret}); see share_links.dart.
+  // Plain maps keep backup secret-stripping automatic: the
+  // scrubber removes every 'secret' key recursively.
+  List<Map<String, dynamic>> tgProxies = [];
   int psiphonAttempts = 0;
   // Links that answered a TCP/TLS ping but failed a real connect attempt
   // (core rejected the config, or the server carried no traffic). A ping
@@ -1078,7 +1798,7 @@ class Store extends ChangeNotifier {
   int themeDefaultsVersion = 1;
   int pingVerdictVersion = 0;
   // v10.1.13: which bottom tab started the current connection
-  // (1 Servers, 2 Subscriptions, -1 none/Home mode). Drives the
+  // (1 Servers merged tab, 2 Tools, -1 none/Home mode). Drives the
   // small blue check on that tab; Personal has no Home button.
   int connectedViaTab = -1;
   final List<String> unlimitedEmbedded = unlimitedEmbeddedLinks();
@@ -1092,6 +1812,7 @@ class Store extends ChangeNotifier {
     _pingCancel = true;
     notifyListeners();
   }
+
   final Map<String, SubInfo> subInfo = {};
   // v10.1.12: per-sub refresh outcome, so a failed refresh is
   // visible instead of old data posing as fresh.
@@ -1107,9 +1828,35 @@ class Store extends ChangeNotifier {
   // the user wrote in, not the language of the menus.
   String tLang(String k, bool fa) => (_tr[k] ?? [k, k])[fa ? 1 : 0];
   void refresh() => notifyListeners();
+  // Merged tabs: 0 Home, 1 Servers (Configs|Subscriptions
+  // segments), 2 Tools, 3 Settings.
+  static const int kTabHome = 0,
+      kTabServers = 1,
+      kTabTools = 2,
+      kTabSettings = 3;
+  int serversSegment = 0; // 0 Configs, 1 Subscriptions
+  static int mapLegacyTab(int i) => switch (i) {
+    0 => 0,
+    1 => 1,
+    2 => 1,
+    3 => 2,
+    4 => 3,
+    _ => 0,
+  };
+  static int normalizeViaTab(int i) => switch (i) {
+    1 => 1,
+    2 => 1,
+    3 => 2,
+    _ => i,
+  };
   void go(int i) {
-    tab = i;
+    tab = i.clamp(0, 3);
     notifyListeners();
+  }
+
+  void goServers(int segment) {
+    serversSegment = segment.clamp(0, 1);
+    go(kTabServers);
   }
 
   void log(String m) {
@@ -1118,7 +1865,11 @@ class Store extends ChangeNotifier {
     final line = '${z(n.hour)}:${z(n.minute)}:${z(n.second)}  $m';
     // v46: logs are for important events. An identical message
     // repeating back-to-back is spam, not information: skip it.
-    if (logs.isNotEmpty && logs.first.length >= 10 && line.length >= 10 && logs.first.substring(10) == line.substring(10)) return;
+    if (logs.isNotEmpty &&
+        logs.first.length >= 10 &&
+        line.length >= 10 &&
+        logs.first.substring(10) == line.substring(10))
+      return;
     logs.insert(0, line);
     if (logs.length > 300) logs.removeLast();
     notifyListeners();
@@ -1129,7 +1880,9 @@ class Store extends ChangeNotifier {
     try {
       if (!d.existsSync()) d.createSync(recursive: true);
     } catch (_) {}
-    return File('${d.existsSync() ? d.path : Directory.systemTemp.path}/v2rayag.json');
+    return File(
+      '${d.existsSync() ? d.path : Directory.systemTemp.path}/v2rayag.json',
+    );
   }
 
   Future<void> load() async {
@@ -1141,13 +1894,23 @@ class Store extends ChangeNotifier {
         // v10.1.12: main store unreadable (truncated write, bad
         // byte) — fall back to the .bak copy instead of silently
         // resetting subs/favorites/settings to defaults.
-        j = jsonDecode(await File('${_file.path}.bak').readAsString()) as Map<String, dynamic>;
+        j = jsonDecode(
+          await File('${_file.path}.bak').readAsString(),
+        ) as Map<String, dynamic>;
         log('Store file was damaged; restored from backup copy');
       }
       lang = j['lang'] ?? lang;
       theme = j['theme'] ?? theme;
       mode = j['mode'] ?? mode;
-      if (!const {'smart','auto','cdn','personal','psiphon','warp'}.contains(mode)) mode = 'auto';
+      if (!const {
+        'smart',
+        'auto',
+        'cdn',
+        'personal',
+        'psiphon',
+        'warp',
+      }.contains(mode))
+        mode = 'auto';
       if (mode == 'personal') mode = 'auto';
       cleanIp = j['cleanIp'] ?? '';
       frontHost = j['frontHost'] ?? '';
@@ -1156,12 +1919,37 @@ class Store extends ChangeNotifier {
       accent = j['accent'] ?? accent;
       myLinks = List<String>.from(j['myLinks'] ?? []);
       mySubs = List<String>.from(j['mySubs'] ?? []);
-      subNames = Map<String, String>.from((j['subNames'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, '$v')));
+      subNames = Map<String, String>.from(
+        (j['subNames'] as Map<String, dynamic>? ?? {}).map(
+          (k, v) => MapEntry(k, '$v'),
+        ),
+      );
       favorites = List<String>.from(j['favorites'] ?? []);
+      // Only complete entries load: a secret-free backup restore
+      // leaves proxy maps without secrets, and a proxy without
+      // its secret is a dead entry, not data worth keeping.
+      if (j['tgProxies'] is List) {
+        tgProxies = (j['tgProxies'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .where(
+              (e) =>
+                  '${e['server'] ?? ''}'.isNotEmpty &&
+                  '${e['secret'] ?? ''}'.isNotEmpty,
+            )
+            .toList();
+      }
       psiphonAttempts = j['psiphonAttempts'] ?? 0;
-      if (j['trafficFailed'] is List) trafficFailed = Set<String>.from(j['trafficFailed']);
-      if (j['pings'] is Map) (j['pings'] as Map).forEach((k, v) => pings['$k'] = (v as num?)?.toInt() ?? -1);
-      if (j['pingAt'] is Map) (j['pingAt'] as Map).forEach((k, v) => pingAt['$k'] = (v as num?)?.toInt() ?? 0);
+      if (j['trafficFailed'] is List)
+        trafficFailed = Set<String>.from(j['trafficFailed']);
+      if (j['pings'] is Map)
+        (j['pings'] as Map).forEach(
+          (k, v) => pings['$k'] = (v as num?)?.toInt() ?? -1,
+        );
+      if (j['pingAt'] is Map)
+        (j['pingAt'] as Map).forEach(
+          (k, v) => pingAt['$k'] = (v as num?)?.toInt() ?? 0,
+        );
       themeDefaultsVersion = j['themeDefaultsVersion'] ?? 1;
       pingVerdictVersion = j['pingVerdictVersion'] ?? 0;
       var migrated = false;
@@ -1190,40 +1978,79 @@ class Store extends ChangeNotifier {
         accent = 0xFF5AA2FF;
         migrated = true;
       }
-      if (j['speedHistory'] is List) speedHistory = (j['speedHistory'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      if (j['speedHistory'] is List)
+        speedHistory = (j['speedHistory'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
       cdnLinks = List<String>.from(j['cdnLinks'] ?? []);
       fragment = j['fragment'] ?? true;
       fragAll = j['fragAll'] ?? false;
       fragLen = j['fragLen'] ?? fragLen;
       strict = j['strict'] ?? true;
+      extra = ExtraSettings.fromJson(j['extra']);
       psiCountry = j['psiCountry'] ?? '';
-      if (psiCountry.isNotEmpty && !psiCountries.containsKey(psiCountry)) psiCountry = '';
+      if (psiCountry.isNotEmpty && !psiCountries.containsKey(psiCountry))
+        psiCountry = '';
       psiMode = j['psiMode'] ?? (j['psiphonVpn'] == false ? 'proxy' : 'vpn');
       psiComboLinks = j['psiComboLinks'] ?? '';
       psiComboUseApp = j['psiComboUseApp'] == true;
       psiProxyCustom = j['psiProxyCustom'] == true;
       psiProxyIp = j['psiProxyIp'] ?? '';
       psiProxyPort = j['psiProxyPort'] ?? '';
-      if (j['providerEnabled'] is Map) (j['providerEnabled'] as Map).forEach((k, v) => providerEnabled[k as String] = v == true);
+      psiWildFamily = j['psiWildFamily'] ?? '';
+      psiWildRegion = j['psiWildRegion'] ?? '';
+      psiInproxy = j['psiInproxy'] == true;
+      psiInproxyMaxClients =
+          (j['psiInproxyMaxClients'] as num?)?.toInt().clamp(1, 50) ?? 10;
+      psiInproxyMbps = (j['psiInproxyMbps'] as num?)?.toInt().clamp(1, 20) ?? 2;
+      _syncInproxy();
+      if (j['providerEnabled'] is Map)
+        (j['providerEnabled'] as Map).forEach(
+          (k, v) => providerEnabled[k as String] = v == true,
+        );
       providerDefaultsVersion = j['providerDefaultsVersion'] ?? 1;
-      if (j['providerOrder'] is List) providerOrder = List<String>.from(j['providerOrder']);
+      if (j['providerOrder'] is List)
+        providerOrder = List<String>.from(j['providerOrder']);
       for (final p in kProviders) {
         if (!providerOrder.contains(p.id)) providerOrder.add(p.id);
       }
-      if (providerDefaultsVersion < 2 && String.fromEnvironment('PROVIDERS_B64').isEmpty) {
+      if (providerDefaultsVersion < 2 &&
+          String.fromEnvironment('PROVIDERS_B64').isEmpty) {
         // One-time migration to the new defaults: Fast first, Update
         // second, then the rest in their previous order, and every
         // provider enabled, so a fresh install (and an existing install
         // upgrading to this build) tries everything instead of only
         // V2rayAG Exclusive. The user can change this afterwards; the
         // version flag stops it from resetting on every launch.
-        const desired = ['fast', 'update', 'v2rayag', 'antifilter', 'hiddify', 'ai', 'unlimited'];
-        final rest = providerOrder.where((id) => !desired.contains(id)).toList();
-        providerOrder = [...desired.where((id) => kProviders.any((p) => p.id == id)), ...rest];
+        const desired = [
+          'fast',
+          'update',
+          'v2rayag',
+          'antifilter',
+          'hiddify',
+          'ai',
+          'unlimited',
+        ];
+        final rest = providerOrder
+            .where((id) => !desired.contains(id))
+            .toList();
+        providerOrder = [
+          ...desired.where((id) => kProviders.any((p) => p.id == id)),
+          ...rest,
+        ];
         for (final id in providerOrder) {
           providerEnabled[id] = true;
         }
         providerDefaultsVersion = 2;
+        migrated = true;
+      }
+      if (providerDefaultsVersion < 3) {
+        // Strongest-first default; custom orders untouched.
+        providerOrder = migrateProviderOrder(
+          providerOrder,
+          kProviders.map((p) => p.id).toList(),
+        );
+        providerDefaultsVersion = 3;
         migrated = true;
       }
       // v1.0.6: the order must always cover every provider and never
@@ -1231,7 +2058,9 @@ class Store extends ChangeNotifier {
       // in providerById). The append runs again after the migration,
       // so a desired-list omission can never drop a provider, and a
       // stale id is dropped instead of crashing the list.
-      providerOrder = providerOrder.where((id) => kProviders.any((p) => p.id == id)).toList();
+      providerOrder = providerOrder
+          .where((id) => kProviders.any((p) => p.id == id))
+          .toList();
       for (final p in kProviders) {
         if (!providerOrder.contains(p.id)) providerOrder.add(p.id);
       }
@@ -1243,15 +2072,36 @@ class Store extends ChangeNotifier {
       }
       // v1.0.6: one line naming the final provider order, so a
       // "missing provider" report is diagnosable from Logs alone.
-      log('Providers in order: ${providerOrder.map(providerById).map((p) => p.name).join(' → ')} (${providerOrder.length})');
-      providerLastRefresh = Map<String, int>.from(j['providerLastRefresh'] ?? {});
-      if (j['bestByProvider'] is Map) bestByProvider = Map<String, String>.from((j['bestByProvider'] as Map).map((k, v) => MapEntry('$k', '$v')));
-      if (j['bestBySub'] is Map) bestBySub = Map<String, String>.from((j['bestBySub'] as Map).map((k, v) => MapEntry('$k', '$v')));
-      if (j['bestAt'] is Map) bestAt = Map<String, int>.from((j['bestAt'] as Map).map((k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0)));
-      srcCache = (j['srcCache'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, Map<String, dynamic>.from(v)));
+      log(
+        'Providers in order: ${providerOrder.map(providerById).map((p) => p.name).join(' → ')} (${providerOrder.length})',
+      );
+      providerLastRefresh = Map<String, int>.from(
+        j['providerLastRefresh'] ?? {},
+      );
+      if (j['bestByProvider'] is Map)
+        bestByProvider = Map<String, String>.from(
+          (j['bestByProvider'] as Map).map((k, v) => MapEntry('$k', '$v')),
+        );
+      if (j['bestBySub'] is Map)
+        bestBySub = Map<String, String>.from(
+          (j['bestBySub'] as Map).map((k, v) => MapEntry('$k', '$v')),
+        );
+      if (j['bestAt'] is Map)
+        bestAt = Map<String, int>.from(
+          (j['bestAt'] as Map).map(
+            (k, v) => MapEntry('$k', (v as num?)?.toInt() ?? 0),
+          ),
+        );
+      srcCache = (j['srcCache'] as Map<String, dynamic>? ?? {}).map(
+        (k, v) => MapEntry(k, Map<String, dynamic>.from(v)),
+      );
       providersExpanded = j['providersExpanded'] == true;
-      sessionData = j['session'] == null ? null : Map<String, dynamic>.from(j['session']);
-      psiSessionData = j['psiSession'] == null ? null : Map<String, dynamic>.from(j['psiSession']);
+      sessionData = j['session'] == null
+          ? null
+          : Map<String, dynamic>.from(j['session']);
+      psiSessionData = j['psiSession'] == null
+          ? null
+          : Map<String, dynamic>.from(j['psiSession']);
       connType = j['connType'] ?? 'vpn';
       appMode = j['appMode'] ?? 'all';
       appSet = Set<String>.from(j['appSet'] ?? []);
@@ -1262,7 +2112,8 @@ class Store extends ChangeNotifier {
       // would keep testing with the link that marked healthy
       // configs as failed. A deliberately typed custom URL is
       // left alone.
-      if (testUrl == 'https://cp.cloudflare.com/generate_204') testUrl = 'http://cp.cloudflare.com/';
+      if (testUrl == 'https://cp.cloudflare.com/generate_204')
+        testUrl = 'http://cp.cloudflare.com/';
       autoSortAfterTest = j['autoSortAfterTest'] ?? true;
       deleteConfirm = j['deleteConfirm'] ?? false;
       // v1.0.7
@@ -1272,7 +2123,10 @@ class Store extends ChangeNotifier {
       echConfig = j['echConfig'] as String? ?? '';
       cipherSuites = j['cipherSuites'] as String? ?? '';
       onboarded = j['onboarded'] == true;
-      if (j['configSpeeds'] is Map) configSpeeds = (j['configSpeeds'] as Map).map((k, v) => MapEntry('$k', (v as num?)?.toDouble() ?? 0));
+      if (j['configSpeeds'] is Map)
+        configSpeeds = (j['configSpeeds'] as Map).map(
+          (k, v) => MapEntry('$k', (v as num?)?.toDouble() ?? 0),
+        );
       blockQuic = j['blockQuic'] != false;
       autoFailover = j['autoFailover'] != false;
       coreLogLevel = j['coreLogLevel'] as String? ?? 'warning';
@@ -1318,10 +2172,19 @@ class Store extends ChangeNotifier {
       sharePort = j['sharePort'] ?? 18080;
       // v46: old psiphonVpn bool migrates into psiMode above; no longer read here.
       subFirst = Map<String, int>.from(j['subFirst'] ?? {});
-      if (j['subUpdated'] is Map) (j['subUpdated'] as Map).forEach((k, v) => subUpdated['$k'] = (v as num?)?.toInt() ?? 0);
-      subLinks = (j['subLinks'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, List<String>.from(v)));
-      subRemoved = (j['subRemoved'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, List<String>.from(v)));
-      profiles = (j['profiles'] as Map<String, dynamic>? ?? {}).map((k, v) => MapEntry(k, List<String>.from(v)));
+      if (j['subUpdated'] is Map)
+        (j['subUpdated'] as Map).forEach(
+          (k, v) => subUpdated['$k'] = (v as num?)?.toInt() ?? 0,
+        );
+      subLinks = (j['subLinks'] as Map<String, dynamic>? ?? {}).map(
+        (k, v) => MapEntry(k, List<String>.from(v)),
+      );
+      subRemoved = (j['subRemoved'] as Map<String, dynamic>? ?? {}).map(
+        (k, v) => MapEntry(k, List<String>.from(v)),
+      );
+      profiles = (j['profiles'] as Map<String, dynamic>? ?? {}).map(
+        (k, v) => MapEntry(k, List<String>.from(v)),
+      );
       // Persist one-time migrations immediately. Previously the provider
       // migration only lived in memory, so a user's later provider
       // changes could be reset by the next launch; now the flag is on
@@ -1349,7 +2212,9 @@ class Store extends ChangeNotifier {
       lastWarpLink = j['lastWarpLink'] as String? ?? '';
       // Update badge: clear a stale badge when the installed
       // version already reached the recorded latest tag.
-      if (updateAvailable && latestTag.isNotEmpty && compareVersions(latestTag, kAppVersion) <= 0) {
+      if (updateAvailable &&
+          latestTag.isNotEmpty &&
+          compareVersions(latestTag, kAppVersion) <= 0) {
         updateAvailable = false;
         migrated = true;
       }
@@ -1377,18 +2242,118 @@ class Store extends ChangeNotifier {
   }
 
   Map<String, dynamic> _storeJson() => {
-        'lang': lang, 'theme': theme, 'mode': mode, 'cleanIp': cleanIp, 'frontHost': frontHost,
-        'bypass': bypass, 'activeProfile': activeProfile, 'accent': accent,
-        'myLinks': myLinks, 'mySubs': mySubs, 'subNames': subNames, 'profiles': profiles, 'favorites': favorites, 'psiphonAttempts': psiphonAttempts, 'trafficFailed': trafficFailed.toList(), 'themeDefaultsVersion': themeDefaultsVersion, 'pingVerdictVersion': pingVerdictVersion, 'speedHistory': speedHistory,
-        'session': sessionData, 'psiSession': psiSessionData, 'strict': strict, 'psiCountry': psiCountry, 'psiMode': psiMode, 'psiComboLinks': psiComboLinks, 'psiComboUseApp': psiComboUseApp, 'psiProxyCustom': psiProxyCustom, 'psiProxyIp': psiProxyIp, 'psiProxyPort': psiProxyPort,
-        'providerEnabled': providerEnabled, 'providerDefaultsVersion': providerDefaultsVersion, 'providerOrder': providerOrder,
-        'providerLastRefresh': providerLastRefresh, 'srcCache': srcCache, 'providersExpanded': providersExpanded, 'connType': connType, 'appMode': appMode, 'appSet': appSet.toList(),
-        'cdnLinks': cdnLinks, 'fragment': fragment, 'fragAll': fragAll, 'fragLen': fragLen, 'fragInt': fragInt, 'testUrl': testUrl, 'autoSortAfterTest': autoSortAfterTest, 'deleteConfirm': deleteConfirm,
-        'subFirst': subFirst, 'subLinks': subLinks, 'subRemoved': subRemoved, 'subUpdated': subUpdated, 'pings': pings, 'pingAt': pingAt,
-        'useIpv6': useIpv6, 'iranDirect': iranDirect, 'dnsMode': dnsMode, 'echConfig': echConfig, 'cipherSuites': cipherSuites, 'onboarded': onboarded, 'configSpeeds': configSpeeds, 'blockQuic': blockQuic, 'autoFailover': autoFailover, 'coreLogLevel': coreLogLevel, 'userHosts': userHosts, 'aiApiKey': aiApiKey, 'aiModel': aiModel, 'aiProvider': aiProvider, 'gonkaModel': gonkaModel, 'gonkaApiKey': gonkaApiKey, 'customProviders': customProviders, 'customName': customName, 'customModel': customModel, 'collapsedProviders': collapsedProviders, 'aiRemoteUrl': aiRemoteUrl, 'aiRemoteKey': aiRemoteKey, 'aiRemoteBase': aiRemoteBase, 'aiRemoteModel': aiRemoteModel, 'aiViaPsiphon': aiViaPsiphon, 'cfAccountId': cfAccountId, 'cfApiKey': cfApiKey, 'cfModel': cfModel, 'aiDefaultVersion': aiDefaultVersion, 'updateAvailable': updateAvailable, 'latestTag': latestTag, 'sharedProxyHost': sharedProxyHost, 'sharedProxyPort': sharedProxyPort, 'sharedProxyUser': sharedProxyUser, 'sharedProxyPass': sharedProxyPass, 'sharePort': sharePort,
-        'subInfo': subInfo.map((k, v) => MapEntry(k, {'u': v.upload, 'd': v.download, 't': v.total, 'e': v.expire, 'k': v.known})),
-        'fastSeal': fastSeal, 'bestByProvider': bestByProvider, 'bestBySub': bestBySub, 'bestAt': bestAt, 'warpAccount': warpAccount?.toJson(), 'masqueAccount': masqueAccount?.toJson(), 'lastGoodProvider': lastGoodProvider, 'lastWarpLink': lastWarpLink,
-      };
+    'lang': lang,
+    'theme': theme,
+    'mode': mode,
+    'cleanIp': cleanIp,
+    'frontHost': frontHost,
+    'bypass': bypass,
+    'activeProfile': activeProfile,
+    'accent': accent,
+    'myLinks': myLinks,
+    'mySubs': mySubs,
+    'subNames': subNames,
+    'profiles': profiles,
+    'favorites': favorites,
+    'tgProxies': tgProxies,
+    'psiphonAttempts': psiphonAttempts,
+    'trafficFailed': trafficFailed.toList(),
+    'themeDefaultsVersion': themeDefaultsVersion,
+    'pingVerdictVersion': pingVerdictVersion,
+    'speedHistory': speedHistory,
+    'session': sessionData,
+    'psiSession': psiSessionData,
+    'strict': strict,
+    'psiCountry': psiCountry,
+    'extra': extra.toJson(),
+    'psiMode': psiMode,
+    'psiComboLinks': psiComboLinks,
+    'psiComboUseApp': psiComboUseApp,
+    'psiProxyCustom': psiProxyCustom,
+    'psiProxyIp': psiProxyIp,
+    'psiProxyPort': psiProxyPort,
+    'psiWildFamily': psiWildFamily,
+    'psiWildRegion': psiWildRegion,
+    'psiInproxy': psiInproxy,
+    'psiInproxyMaxClients': psiInproxyMaxClients,
+    'psiInproxyMbps': psiInproxyMbps,
+    'providerEnabled': providerEnabled,
+    'providerDefaultsVersion': providerDefaultsVersion,
+    'providerOrder': providerOrder,
+    'providerLastRefresh': providerLastRefresh,
+    'srcCache': srcCache,
+    'providersExpanded': providersExpanded,
+    'connType': connType,
+    'appMode': appMode,
+    'appSet': appSet.toList(),
+    'cdnLinks': cdnLinks,
+    'fragment': fragment,
+    'fragAll': fragAll,
+    'fragLen': fragLen,
+    'fragInt': fragInt,
+    'testUrl': testUrl,
+    'autoSortAfterTest': autoSortAfterTest,
+    'deleteConfirm': deleteConfirm,
+    'subFirst': subFirst,
+    'subLinks': subLinks,
+    'subRemoved': subRemoved,
+    'subUpdated': subUpdated,
+    'pings': pings,
+    'pingAt': pingAt,
+    'useIpv6': useIpv6,
+    'iranDirect': iranDirect,
+    'dnsMode': dnsMode,
+    'echConfig': echConfig,
+    'cipherSuites': cipherSuites,
+    'onboarded': onboarded,
+    'configSpeeds': configSpeeds,
+    'blockQuic': blockQuic,
+    'autoFailover': autoFailover,
+    'coreLogLevel': coreLogLevel,
+    'userHosts': userHosts,
+    'aiApiKey': aiApiKey,
+    'aiModel': aiModel,
+    'aiProvider': aiProvider,
+    'gonkaModel': gonkaModel,
+    'gonkaApiKey': gonkaApiKey,
+    'customProviders': customProviders,
+    'customName': customName,
+    'customModel': customModel,
+    'collapsedProviders': collapsedProviders,
+    'aiRemoteUrl': aiRemoteUrl,
+    'aiRemoteKey': aiRemoteKey,
+    'aiRemoteBase': aiRemoteBase,
+    'aiRemoteModel': aiRemoteModel,
+    'aiViaPsiphon': aiViaPsiphon,
+    'cfAccountId': cfAccountId,
+    'cfApiKey': cfApiKey,
+    'cfModel': cfModel,
+    'aiDefaultVersion': aiDefaultVersion,
+    'updateAvailable': updateAvailable,
+    'latestTag': latestTag,
+    'sharedProxyHost': sharedProxyHost,
+    'sharedProxyPort': sharedProxyPort,
+    'sharedProxyUser': sharedProxyUser,
+    'sharedProxyPass': sharedProxyPass,
+    'sharePort': sharePort,
+    'subInfo': subInfo.map(
+      (k, v) => MapEntry(k, {
+        'u': v.upload,
+        'd': v.download,
+        't': v.total,
+        'e': v.expire,
+        'k': v.known,
+      }),
+    ),
+    'fastSeal': fastSeal,
+    'bestByProvider': bestByProvider,
+    'bestBySub': bestBySub,
+    'bestAt': bestAt,
+    'warpAccount': warpAccount?.toJson(),
+    'masqueAccount': masqueAccount?.toJson(),
+    'lastGoodProvider': lastGoodProvider,
+    'lastWarpLink': lastWarpLink,
+  };
 
   Future<void> _writeStore() async {
     try {
@@ -1405,7 +2370,8 @@ class Store extends ChangeNotifier {
     } catch (_) {}
   }
 
-  List<String> get personalLinks => profiles.containsKey(activeProfile) ? profiles[activeProfile]! : myLinks;
+  List<String> get personalLinks =>
+      profiles.containsKey(activeProfile) ? profiles[activeProfile]! : myLinks;
 
   // Token bumped by every user disconnect, so a Smart Connect chain
   // that is still awaiting a step never resumes into the next step
@@ -1419,6 +2385,7 @@ class Store extends ChangeNotifier {
     // relay first: a relay with no tunnel behind it would hand
     // joiners a dead proxy instead of failing cleanly.
     await stopShare();
+    await lanRelay.stop();
     sharedProxyActive = false;
     await engine.disconnect();
     // engine.disconnect() already stopped the plugin core (the VPN layer);
@@ -1453,7 +2420,9 @@ class Store extends ChangeNotifier {
   Future<bool> startPsiphonVpn() async {
     psiphonVpnError = '';
     final socks = psiphon.state.socksPort;
-    if (psiphon.state.phase != PsiphonPhase.connected || socks == null || socks <= 0) {
+    if (psiphon.state.phase != PsiphonPhase.connected ||
+        socks == null ||
+        socks <= 0) {
       psiphonVpnError = 'Psiphon is not connected yet';
       notifyListeners();
       return false;
@@ -1468,24 +2437,63 @@ class Store extends ChangeNotifier {
       engine.proxyOnly = false;
       final cfg = jsonEncode({
         'log': {'loglevel': 'warning'},
-        'dns': {'servers': dnsServersFor(dnsMode)},
+        'dns': {'servers': dnsServersFor(dnsMode, customDns: extra.customDns)},
         'outbounds': [
-          {'protocol': 'socks', 'settings': {'servers': [{'address': '127.0.0.1', 'port': socks}]}, 'tag': 'psiphon'},
+          {
+            'protocol': 'socks',
+            'settings': {
+              'servers': [
+                {'address': '127.0.0.1', 'port': socks},
+              ],
+            },
+            'tag': 'psiphon',
+          },
           {'protocol': 'blackhole', 'tag': 'blackhole'},
+          {'protocol': 'freedom', 'tag': 'direct'},
         ],
         // v10.1.12: Psiphon carries TCP only; reject QUIC so
         // browsers fall back to TCP instead of stalling on UDP.
-        'routing': {'rules': [
-          if (blockQuic) {'type': 'field', 'network': 'udp', 'port': '443', 'outboundTag': 'blackhole'},
-          {'type': 'field', 'outboundTag': 'psiphon', 'network': 'tcp,udp'},
-        ]},
+        'routing': {
+          'rules': [
+            // Ads/malicious blocking applies in Psiphon VPN mode
+            // too, before the catch-all Psiphon rule.
+            ...blockRules(
+              blockAds: extra.blockAds,
+              blockMalicious: extra.blockMalicious,
+              geoExtReady: extra.geoReady,
+            ),
+            {
+              'type': 'field',
+              'ip': ['127.0.0.0/8'],
+              'outboundTag': 'direct',
+            },
+            if (blockQuic)
+              {
+                'type': 'field',
+                'network': 'udp',
+                'port': '443',
+                'outboundTag': 'blackhole',
+              },
+            {'type': 'field', 'outboundTag': 'psiphon', 'network': 'tcp,udp'},
+          ],
+        },
       });
-      final blocked = <String>{'com.v2rayag.v2rayag', ...bypass.split(RegExp(r'[\s,]+')).where((x) => x.contains('.'))};
-      await core.start('Psiphon VPN', cfg, blockedApps: blocked.toList(), proxyOnly: false);
+      final blocked = <String>{
+        'com.v2rayag.v2rayag',
+        ...bypass.split(RegExp(r'[\s,]+')).where((x) => x.contains('.')),
+      };
+      await core.start(
+        'Psiphon VPN',
+        cfg,
+        blockedApps: blocked.toList(),
+        proxyOnly: false,
+      );
       for (var i = 0; i < 20; i++) {
         if (await Native.vpnActive() == true) {
           psiphonVpnActive = true;
-          log('Psiphon VPN mode: whole device now routes through Psiphon (SOCKS 127.0.0.1:$socks)');
+          log(
+            'Psiphon VPN mode: whole device now routes through Psiphon (SOCKS 127.0.0.1:$socks)',
+          );
           notifyListeners();
           _syncPsiSession();
           return true;
@@ -1496,7 +2504,9 @@ class Store extends ChangeNotifier {
         await core.stop();
       } catch (_) {}
       psiphonVpnError = 'VPN mode did not start (Android reports no VPN); Psiphon local proxy is still working';
-      log('Psiphon VPN mode: start did not produce an active VPN, staying on local proxy');
+      log(
+        'Psiphon VPN mode: start did not produce an active VPN, staying on local proxy',
+      );
       notifyListeners();
       return false;
     } catch (e) {
@@ -1573,10 +2583,15 @@ class Store extends ChangeNotifier {
       for (final o in outbounds) {
         if (o is! Map) continue;
         final proto = '${o['protocol'] ?? ''}';
-        if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns') continue;
+        if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns')
+          continue;
         // proxySettings was removed in Xray 26.9.9; dialerProxy is current.
-        final ss = (o['streamSettings'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
-        final so = (ss['sockopt'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+        final ss =
+            (o['streamSettings'] as Map?)?.cast<String, dynamic>() ??
+            <String, dynamic>{};
+        final so =
+            (ss['sockopt'] as Map?)?.cast<String, dynamic>() ??
+            <String, dynamic>{};
         so['dialerProxy'] = 'psiphon';
         ss['sockopt'] = so;
         o['streamSettings'] = ss;
@@ -1587,8 +2602,8 @@ class Store extends ChangeNotifier {
         'protocol': 'socks',
         'settings': {
           'servers': [
-            {'address': '127.0.0.1', 'port': socksPort}
-          ]
+            {'address': '127.0.0.1', 'port': socksPort},
+          ],
         },
         'tag': 'psiphon',
       });
@@ -1609,7 +2624,11 @@ class Store extends ChangeNotifier {
     ports.add(10809);
     for (final p in ports) {
       try {
-        (await Socket.connect('127.0.0.1', p, timeout: const Duration(milliseconds: 400))).destroy();
+        (await Socket.connect(
+          '127.0.0.1',
+          p,
+          timeout: const Duration(milliseconds: 400),
+        )).destroy();
       } catch (_) {
         continue;
       }
@@ -1618,9 +2637,12 @@ class Store extends ChangeNotifier {
         c.findProxy = (_) => 'PROXY 127.0.0.1:$p';
         final sw = Stopwatch()..start();
         try {
-          final r = await (await c.getUrl(Uri.parse(u))).close().timeout(const Duration(seconds: 5));
+          final r = await (await c.getUrl(Uri.parse(u)))
+              .close()
+              .timeout(const Duration(seconds: 5));
           await r.drain();
-          if (r.statusCode == 204 || r.statusCode == 200) return sw.elapsedMilliseconds;
+          if (r.statusCode == 204 || r.statusCode == 200)
+            return sw.elapsedMilliseconds;
         } catch (_) {
         } finally {
           c.close(force: true);
@@ -1646,7 +2668,9 @@ class Store extends ChangeNotifier {
     psiphonVpnError = '';
     notifyListeners();
     final socks = psiphon.state.socksPort;
-    if (psiphon.state.phase != PsiphonPhase.connected || socks == null || socks <= 0) {
+    if (psiphon.state.phase != PsiphonPhase.connected ||
+        socks == null ||
+        socks <= 0) {
       psiComboBusy = false;
       psiphonVpnError = 'Psiphon is not connected yet';
       notifyListeners();
@@ -1689,24 +2713,51 @@ class Store extends ChangeNotifier {
       tried.add((remark: parsed.remark, cfg: cfg));
     }
     if (skippedParse > 0 || skippedChain > 0) {
-      log('Psiphon+V2ray: skipped $skippedParse unparseable and $skippedChain unchainable configs');
+      log(
+        'Psiphon+V2ray: skipped $skippedParse unparseable and $skippedChain unchainable configs',
+      );
     }
     if (tried.isEmpty) {
       psiComboBusy = false;
       psiphonVpnError = t('psi_combo_fail');
-      log('Psiphon+V2ray: no config could be chained through Psiphon (Psiphon local proxy still works)');
+      log(
+        'Psiphon+V2ray: no config could be chained through Psiphon (Psiphon local proxy still works)',
+      );
       notifyListeners();
       return false;
     }
     if (psiComboUseApp && tried.length >= 30) {
-      log('Psiphon+V2ray: trying 30 chainable configs this tap, the rest wait for the next tap');
+      log(
+        'Psiphon+V2ray: trying 30 chainable configs this tap, the rest wait for the next tap',
+      );
     }
-    final blocked = <String>{'com.v2rayag.v2rayag', ...bypass.split(RegExp(r'[\s,]+')).where((x) => x.contains('.'))};
+    final blocked = <String>{
+      'com.v2rayag.v2rayag',
+      ...bypass.split(RegExp(r'[\s,]+')).where((x) => x.contains('.')),
+    };
     for (final c in tried) {
       if (token != _connectToken) return false;
       try {
         engine.proxyOnly = false;
-        await core.start('Psiphon+V2ray', tuneConfig(c.cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel, echConfig: echConfig, cipherSuites: cipherSuites), blockedApps: blocked.toList(), proxyOnly: false);
+        await core.start(
+          'Psiphon+V2ray',
+          tuneConfig(
+            c.cfg,
+            ipv6: useIpv6,
+            iranDirect: iranDirect,
+            dnsMode: dnsMode,
+            blockQuic: blockQuic,
+            logLevel: coreLogLevel,
+            echConfig: echConfig,
+            cipherSuites: cipherSuites,
+            blockAds: extra.blockAds,
+            blockMalicious: extra.blockMalicious,
+            geoExtReady: extra.geoReady,
+            customDns: extra.customDns,
+          ),
+          blockedApps: blocked.toList(),
+          proxyOnly: false,
+        );
       } catch (e) {
         log('Psiphon+V2ray: core start failed for ${c.remark}: $e');
         continue;
@@ -1714,14 +2765,17 @@ class Store extends ChangeNotifier {
       var ok = false;
       for (var i = 0; i < 60; i++) {
         if (token != _connectToken) return false;
-        if (await Native.vpnActive() == true && psiphon.state.phase == PsiphonPhase.connected) {
+        if (await Native.vpnActive() == true &&
+            psiphon.state.phase == PsiphonPhase.connected) {
           ok = true;
           break;
         }
         await Future.delayed(const Duration(milliseconds: 500));
       }
       if (!ok) {
-        log('Psiphon+V2ray: ${c.remark}: VPN did not come up, trying the next one');
+        log(
+          'Psiphon+V2ray: ${c.remark}: VPN did not come up, trying the next one',
+        );
         try {
           await core.stop();
         } catch (_) {}
@@ -1738,10 +2792,14 @@ class Store extends ChangeNotifier {
       final proxyPing = await _comboProxyPing(c.cfg);
       if (proxyPing > 0) {
         proved = true;
-        log('Psiphon+V2ray: ${c.remark} carried traffic through its local proxy (${proxyPing} ms)');
+        log(
+          'Psiphon+V2ray: ${c.remark} carried traffic through its local proxy (${proxyPing} ms)',
+        );
       } else {
         try {
-          final d = await core.connectedDelay().timeout(const Duration(seconds: 15));
+          final d = await core.connectedDelay().timeout(
+            const Duration(seconds: 15),
+          );
           proved = d >= 0;
         } catch (_) {
           proved = false;
@@ -1759,13 +2817,624 @@ class Store extends ChangeNotifier {
       try {
         await core.stop();
       } catch (_) {}
-      log('Psiphon+V2ray: ${c.remark} did not carry traffic, trying the next one');
+      log(
+        'Psiphon+V2ray: ${c.remark} did not carry traffic, trying the next one',
+      );
     }
     psiComboBusy = false;
     psiphonVpnError = t('psi_combo_fail');
     log('Psiphon+V2ray: no config connected (Psiphon local proxy still works)');
     notifyListeners();
     return false;
+  }
+
+  // ---------------------------------------------------------------
+  // Extra features: CDN export bases, free configs, WARP/MASQUE
+  // entries, YouTube split, geo assets, anti-censorship refresh,
+  // LAN relay. Every method reports what really happened; counts
+  // in the return values are what the UI shows.
+  // ---------------------------------------------------------------
+
+  Future<void> _startLanRelay() async {
+    final socks = psiphon.state.socksPort ?? extra.psiSocksPort;
+    final http = psiphon.state.httpPort ?? extra.psiHttpPort;
+    final eps = await lanRelay.start(socksPort: socks, httpPort: http);
+    if (eps.isEmpty) {
+      log(
+        'Allow LAN: no LAN interface could be bound; '
+        'proxies stay on this phone only',
+      );
+    } else {
+      log(
+        'Allow LAN: Psiphon proxies reachable on ${eps.join(', ')} '
+        '(no password: anyone on this network can use them)',
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Applies the Allow LAN toggle immediately when Psiphon is
+  /// already connected; otherwise it takes effect on connect.
+  Future<void> syncLanRelay() async {
+    if (extra.psiAllowLan && psiphon.state.phase == PsiphonPhase.connected) {
+      await _startLanRelay();
+    } else if (!extra.psiAllowLan) {
+      await lanRelay.stop();
+      notifyListeners();
+    }
+  }
+
+  /// Adds generated links to the personal list, deduplicated.
+  /// Returns how many were actually new.
+  int addGeneratedLinks(List<String> links) {
+    final seen = myLinks.toSet();
+    var added = 0;
+    for (final l in links) {
+      if (l.trim().isNotEmpty && seen.add(l)) {
+        myLinks.add(l);
+        added++;
+      }
+    }
+    if (added > 0) save();
+    return added;
+  }
+
+  /// Base configs for the CDN fronting export: built-in provider
+  /// configs (CDN-type first, then TLS) or the personal list,
+  /// per the built-in toggle.
+  List<String> cdnBaseLinks() {
+    if (!extra.useBuiltinConfigs) return [...personalLinks];
+    final all = buildBundles().expand((b) => b.links).toList();
+    final cdn = all.where(isCdnLink).toList();
+    final tls = all.where((l) => isTlsLink(l) && !isCdnLink(l)).toList();
+    // Best measured ping first within each group.
+    int rank(String l) {
+      final p = pings[l] ?? -1;
+      return p > 0 ? p : 1 << 30;
+    }
+
+    cdn.sort((a, b) => rank(a).compareTo(rank(b)));
+    tls.sort((a, b) => rank(a).compareTo(rank(b)));
+    return [...cdn, ...tls];
+  }
+
+  /// Get Free Config: refreshes the existing providers (never a
+  /// new source) and returns their configs, best ping first,
+  /// capped so one tap cannot flood the personal list.
+  Future<List<String>> getFreeConfigs({int cap = 100}) async {
+    // Enabled providers only: the Fast host's once-ever refresh
+    // rule (v1.0.3) is not this button's to break; its cached
+    // configs are still included below.
+    await refreshEnabledProviders(force: true);
+    final seen = <String>{};
+    final all = <String>[];
+    for (final b in buildBundles()) {
+      for (final l in b.links) {
+        if (seen.add(l)) all.add(l);
+      }
+    }
+    int rank(String l) {
+      final p = pings[l] ?? -1;
+      return p > 0 ? p : 1 << 30;
+    }
+
+    all.sort((a, b) => rank(a).compareTo(rank(b)));
+    log(
+      'Get Free Config: ${all.length} configs from '
+      '${buildBundles().length} providers',
+    );
+    return all.take(cap).toList();
+  }
+
+  String _jsonEntry(String cfgJson) =>
+      'json:${base64Url.encode(utf8.encode(cfgJson))}';
+
+  /// Adds WARP (WireGuard) and MASQUE config entries to the
+  /// personal list, registering identities first when missing.
+  /// Entries carry the private key, like every WARP config; the
+  /// UI warns before adding. Returns new entries added.
+  Future<int> addWarpMasqueEntries() async {
+    if (masqueAccount == null) {
+      masqueAccount = await registerMasque(log: log);
+    }
+    if (warpAccount == null) {
+      warpAccount = await registerWarp(log: log);
+    }
+    save();
+    final entries = <String>[
+      if (warpAccount != null) _jsonEntry(warpConfigJson(warpAccount!)),
+      if (masqueAccount != null) _jsonEntry(masqueConfigJson(masqueAccount!)),
+      if (masqueAccount != null)
+        _jsonEntry(masqueConfigJson(masqueAccount!, h3: true)),
+    ];
+    final added = addGeneratedLinks(entries);
+    log(
+      'WARP/MASQUE entries: $added new of ${entries.length} '
+      '(WARP ${warpAccount != null ? 'ok' : 'registration failed'}, '
+      'MASQUE ${masqueAccount != null ? 'ok' : 'registration failed'})',
+    );
+    return added;
+  }
+
+  /// YouTube split config: best available base config with
+  /// YouTube domains routed through it and everything else
+  /// direct. False when no base config exists (nothing added).
+  bool addYoutubeEntry() {
+    final candidates = <String>[
+      ...personalLinks,
+      ...buildBundles().expand((b) => b.links),
+    ];
+    int rank(String l) {
+      final p = pings[l] ?? -1;
+      return p > 0 ? p : 1 << 30;
+    }
+
+    candidates.sort((a, b) => rank(a).compareTo(rank(b)));
+    for (final l in candidates.take(40)) {
+      final cfg = l.startsWith('json:')
+          ? decodeJsonLink(l)
+          : core.parse(l)?.config;
+      if (cfg == null) continue;
+      final yt = buildYoutubeConfig(cfg);
+      if (yt == null) continue;
+      final added = addGeneratedLinks([_jsonEntry(yt)]);
+      log(
+        'YouTube config: ${added > 0 ? 'added' : 'already in list'} '
+        '(YouTube via proxy, everything else direct)',
+      );
+      return true;
+    }
+    log(
+      'YouTube config: no base config available; '
+      'refresh providers or add a config first',
+    );
+    return false;
+  }
+
+  /// Real WARP endpoint proof for the IP scanner: sequential core
+  /// delay tests through a WARP config per candidate endpoint.
+  /// A candidate counts only when traffic really passed.
+  Future<int> warpDelayForIp(String ip) async {
+    if (warpAccount == null) {
+      warpAccount = await registerWarp(log: log);
+      save();
+    }
+    if (warpAccount == null) return -1;
+    final cfg = warpConfigJson(warpAccount!, endpoint: '$ip:2408');
+    return core.delay(cfg, testUrl, const Duration(seconds: 8));
+  }
+
+  Directory get _filesDir => _file.parent;
+
+  /// Geo asset files update. The bundled geoip/geosite assets are
+  /// re-copied by the core plugin on every start, so downloaded
+  /// files use extra names (geosite-extra.dat / geoip-extra.dat)
+  /// in the same resource directory and are referenced by Xray
+  /// `ext:` rules. A file is only accepted after its categories
+  /// parse and the needed ones verify present; a failed download
+  /// keeps the previous files and status.
+  Future<bool> updateGeoAssets() async {
+    if (geoBusy) return false;
+    geoBusy = true;
+    geoStatus = 'downloading';
+    notifyListeners();
+    const sources = {
+      'geosite-extra.dat': 'https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release/geosite.dat',
+      'geoip-extra.dat': 'https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release/geoip.dat',
+    };
+    try {
+      final parsed = <String, Map<String, int>>{};
+      final bodies = <String, List<int>>{};
+      for (final e in sources.entries) {
+        geoStatus = 'downloading ${e.key}';
+        notifyListeners();
+        final body = await _downloadBytes(e.value);
+        if (body == null || body.length < 10000) {
+          throw StateError('${e.key}: download failed or too small');
+        }
+        parsed[e.key] = parseGeoCounts(Uint8List.fromList(body));
+        bodies[e.key] = body;
+      }
+      final site = parsed['geosite-extra.dat']!;
+      for (final cat in ['category-ads-all', 'malware', 'phishing']) {
+        if ((site[cat] ?? 0) == 0) {
+          throw StateError('geosite file has no $cat category');
+        }
+      }
+      // Write only after both files verified: tmp + rename, so a
+      // crash mid-write never leaves a half file the core loads.
+      for (final e in bodies.entries) {
+        final tmp = File('${_filesDir.path}/${e.key}.tmp');
+        await tmp.writeAsBytes(e.value, flush: true);
+        await tmp.rename('${_filesDir.path}/${e.key}');
+      }
+      extra.geoCounts = {
+        'category-ads-all': site['category-ads-all'] ?? 0,
+        'malware': site['malware'] ?? 0,
+        'phishing': site['phishing'] ?? 0,
+        'cryptominers': site['cryptominers'] ?? 0,
+        'geoip-ir': parsed['geoip-extra.dat']!['ir'] ?? 0,
+        'geoip-categories': parsed['geoip-extra.dat']!.length,
+        'geosite-categories': site.length,
+      };
+      extra.geoUpdatedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      geoStatus = 'updated';
+      log(
+        'Geo assets updated: ads ${extra.geoCounts['category-ads-all']}, '
+        'malware ${extra.geoCounts['malware']}, '
+        'phishing ${extra.geoCounts['phishing']} domains',
+      );
+      save();
+      return true;
+    } catch (e) {
+      geoStatus = 'failed: $e';
+      log('Geo asset update failed, previous files kept: $e');
+      return false;
+    } finally {
+      geoBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<List<int>?> _downloadBytes(String url) async {
+    final c = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await c.getUrl(Uri.parse(url));
+      req.headers.set('User-Agent', 'Mozilla/5.0');
+      final r = await req.close().timeout(const Duration(seconds: 60));
+      if (r.statusCode != 200) return null;
+      final out = <int>[];
+      await for (final chunk in r) {
+        out.addAll(chunk);
+        if (out.length > 64 * 1024 * 1024) return null;
+      }
+      return out;
+    } catch (_) {
+      return null;
+    } finally {
+      c.close(force: true);
+    }
+  }
+
+  /// Update anti-censorship parameters. What can really be
+  /// refreshed from the app: provider configs, CDN range lists
+  /// (Cloudflare/Fastly/Akamai), the Bunny edge list count, and
+  /// the geo asset files. Psiphon's own tactics/parameters are
+  /// fetched by its tunnel core from its servers on every
+  /// connect; no app API can force that, and the status text
+  /// says so instead of claiming a refresh that did not happen.
+  Future<String> updateAntiCensorship() async {
+    if (antiBusy) return antiStatus;
+    antiBusy = true;
+    final parts = <String>[];
+    try {
+      antiStatus = 'providers';
+      notifyListeners();
+      await refreshEnabledProviders(force: true);
+      final n = buildBundles().fold(0, (a, b) => a + b.links.length);
+      parts.add('providers: $n configs');
+      for (final cdn in ['Cloudflare', 'Fastly', 'Akamai']) {
+        antiStatus = '$cdn ranges';
+        notifyListeners();
+        final r = cdn == 'Akamai'
+            ? await fetchAkamaiRanges()
+            : await fetchLiveRanges(cdn);
+        if (r != null && r.isNotEmpty) {
+          liveRanges[cdn] = r;
+          rangesStamp[cdn] =
+              'updated ${DateTime.now().toString().split(' ').first}';
+          parts.add('$cdn ranges: ${r.length}');
+        } else {
+          parts.add('$cdn ranges: download failed, built-in kept');
+        }
+      }
+      antiStatus = 'Bunny edge list';
+      notifyListeners();
+      final bunny = await fetchBunnyEdgeIps();
+      parts.add(
+        bunny != null
+            ? 'Bunny edge list: ${bunny.length} IPs reachable'
+            : 'Bunny edge list: download failed',
+      );
+      antiStatus = 'geo assets';
+      notifyListeners();
+      final geoOk = await updateGeoAssets();
+      parts.add(
+        geoOk ? 'geo assets: updated' : 'geo assets: failed, previous kept',
+      );
+      parts.add(
+        'Psiphon parameters: fetched by its tunnel core '
+        'on connect (no app-side refresh exists)',
+      );
+      antiStatus = parts.join('\n');
+      log('Anti-censorship update: ${parts.join(' · ')}');
+      return antiStatus;
+    } finally {
+      antiBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void _syncInproxy() {
+    psiphon.inproxyEnabled = psiInproxy;
+    psiphon.inproxyMaxClients = psiInproxyMaxClients;
+    psiphon.inproxyLimitMbps = psiInproxyMbps;
+  }
+
+  /// Applies inproxy settings from the setup page and persists.
+  void setInproxy({
+    required bool enabled,
+    required int maxClients,
+    required int mbps,
+  }) {
+    psiInproxy = enabled;
+    psiInproxyMaxClients = maxClients.clamp(1, 50);
+    psiInproxyMbps = mbps.clamp(1, 20);
+    _syncInproxy();
+    save();
+  }
+
+  void stopWild() {
+    _wildCancel = true;
+    _connectToken++;
+    wildStatus = 'stopping';
+    notifyListeners();
+    unawaited(psiphon.disconnect());
+  }
+
+  /// Wild mode: systematic protocol-family x region sweep over
+  /// the existing Psiphon engine. Each attempt forces one family
+  /// and one egress region, gets a bounded window, and only the
+  /// engine's real-traffic proof counts as success. The winning
+  /// combination is remembered and tried first next time. The
+  /// user's psiMode layer (VPN/proxy/combo) is applied on top of
+  /// the winning tunnel, exactly like a normal Psiphon connect.
+  Future<bool> connectWild({
+    Duration attemptTimeout = const Duration(seconds: 60),
+  }) async {
+    if (wildRunning) return false;
+    if (engine.testingReal || testing) {
+      log('Wild: wait for the real test to finish first');
+      return false;
+    }
+    wildRunning = true;
+    _wildCancel = false;
+    wildResults = [];
+    mode = 'psiphon';
+    single = null;
+    psiphonAttempts++;
+    save();
+    final token = ++_connectToken;
+    bool cancelled() => _wildCancel || token != _connectToken;
+    try {
+      if (engine.state.phase != Phase.idle &&
+          engine.state.phase != Phase.failed) {
+        await engine.disconnect();
+      }
+      psiphonVpnActive = false;
+      psiComboActive = false;
+      psiComboBusy = false;
+      psiphonVpnError = '';
+      if (psiMode != 'proxy' && !await core.requestPermission()) {
+        psiphonVpnError = 'VPN permission was not granted';
+        wildStatus = 'failed';
+        log('Wild: VPN permission not granted, not connecting');
+        return false;
+      }
+      final plan = wildPlan(
+        userRegion: psiCountry,
+        lastWinFamily: psiWildFamily,
+        lastWinRegion: psiWildRegion,
+      );
+      log(
+        'Wild: sweeping ${plan.length} protocol/region combinations, '
+        '${attemptTimeout.inSeconds}s each, first real traffic wins',
+      );
+      psiphon.autoRetryEnabled = false;
+      for (var i = 0; i < plan.length; i++) {
+        if (cancelled()) break;
+        final a = plan[i];
+        final regionLabel = a.region.isEmpty ? 'all regions' : a.region;
+        wildStatus = '${i + 1}/${plan.length} ${a.family.id} · $regionLabel';
+        notifyListeners();
+        log('Wild ${i + 1}/${plan.length}: ${a.family.id} via $regionLabel');
+        if (psiphon.state.phase != PsiphonPhase.idle) {
+          await psiphon.disconnect();
+        }
+        if (cancelled()) break;
+        final sw = Stopwatch()..start();
+        await psiphon.configure(
+          egressRegion: a.region,
+          upstreamProxy: _upstreamProxy(),
+          protocols: a.family.protocols,
+          exactRegion: true,
+          socksPort: extra.psiSocksPort,
+          httpPort: extra.psiHttpPort,
+        );
+        await psiphon.connect();
+        var settled = false;
+        while (!cancelled() && sw.elapsed < attemptTimeout) {
+          final ph = psiphon.state.phase;
+          if (ph == PsiphonPhase.connected) {
+            settled = true;
+            break;
+          }
+          if (ph == PsiphonPhase.failed || ph == PsiphonPhase.needsConfig)
+            break;
+          await Future.delayed(const Duration(seconds: 1));
+        }
+        if (cancelled()) break;
+        if (settled && psiphon.state.phase == PsiphonPhase.connected) {
+          wildResults = [
+            ...wildResults,
+            WildResult(
+              familyId: a.family.id,
+              region: a.region,
+              ok: true,
+              ms: sw.elapsedMilliseconds,
+              note: psiphon.state.pingMs == null
+                  ? ''
+                  : 'ping ${psiphon.state.pingMs} ms',
+            ),
+          ];
+          psiWildFamily = a.family.id;
+          psiWildRegion = a.region;
+          wildStatus = 'connected ${a.family.id} · $regionLabel';
+          save();
+          log(
+            'Wild CONNECTED: ${a.family.id} via $regionLabel '
+            'in ${sw.elapsed.inSeconds}s (attempt ${i + 1}/${plan.length})',
+          );
+          if (psiMode != 'proxy') await _applyPsiphonLayer();
+          return true;
+        }
+        final timedOut =
+            sw.elapsed >= attemptTimeout &&
+            psiphon.state.phase == PsiphonPhase.connecting;
+        wildResults = [
+          ...wildResults,
+          WildResult(
+            familyId: a.family.id,
+            region: a.region,
+            ok: false,
+            ms: sw.elapsedMilliseconds,
+            note: timedOut ? 'timeout' : psiphon.state.message,
+          ),
+        ];
+        notifyListeners();
+        log(
+          'Wild: ${a.family.id} via $regionLabel '
+          '${timedOut ? 'timed out' : 'failed'}, next combination',
+        );
+        await psiphon.disconnect();
+      }
+      if (cancelled()) {
+        wildStatus = 'stopped';
+        log('Wild: stopped by user after ${wildResults.length} attempts');
+      } else {
+        wildStatus = 'failed';
+        psiphonVpnError =
+            'Wild: no protocol/region combination carried traffic';
+        log('Wild: all ${plan.length} combinations failed on this network');
+      }
+      return false;
+    } finally {
+      psiphon.autoRetryEnabled = true;
+      wildRunning = false;
+      notifyListeners();
+    }
+  }
+
+  /// Current routing settings as a shareable profile.
+  RoutingProfile get routingProfile => RoutingProfile(
+    iranDirect: iranDirect,
+    dnsMode: dnsMode,
+    blockQuic: blockQuic,
+    useIpv6: useIpv6,
+    appMode: appMode,
+    appSet: appSet.toList()..sort(),
+    bypass: bypass
+        .split(RegExp(r'[\s,]+'))
+        .where((x) => x.contains('.'))
+        .toList(),
+    customDns: extra.customDns,
+  );
+
+  /// Applies an imported routing profile. Takes effect on the
+  /// next connect, like every routing setting in this app.
+  void applyRoutingProfile(RoutingProfile p) {
+    iranDirect = p.iranDirect;
+    dnsMode = p.dnsMode;
+    if (p.customDns.isNotEmpty) extra.customDns = p.customDns;
+    blockQuic = p.blockQuic;
+    useIpv6 = p.useIpv6;
+    appMode = p.appMode;
+    appSet = p.appSet.toSet();
+    bypass = p.bypass.join(' ');
+    save();
+    log(
+      'Routing profile applied${p.name.isEmpty ? '' : ': ${p.name}'} '
+      '(iranDirect=$iranDirect dns=$dnsMode quicBlock=$blockQuic '
+      'ipv6=$useIpv6 apps=$appMode/${appSet.length})',
+    );
+  }
+
+  /// Smart group: real-delay test what is stale, rank by the
+  /// measured results, connect the fastest, fall over to the
+  /// next candidates when a connect fails. Returns true only
+  /// when the engine ends connected.
+  Future<bool> connectSmartGroup(
+    List<String> links, {
+    String label = '',
+  }) async {
+    if (smartGroupBusy || links.isEmpty) return false;
+    smartGroupBusy = true;
+    smartGroupStatus = 'testing';
+    notifyListeners();
+    try {
+      if (engine.state.phase == Phase.connected ||
+          psiphon.state.phase == PsiphonPhase.connected) {
+        await disconnectAll();
+      }
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final need = smartNeedsTest(
+        links,
+        pings: pings,
+        pingAt: pingAt,
+        trafficFailed: trafficFailed,
+        nowSeconds: now,
+      );
+      if (need.isNotEmpty) {
+        smartGroupStatus = 'testing ${need.length}';
+        notifyListeners();
+        log(
+          'Smart group${label.isEmpty ? '' : ' $label'}: '
+          'real-delay testing ${need.length} of ${links.length} configs',
+        );
+        await testPings(need);
+      }
+      final ranked = rankSmartGroup(
+        links,
+        pings: pings,
+        pingAt: pingAt,
+        speeds: configSpeeds,
+        trafficFailed: trafficFailed,
+        nowSeconds: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+      final candidates = smartCandidates(ranked);
+      if (candidates.isEmpty) {
+        smartGroupStatus = 'all-dead';
+        log('Smart group: every config in the group is proven dead');
+        return false;
+      }
+      for (var i = 0; i < candidates.length; i++) {
+        smartGroupStatus = 'connecting ${i + 1}/${candidates.length}';
+        notifyListeners();
+        final r = ranked.firstWhere((x) => x.link == candidates[i]);
+        log(
+          'Smart group: trying #${i + 1} '
+          '(${r.pingMs > 0 ? '${r.pingMs} ms' : 'untested'})',
+        );
+        await connectLink(candidates[i], viaTab: kTabTools);
+        if (engine.state.phase == Phase.connected) {
+          smartGroupStatus = 'connected';
+          log('Smart group CONNECTED via candidate #${i + 1}');
+          return true;
+        }
+        if (engine.state.phase == Phase.idle) {
+          smartGroupStatus = 'stopped';
+          return false; // user cancelled
+        }
+      }
+      smartGroupStatus = 'failed';
+      log(
+        'Smart group: top ${candidates.length} candidates all failed to connect',
+      );
+      return false;
+    } finally {
+      smartGroupBusy = false;
+      notifyListeners();
+    }
   }
 
   Future<void> connect() async {
@@ -1791,10 +3460,20 @@ class Store extends ChangeNotifier {
       psiComboBusy = false;
       psiphonVpnError = '';
     }
+    if (mode == 'psiphon' && extra.psiWild && !wildRunning) {
+      // وحشی toggle: a Psiphon connect runs the family x region
+      // sweep instead of one attempt. connectWild owns the mode,
+      // permission and layer steps from here.
+      log('Psiphon: Wild (وحشی) is on, sweeping protocol families');
+      await connectWild();
+      return;
+    }
     if (mode == 'psiphon') {
       psiphonAttempts++;
       save();
-      if (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) await engine.disconnect();
+      if (engine.state.phase != Phase.idle &&
+          engine.state.phase != Phase.failed)
+        await engine.disconnect();
       psiphonVpnActive = false;
       psiComboActive = false;
       psiComboBusy = false;
@@ -1822,13 +3501,20 @@ class Store extends ChangeNotifier {
       // time by hand. Never after a manual disconnect (token
       // guard), never once connected.
       for (var attempt = 0; attempt < 2; attempt++) {
-        await psiphon.configure(egressRegion: psiCountry, upstreamProxy: upstream);
+        await psiphon.configure(
+          egressRegion: psiCountry,
+          upstreamProxy: upstream,
+          protocols: extra.effectiveProtocols(),
+          socksPort: extra.psiSocksPort,
+          httpPort: extra.psiHttpPort,
+        );
         await psiphon.connect();
         if (psiMode == 'proxy') return;
         // Wait for the tunnel itself (no artificial timeout: Psiphon can
         // take minutes on a filtered network), then layer VPN/combo on top.
         final token = _connectToken;
-        while (token == _connectToken && psiphon.state.phase == PsiphonPhase.connecting) {
+        while (token == _connectToken &&
+            psiphon.state.phase == PsiphonPhase.connecting) {
           await Future.delayed(const Duration(seconds: 1));
         }
         if (token != _connectToken) return;
@@ -1837,7 +3523,9 @@ class Store extends ChangeNotifier {
           return;
         }
         if (attempt == 0) {
-          log('Psiphon: first attempt failed, retrying automatically (store-level 2/2)');
+          log(
+            'Psiphon: first attempt failed, retrying automatically (store-level 2/2)',
+          );
         }
       }
       return;
@@ -1846,7 +3534,9 @@ class Store extends ChangeNotifier {
     if (mode == 'warp' && (warpAccount == null || masqueAccount == null)) {
       engine.announce(t('connecting'));
       if (masqueAccount == null) {
-        log('WARP: registering MASQUE identity (HTTP/2 first, HTTP/3 fallback)');
+        log(
+          'WARP: registering MASQUE identity (HTTP/2 first, HTTP/3 fallback)',
+        );
         masqueAccount = await registerMasque(log: log);
         if (masqueAccount != null) log('WARP: MASQUE identity registered');
       }
@@ -1857,7 +3547,9 @@ class Store extends ChangeNotifier {
       }
       save();
       if (warpAccount == null && masqueAccount == null) {
-        engine.failWith('WARP registration failed. The registration service may be filtered on this network; try again or use another mode.');
+        engine.failWith(
+          'WARP registration failed. The registration service may be filtered on this network; try again or use another mode.',
+        );
         return;
       }
     }
@@ -1874,20 +3566,27 @@ class Store extends ChangeNotifier {
       // for disconnects that happen while a refresh is still running.
       final token = _connectToken;
       engine.announce(t('connecting'));
-      log('Smart Connect order: ${providerOrder.where((id) => providerEnabled[id] == true).map(providerById).map((p) => p.name).join(' → ')} (best real delay first, up to 12 configs each)');
+      log(
+        'Smart Connect order: ${providerOrder.where((id) => providerEnabled[id] == true).map(providerById).map((p) => p.name).join(' → ')} (prewarm winner first, up to 3 configs each)',
+      );
       final bundles = buildBundles();
       // v10.1.12: cap raised 5 → 12. With real-delay ranking the
       // best configs go first, but five tries still abandoned a
       // provider whose top configs failed the traffic proof for
       // transient reasons while working ones sat untried.
-      await engine.connectOrdered(bundles, maxTriesPerBundle: 12, refetch: () async {
-        // v34: a connect never refreshes providers. The refetch callback only
-        // rebuilds bundles from the cache (e.g. after a mid-session recovery),
-        // so Smart Connect can no longer hammer provider hosts or stall on
-        // their update limits. Fresh data arrives at app start (after the
-        // 12h/24h interval) or when the user taps Update manually.
-        return buildBundles();
-      });
+      await engine.connectOrdered(
+        bundles,
+        maxTriesPerBundle: 3,
+        fastAuto: true,
+        refetch: () async {
+          // v34: a connect never refreshes providers. The refetch callback only
+          // rebuilds bundles from the cache (e.g. after a mid-session recovery),
+          // so Smart Connect can no longer hammer provider hosts or stall on
+          // their update limits. Fresh data arrives at app start (after the
+          // 12h/24h interval) or when the user taps Update manually.
+          return buildBundles();
+        },
+      );
       if (engine.state.phase == Phase.connected) {
         return;
       }
@@ -1909,13 +3608,20 @@ class Store extends ChangeNotifier {
       log('Smart Connect: CDN failed, trying Psiphon');
       psiphonAttempts++;
       save();
-      await psiphon.configure(egressRegion: psiCountry, upstreamProxy: _upstreamProxy());
+      await psiphon.configure(
+        egressRegion: psiCountry,
+        upstreamProxy: _upstreamProxy(),
+        protocols: extra.effectiveProtocols(),
+        socksPort: extra.psiSocksPort,
+        httpPort: extra.psiHttpPort,
+      );
       await psiphon.connect();
       // Psiphon starts event-driven and keeps trying on its own: wait
       // for it to settle instead of inventing a timeout that would cut
       // a slow tunnel off. Only when Psiphon itself reports failure do
       // we report the final error: no mode connected.
-      while (token == _connectToken && psiphon.state.phase == PsiphonPhase.connecting) {
+      while (token == _connectToken &&
+          psiphon.state.phase == PsiphonPhase.connecting) {
         await Future.delayed(const Duration(seconds: 1));
       }
       if (token != _connectToken) return;
@@ -1926,23 +3632,84 @@ class Store extends ChangeNotifier {
         if (psiMode != 'proxy') await _applyPsiphonLayer();
         return;
       }
-      engine.failWith('No mode connected: providers, CDN and Psiphon all failed. Tap again to retry from the start.');
+      engine.failWith(
+        'No mode connected: providers, CDN and Psiphon all failed. Tap again to retry from the start.',
+      );
       return;
     }
     if (mode == 'auto') {
       engine.announce(t('connecting'));
+      final token = _connectToken;
       final bundles = buildBundles();
-      await engine.connectOrdered(bundles, refetch: () async {
-        return buildBundles();
-      });
+      log(
+        'Automatic: prewarm winner first, max 3 configs per provider, then Psiphon, then WARP',
+      );
+      await engine.connectOrdered(
+        bundles,
+        maxTriesPerBundle: 3,
+        fastAuto: true,
+        refetch: () async {
+          return buildBundles();
+        },
+      );
+      if (engine.state.phase == Phase.connected ||
+          token != _connectToken ||
+          engine.state.phase != Phase.failed)
+        return;
+      log('Automatic: all providers failed, trying Psiphon');
+      psiphonAttempts++;
+      save();
+      await psiphon.configure(
+        egressRegion: psiCountry,
+        upstreamProxy: _upstreamProxy(),
+        protocols: extra.effectiveProtocols(),
+        socksPort: extra.psiSocksPort,
+        httpPort: extra.psiHttpPort,
+      );
+      await psiphon.connect();
+      final psiDeadline = DateTime.now().add(const Duration(seconds: 60));
+      while (token == _connectToken &&
+          psiphon.state.phase == PsiphonPhase.connecting &&
+          DateTime.now().isBefore(psiDeadline)) {
+        await Future.delayed(const Duration(seconds: 1));
+      }
+      if (token != _connectToken) return;
+      if (psiphon.state.phase == PsiphonPhase.connected) {
+        if (psiMode != 'proxy') await _applyPsiphonLayer();
+        return;
+      }
+      if (psiphon.state.phase == PsiphonPhase.connecting) {
+        log('Automatic: Psiphon too slow (60s), moving to WARP');
+        await psiphon.disconnect();
+      }
+      log('Automatic: Psiphon failed, trying WARP');
+      if (warpAccount == null) warpAccount = await registerWarp(log: log);
+      if (masqueAccount == null) masqueAccount = await registerMasque(log: log);
+      save();
+      if (token != _connectToken) return;
+      mode = 'warp';
+      await _prepare();
+      await engine.connect();
+      mode = 'auto';
+      if (engine.state.phase != Phase.connected) {
+        engine.failWith(
+          'Automatic failed: providers, Psiphon and WARP all failed. Tap again to retry.',
+        );
+      }
+      return;
     } else {
       final warpToken = _connectToken;
       await engine.connect();
       // Stage5: WARP all-candidates-failed with a saved WireGuard
       // identity: clear it, re-register exactly once, retry once.
       // Never after a manual disconnect (token guard), never loop.
-      if (mode == 'warp' && engine.state.phase == Phase.failed && warpAccount != null && warpToken == _connectToken) {
-        log('WARP: all candidates failed with saved identity; clearing and re-registering once');
+      if (mode == 'warp' &&
+          engine.state.phase == Phase.failed &&
+          warpAccount != null &&
+          warpToken == _connectToken) {
+        log(
+          'WARP: all candidates failed with saved identity; clearing and re-registering once',
+        );
         warpAccount = null;
         lastWarpLink = '';
         save();
@@ -1976,7 +3743,9 @@ class Store extends ChangeNotifier {
   }
 
   Future<bool> refreshWarpIdentity() async {
-    if (engine.state.phase == Phase.connected || psiphon.state.phase == PsiphonPhase.connected) return false;
+    if (engine.state.phase == Phase.connected ||
+        psiphon.state.phase == PsiphonPhase.connected)
+      return false;
     log('WARP: registering fresh MASQUE and WireGuard identities');
     final masque = await registerMasque(log: log);
     final warp = await registerWarp(log: log);
@@ -1984,12 +3753,16 @@ class Store extends ChangeNotifier {
     if (masque != null) masqueAccount = masque;
     if (warp != null) warpAccount = warp;
     save();
-    log('WARP: fresh identity registered (${masque != null ? 'MASQUE' : 'no MASQUE'}, ${warp != null ? 'WireGuard' : 'no WireGuard'})');
+    log(
+      'WARP: fresh identity registered (${masque != null ? 'MASQUE' : 'no MASQUE'}, ${warp != null ? 'WireGuard' : 'no WireGuard'})',
+    );
     return true;
   }
 
   bool clearWarpIdentity() {
-    if (engine.state.phase == Phase.connected || psiphon.state.phase == PsiphonPhase.connected) return false;
+    if (engine.state.phase == Phase.connected ||
+        psiphon.state.phase == PsiphonPhase.connected)
+      return false;
     warpAccount = null;
     masqueAccount = null;
     save();
@@ -1999,7 +3772,8 @@ class Store extends ChangeNotifier {
 
   // ---------------------------------------------------------------- providers
 
-  ProviderDef providerById(String id) => kProviders.firstWhere((p) => p.id == id);
+  ProviderDef providerById(String id) =>
+      kProviders.firstWhere((p) => p.id == id);
 
   void toggleProvider(String id) {
     // User rule (v1.0.4): ticking or unticking a provider NEVER
@@ -2055,56 +3829,71 @@ class Store extends ChangeNotifier {
     }
     for (final src in p.sources) {
       final c = srcCache[src.url];
-      if (c == null || now - ((c['fetchedAt'] as num?)?.toInt() ?? 0) >= 12 * 3600) return false;
+      if (c == null ||
+          now - ((c['fetchedAt'] as num?)?.toInt() ?? 0) >= 12 * 3600)
+        return false;
     }
     return true;
   }
 
-  Future<void> _refreshSource(ProviderSource src) async {
-    var r = await engine.inspectSub(src.url);
+  Future<String?> _refreshSource(ProviderSource src) async {
+    var r = await engine.inspectSub(src.url, quiet: true);
     if (r == null) {
       // Direct fetch failed. If a tunnel is already active, retry through
       // it: Psiphon's local proxy, or the core's local proxy. This is the
       // only way a host that is unreachable from the user's own network
       // can be fetched at all.
       final psiPort = psiphon.state.httpPort;
-      if (r == null && psiphon.state.phase == PsiphonPhase.connected && psiPort != null && psiPort > 0) {
-        r = await engine.inspectSubViaProxy(src.url, psiPort);
-        if (r != null) log('Refreshed ${Uri.tryParse(src.url)?.host ?? src.url} via the active Psiphon tunnel');
+      if (r == null &&
+          psiphon.state.phase == PsiphonPhase.connected &&
+          psiPort != null &&
+          psiPort > 0) {
+        r = await engine.inspectSubViaProxy(src.url, psiPort, quiet: true);
+        if (r != null)
+          log(
+            'Refreshed ${Uri.tryParse(src.url)?.host ?? src.url} via the active Psiphon tunnel',
+          );
       }
       if (r == null && engine.state.phase == Phase.connected) {
-        r = await engine.inspectSubViaTunnel(src.url);
-        if (r != null) log('Refreshed ${Uri.tryParse(src.url)?.host ?? src.url} via the active tunnel');
+        r = await engine.inspectSubViaTunnel(src.url, quiet: true);
+        if (r != null)
+          log(
+            'Refreshed ${Uri.tryParse(src.url)?.host ?? src.url} via the active tunnel',
+          );
       }
     }
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (r == null) {
-      log('Could not refresh ${Uri.tryParse(src.url)?.host ?? src.url} (kept last known configs)');
-      if (srcCache[src.url] == null) {
-        log('Hint: this host may be unreachable from your network without a VPN. Connect via another provider first, then press Update again - v26 retries via the active tunnel.');
-      }
-      return;
+      // Neutral, coalesced by refreshProvider: kept cache is not an
+      // error, and 8 identical red lines at startup help nobody.
+      return Uri.tryParse(src.url)?.host ?? src.url;
     }
     if ((r['links'] as List).isEmpty) {
       // v10.1.12: HTTP 200 with zero configs (panel error page,
       // expired-sub page) is a failure, not fresh data: keep the
       // last known configs and do not stamp fetchedAt, or the
       // provider zeroes out and blocks retry for 12 hours.
-      log('Could not refresh ${Uri.tryParse(src.url)?.host ?? src.url} (empty response, kept last known configs)');
-      return;
+      return Uri.tryParse(src.url)?.host ?? src.url;
     }
     final info = r['info'] as SubInfo;
     srcCache[src.url] = {
       'label': src.label,
       'links': List<String>.from(r['links']),
       'fetchedAt': now,
-      'total': info.total, 'upload': info.upload, 'download': info.download, 'expire': info.expire, 'known': info.known,
+      'total': info.total,
+      'upload': info.upload,
+      'download': info.download,
+      'expire': info.expire,
+      'known': info.known,
     };
     // v1.0.7: one line per fetched source (host only, never the URL:
     // subscription URLs carry private UUIDs). This is what answers
     // "why does provider X show only N configs": N sources OK vs
     // total, and how many links each one actually returned.
-    log('${Uri.tryParse(src.url)?.host ?? src.url}: ${(r['links'] as List).length} configs');
+    log(
+      '${Uri.tryParse(src.url)?.host ?? src.url}: ${(r['links'] as List).length} configs',
+    );
+    return null;
   }
 
   /// Refreshes a provider's sources, but only if its interval has elapsed
@@ -2120,10 +3909,13 @@ class Store extends ChangeNotifier {
       return;
     }
     final now0 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final stale = force ? p.sources : p.sources.where((src) {
-      final c = srcCache[src.url];
-      return c == null || now0 - ((c['fetchedAt'] as num?)?.toInt() ?? 0) >= 12 * 3600;
-    }).toList();
+    final stale = force
+        ? p.sources
+        : p.sources.where((src) {
+            final c = srcCache[src.url];
+            return c == null ||
+                now0 - ((c['fetchedAt'] as num?)?.toInt() ?? 0) >= 12 * 3600;
+          }).toList();
     if (stale.isEmpty) {
       log('${p.name}: cache still fresh, using it');
       return;
@@ -2135,33 +3927,52 @@ class Store extends ChangeNotifier {
     providerStatus[p.id] = 'loading';
     notifyListeners();
     try {
-    // v1.0.7: fetch in small batches, not one N-way storm: 30
-    // concurrent TLS handshakes to one small host rate-limit and
-    // time out, which is how a provider ends up with only the few
-    // sources that won the race. Then one retry pass for sources
-    // that still have no cache at all (never-succeeded ones only;
-    // a failed source with old data keeps that data by design).
-    Future<void> batch(List<ProviderSource> list) async {
-      for (var i = 0; i < list.length; i += 5) {
-        final end = i + 5 < list.length ? i + 5 : list.length;
-        await Future.wait(list.sublist(i, end).map(_refreshSource));
+      // v1.0.7: fetch in small batches, not one N-way storm: 30
+      // concurrent TLS handshakes to one small host rate-limit and
+      // time out, which is how a provider ends up with only the few
+      // sources that won the race. Then one retry pass for sources
+      // that still have no cache at all (never-succeeded ones only;
+      // a failed source with old data keeps that data by design).
+      final unreachable = <String, int>{};
+      Future<void> batch(List<ProviderSource> list) async {
+        for (var i = 0; i < list.length; i += 5) {
+          final end = i + 5 < list.length ? i + 5 : list.length;
+          for (final host in await Future.wait(
+            list.sublist(i, end).map(_refreshSource),
+          )) {
+            if (host != null) unreachable[host] = (unreachable[host] ?? 0) + 1;
+          }
+        }
       }
-    }
 
-    await batch(stale);
-    final missing = p.sources.where((src) => srcCache[src.url] == null).toList();
-    if (missing.isNotEmpty) {
-      await Future.delayed(const Duration(seconds: 1));
-      await batch(missing);
-    }
-    if (p.id == 'fast') {
-      providerLastRefresh['fast'] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      fastSeal = _sourceKey(p);
-    }
-    providerStatus[p.id] = 'done';
-    save();
-    final ok = p.sources.where((src) => srcCache[src.url] != null).length;
-    log('${p.name}: refreshed, ${providerConfigCount(p.id)} configs from $ok/${p.sources.length} sources');
+      await batch(stale);
+      final missing = p.sources
+          .where((src) => srcCache[src.url] == null)
+          .toList();
+      if (missing.isNotEmpty) {
+        await Future.delayed(const Duration(seconds: 1));
+        await batch(missing);
+      }
+      if (p.id == 'fast') {
+        providerLastRefresh['fast'] =
+            DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        fastSeal = _sourceKey(p);
+      }
+      if (unreachable.isNotEmpty) {
+        final parts = unreachable.entries
+            .map((e) => e.value > 1 ? '${e.key} x${e.value}' : e.key)
+            .join(', ');
+        final total = unreachable.values.fold<int>(0, (a, b) => a + b);
+        log(
+          '${p.name}: $total source(s) unreachable ($parts), kept last known configs',
+        );
+      }
+      providerStatus[p.id] = 'done';
+      save();
+      final ok = p.sources.where((src) => srcCache[src.url] != null).length;
+      log(
+        '${p.name}: refreshed, ${providerConfigCount(p.id)} configs from $ok/${p.sources.length} sources',
+      );
     } catch (e) {
       providerStatus[p.id] = 'error';
       log('${p.name}: refresh failed: $e');
@@ -2179,7 +3990,8 @@ class Store extends ChangeNotifier {
     // host's daily limit.
     for (final id in providerOrder) {
       if (id == 'fast') continue;
-      if (providerEnabled[id] == true) await refreshProvider(providerById(id), force: force);
+      if (providerEnabled[id] == true)
+        await refreshProvider(providerById(id), force: force);
     }
   }
 
@@ -2241,12 +4053,26 @@ class Store extends ChangeNotifier {
   /// bounded, logged, and never overlapping another automatic refresh.
   void _afterConnectRefresh() {
     _autoRefresh(refreshZeroProviders);
-    for (final delay in [const Duration(seconds: 30), const Duration(seconds: 90)]) {
+    for (final delay in [
+      const Duration(seconds: 30),
+      const Duration(seconds: 90),
+    ]) {
       Future.delayed(delay, () {
-        if (engine.state.phase != Phase.connected && psiphon.state.phase != PsiphonPhase.connected) return;
-        final zeros = providerOrder.where((id) => id != 'fast' && providerEnabled[id] == true && providerConfigCount(id) == 0).toList();
+        if (engine.state.phase != Phase.connected &&
+            psiphon.state.phase != PsiphonPhase.connected)
+          return;
+        final zeros = providerOrder
+            .where(
+              (id) =>
+                  id != 'fast' &&
+                  providerEnabled[id] == true &&
+                  providerConfigCount(id) == 0,
+            )
+            .toList();
         if (zeros.isEmpty) return;
-        log('Post-connect refresh: still empty (${zeros.map(providerById).map((p) => p.name).join(', ')}), retrying');
+        log(
+          'Post-connect refresh: still empty (${zeros.map(providerById).map((p) => p.name).join(', ')}), retrying',
+        );
         _autoRefresh(refreshZeroProviders);
       });
     }
@@ -2263,7 +4089,9 @@ class Store extends ChangeNotifier {
       if (providerEnabled[p.id] != true) continue;
       for (final src in p.sources) {
         final c = srcCache[src.url];
-        if (c == null || now - ((c['fetchedAt'] as num?)?.toInt() ?? 0) >= 12 * 3600) return true;
+        if (c == null ||
+            now - ((c['fetchedAt'] as num?)?.toInt() ?? 0) >= 12 * 3600)
+          return true;
       }
     }
     return false;
@@ -2316,7 +4144,11 @@ class Store extends ChangeNotifier {
     if (_prewarming) return;
     _prewarming = true;
     try {
-      bool busy() => testing || (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) || psiphon.state.phase != PsiphonPhase.idle;
+      bool busy() =>
+          testing ||
+          (engine.state.phase != Phase.idle &&
+              engine.state.phase != Phase.failed) ||
+          psiphon.state.phase != PsiphonPhase.idle;
       Future<String?> bestOf(List<String> links, String label) async {
         if (links.isEmpty || busy()) return null;
         final sample = [...links]..shuffle(Random());
@@ -2329,16 +4161,22 @@ class Store extends ChangeNotifier {
             probe[l] = (await probeLink(l)).ms;
           }
         }
+
         await Future.wait(List.generate(16, (_) => w()));
-        final ranked = probe.entries.where((e) => e.value > 0 && e.value != 9000).toList()
-          ..sort((a, b) => a.value.compareTo(b.value));
+        final ranked =
+            probe.entries.where((e) => e.value > 0 && e.value != 9000).toList()
+              ..sort((a, b) => a.value.compareTo(b.value));
         String? best;
         var bestMs = 1 << 30;
         for (final e in ranked.take(6)) {
           if (busy()) return best;
           final parsed = core.parse(e.key);
           if (parsed == null) continue;
-          final ms = await core.delay(parsed.config, testUrl, const Duration(seconds: 8));
+          final ms = await core.delay(
+            parsed.config,
+            testUrl,
+            const Duration(seconds: 8),
+          );
           if (ms == -2) break; // unknown; native queue busy
           if (ms > 0 && ms < bestMs) {
             bestMs = ms;
@@ -2350,7 +4188,10 @@ class Store extends ChangeNotifier {
           }
         }
         best ??= ranked.isEmpty ? null : ranked.first.key;
-        if (best != null) log('Prewarm $label: best ready${bestMs == 1 << 30 ? ' (handshake)' : ' $bestMs ms'}');
+        if (best != null)
+          log(
+            'Prewarm $label: best ready${bestMs == 1 << 30 ? ' (handshake)' : ' $bestMs ms'}',
+          );
         return best;
       }
 
@@ -2411,7 +4252,9 @@ class Store extends ChangeNotifier {
       final t = srcCache[src.url]?['fetchedAt'] as int?;
       if (t != null && (best == null || t < best)) best = t;
     }
-    return best == null ? null : DateTime.fromMillisecondsSinceEpoch(best * 1000);
+    return best == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(best * 1000);
   }
 
   /// Every enabled provider's configs, in priority order, deduplicated within
@@ -2421,13 +4264,13 @@ class Store extends ChangeNotifier {
   // can carry each config's origin subscription. Old caches written
   // before these fields existed read as unknown, never as fake data.
   SubInfo _srcInfo(String url, Map<String, dynamic> c) => SubInfo(
-        url: url,
-        upload: (c['upload'] as num?)?.toInt() ?? 0,
-        download: (c['download'] as num?)?.toInt() ?? 0,
-        total: (c['total'] as num?)?.toInt() ?? 0,
-        expire: (c['expire'] as num?)?.toInt() ?? 0,
-        known: c['known'] == true,
-      );
+    url: url,
+    upload: (c['upload'] as num?)?.toInt() ?? 0,
+    download: (c['download'] as num?)?.toInt() ?? 0,
+    total: (c['total'] as num?)?.toInt() ?? 0,
+    expire: (c['expire'] as num?)?.toInt() ?? 0,
+    known: c['known'] == true,
+  );
 
   List<ProviderBundle> buildBundles() {
     final out = <ProviderBundle>[];
@@ -2447,7 +4290,9 @@ class Store extends ChangeNotifier {
         final info = _srcInfo(src.url, c);
         // v10.1.12: known-expired/exhausted sources contribute
         // nothing instead of dead configs counted as usable.
-        if (info.known && !info.usableAt(DateTime.now().millisecondsSinceEpoch ~/ 1000)) continue;
+        if (info.known &&
+            !info.usableAt(DateTime.now().millisecondsSinceEpoch ~/ 1000))
+          continue;
         for (final l in (c['links'] as List)) {
           final link = l as String;
           if (seen.add(link)) {
@@ -2460,12 +4305,23 @@ class Store extends ChangeNotifier {
       // not trusted first; fresh winners still fail over to the
       // next candidate immediately if they stopped carrying
       // traffic (connect loop never sticks on one config).
-      final bestFresh = DateTime.now().millisecondsSinceEpoch ~/ 1000 - (bestAt[id] ?? 0) < 2 * 3600;
+      final bestFresh =
+          DateTime.now().millisecondsSinceEpoch ~/ 1000 - (bestAt[id] ?? 0) <
+          2 * 3600;
       final best = bestFresh ? bestByProvider[id] : null;
       if (best != null && links.remove(best)) links.insert(0, best);
-      if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links, origin));
+      if (links.isNotEmpty)
+        out.add(
+          ProviderBundle(
+            p.id,
+            p.name,
+            links,
+            origin,
+            (best != null && links.contains(best)) ? best : null,
+          ),
+        );
     }
-    // Strict user-visible provider order (Fast, Update, ...):
+    // Strict user-visible provider order:
     // no last-good jumping; only best-in-provider goes first.
     return out;
   }
@@ -2501,19 +4357,26 @@ class Store extends ChangeNotifier {
           }
         }
       }
-      if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links, origin));
+      if (links.isNotEmpty)
+        out.add(ProviderBundle(p.id, p.name, links, origin));
     }
     return out;
   }
 
   Future<void> _prepare() async {
     final e = engine;
-    var blocked = bypass.split(RegExp(r'[\s,]+')).where((x) => x.contains('.')).toList();
+    var blocked = bypass
+        .split(RegExp(r'[\s,]+'))
+        .where((x) => x.contains('.'))
+        .toList();
     if (connType == 'vpn') {
       if (appMode == 'except') blocked = {...blocked, ...appSet}.toList();
       if (appMode == 'only') {
         final all = await loadApps();
-        blocked = all.map((a) => a.pkg).where((x) => !appSet.contains(x)).toList();
+        blocked = all
+            .map((a) => a.pkg)
+            .where((x) => !appSet.contains(x))
+            .toList();
       }
     }
     // v10.1.3: the app itself always bypasses its own tunnel, exactly
@@ -2536,6 +4399,10 @@ class Store extends ChangeNotifier {
     e.iranDirect = iranDirect;
     e.dnsMode = dnsMode;
     e.blockQuic = blockQuic;
+    e.blockAds = extra.blockAds;
+    e.blockMalicious = extra.blockMalicious;
+    e.geoExtReady = extra.geoReady;
+    e.customDns = extra.customDns;
     e.autoFailover = autoFailover;
     e.coreLogLevel = coreLogLevel;
     e.echConfig = echConfig;
@@ -2565,7 +4432,10 @@ class Store extends ChangeNotifier {
         e.directLinks = cdn.isNotEmpty ? cdn : all.where(isTlsLink).toList();
         e.linkFilter = (_) => true;
         e.fallbackFilter = null;
-        if (e.directLinks.isEmpty) log('CDN mode: no provider configs available either — add a provider or CDN configs first');
+        if (e.directLinks.isEmpty)
+          log(
+            'CDN mode: no provider configs available either — add a provider or CDN configs first',
+          );
       }
       e.keepOriginal = cleanIp.isNotEmpty || frontHost.isNotEmpty;
       e.transform = (l) => applyFronting(l, ip: cleanIp, host: frontHost);
@@ -2592,8 +4462,12 @@ class Store extends ChangeNotifier {
       e.transform = (l) => l;
     } else if (mode == 'personal') {
       e.fallbackFilter = null;
-      e.poolUrls = single != null ? [] : (activeSub != null ? [activeSub!] : [...mySubs]);
-      e.directLinks = single != null ? [single!] : (activeSub != null ? [] : [...personalLinks]);
+      e.poolUrls = single != null
+          ? []
+          : (activeSub != null ? [activeSub!] : [...mySubs]);
+      e.directLinks = single != null
+          ? [single!]
+          : (activeSub != null ? [] : [...personalLinks]);
       e.linkFilter = (_) => true;
       e.keepOriginal = false;
       e.transform = (l) => l;
@@ -2615,15 +4489,21 @@ class Store extends ChangeNotifier {
     final subSeen = mySubs.toSet();
     // v10.1.9: one extractor for every entry point, so a
     // comma-separated, labelled or prose-mixed block yields
-    // every sub URL instead of one broken token.
-    for (final u in extractSubUrls(text)) {
+    // every sub URL instead of one broken token. A Telegram
+    // proxy link is an https URL too, but it is a proxy, never
+    // a subscription.
+    for (final u in extractSubUrls(
+      text,
+    ).where((u) => parseTgProxyLink(u) == null)) {
       if (subSeen.add(u)) {
         mySubs.add(u);
         subs++;
       }
     }
     final linkSeen = myLinks.toSet();
-    final links = text.length > 20000 ? await compute(extractConfigLinks, text) : extractConfigLinks(text);
+    final links = text.length > 20000
+        ? await compute(extractConfigLinks, text)
+        : extractConfigLinks(text);
     var linkAdded = 0;
     for (final l in links) {
       if (linkSeen.add(l)) {
@@ -2632,8 +4512,20 @@ class Store extends ChangeNotifier {
       }
     }
     final jsonAdded = _addJsonLinks(text, linkSeen);
+    // Share links (chain/json/bundle/psiphon/Telegram proxy)
+    // import through the same pipeline as pasting.
+    final share = importShareText(text, saveAfter: false);
+    var routingApplied = 0;
+    for (final link in extractRoutingLinks(text)) {
+      final profile = decodeRoutingLink(link);
+      if (profile != null) {
+        applyRoutingProfile(profile);
+        routingApplied = 1;
+      }
+    }
     save();
-    return '${linkAdded + jsonAdded}/${links.length - linkAdded}/$subs';
+    final extra = share.tg + (share.psiphon ? 1 : 0) + routingApplied;
+    return '${linkAdded + jsonAdded + share.configs}/${links.length - linkAdded}/$subs${extra > 0 ? '/+$extra' : ''}';
   }
 
   /// v10.1.7: shared by paste and file import — adds a pasted
@@ -2661,14 +4553,19 @@ class Store extends ChangeNotifier {
   Future<String> addText(String text) async {
     var c = 0, s = 0;
     final subSeen = mySubs.toSet();
-    for (final u in extractSubUrls(text)) {
+    // Telegram proxy links are https URLs but never subscriptions.
+    for (final u in extractSubUrls(
+      text,
+    ).where((u) => parseTgProxyLink(u) == null)) {
       if (subSeen.add(u)) {
         mySubs.add(u);
         s++;
       }
     }
     // Parsing a large pasted body (1000+ lines) off the UI isolate keeps the app responsive.
-    var links = text.length > 20000 ? await compute(extractLinks, text) : extractLinks(text);
+    var links = text.length > 20000
+        ? await compute(extractLinks, text)
+        : extractLinks(text);
     // Whole-body base64 is decoded by extractLinks, but links not
     // at a line start (comma-separated, labelled) are missed there.
     if (links.isEmpty) links = extractConfigLinks(text);
@@ -2680,11 +4577,25 @@ class Store extends ChangeNotifier {
       }
     }
     c += _addJsonLinks(text, linkSeen);
+    // Share links (chain/json/bundle/psiphon/Telegram proxy)
+    // import through the same pipeline as the Share links page.
+    final share = importShareText(text, saveAfter: false);
+    c += share.configs;
+    var routingApplied = 0;
+    for (final link in extractRoutingLinks(text)) {
+      final profile = decodeRoutingLink(link);
+      if (profile != null) {
+        applyRoutingProfile(profile);
+        routingApplied = 1;
+      }
+    }
     save();
-    return '$c / $s';
+    final extra = share.tg + (share.psiphon ? 1 : 0) + routingApplied;
+    return extra > 0 ? '$c / $s / +$extra' : '$c / $s';
   }
 
-  String subText(Iterable<String> links) => base64.encode(utf8.encode(links.join('\n')));
+  String subText(Iterable<String> links) =>
+      base64.encode(utf8.encode(links.join('\n')));
 
   /// v10.1.7: raw TCP reachability of a pasted JSON config's
   /// server, in ms, or -1 when it cannot be reached. This is
@@ -2697,7 +4608,11 @@ class Store extends ChangeNotifier {
     if (hp == null) return -1;
     final sw = Stopwatch()..start();
     try {
-      final s = await Socket.connect(hp.host, hp.port, timeout: const Duration(seconds: 3));
+      final s = await Socket.connect(
+        hp.host,
+        hp.port,
+        timeout: const Duration(seconds: 3),
+      );
       s.destroy();
       return sw.elapsedMilliseconds;
     } catch (_) {
@@ -2710,7 +4625,12 @@ class Store extends ChangeNotifier {
     // A real test needs the core, so it cannot run while a connection
     // (or another connect attempt) is using it; refusing here avoids
     // marking good configs as failed just because the core was busy.
-    if (engine.state.phase == Phase.connected || engine.state.phase == Phase.searching || engine.state.phase == Phase.testing || engine.state.phase == Phase.connecting || engine.state.phase == Phase.switching || engine.testingReal) {
+    if (engine.state.phase == Phase.connected ||
+        engine.state.phase == Phase.searching ||
+        engine.state.phase == Phase.testing ||
+        engine.state.phase == Phase.connecting ||
+        engine.state.phase == Phase.switching ||
+        engine.testingReal) {
       log('Real test skipped: disconnect first, so the test core can run');
       return;
     }
@@ -2747,7 +4667,8 @@ class Store extends ChangeNotifier {
         }
         pingDone++;
         final now = DateTime.now();
-        if (pingDone == pingTotal || now.difference(lastUi).inMilliseconds > 180) {
+        if (pingDone == pingTotal ||
+            now.difference(lastUi).inMilliseconds > 180) {
           lastUi = now;
           notifyListeners();
         }
@@ -2774,7 +4695,8 @@ class Store extends ChangeNotifier {
     // delay. The displayed ping is now always the real delay
     // through the tunnel, never the handshake time. Reachable
     // configs go first so good results land early.
-    final ordered = [...links]..sort((a, b) {
+    final ordered = [...links]
+      ..sort((a, b) {
         final pa = probe[a] ?? -1, pb = probe[b] ?? -1;
         final ra = pa > 0 && pa != 9000, rb = pb > 0 && pb != 9000;
         if (ra != rb) return ra ? -1 : 1;
@@ -2798,7 +4720,9 @@ class Store extends ChangeNotifier {
     DateTime lastUi2 = DateTime.now();
     Future<void> delayWorker() async {
       while (idx < ordered.length && !_pingCancel) {
-        if (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) return;
+        if (engine.state.phase != Phase.idle &&
+            engine.state.phase != Phase.failed)
+          return;
         final l = ordered[idx++];
         final pr = probe[l] ?? -1;
         var ms = -1;
@@ -2812,7 +4736,11 @@ class Store extends ChangeNotifier {
         } else {
           final p = core.parse(l);
           if (p != null) {
-            ms = await core.delay(p.config, testUrl, const Duration(seconds: 12));
+            ms = await core.delay(
+              p.config,
+              testUrl,
+              const Duration(seconds: 12),
+            );
             tested = true;
           }
         }
@@ -2822,7 +4750,9 @@ class Store extends ChangeNotifier {
           // native delay queue is still busy with this job.
           pings.remove(l);
           trafficFailed.remove(l);
-          log('Real test stopped: delay test timed out on ${core.parse(l)?.remark ?? 'a config'}; result unknown, not marked failed');
+          log(
+            'Real test stopped: delay test timed out on ${core.parse(l)?.remark ?? 'a config'}; result unknown, not marked failed',
+          );
           pingDone++;
           notifyListeners();
           _pingCancel = true;
@@ -2841,7 +4771,8 @@ class Store extends ChangeNotifier {
         }
         pingDone++;
         final now = DateTime.now();
-        if (pingDone == pingTotal || now.difference(lastUi2).inMilliseconds > 180) {
+        if (pingDone == pingTotal ||
+            now.difference(lastUi2).inMilliseconds > 180) {
           lastUi2 = now;
           notifyListeners();
         }
@@ -2852,9 +4783,11 @@ class Store extends ChangeNotifier {
     if (failed > 0 || verified > 0) save();
     testing = false;
     notifyListeners();
-    log(_pingCancel
-        ? 'Real test cancelled: $verified verified, $failed failed traffic'
-        : 'Real test finished: $verified verified, $failed failed traffic');
+    log(
+      _pingCancel
+          ? 'Real test cancelled: $verified verified, $failed failed traffic'
+          : 'Real test finished: $verified verified, $failed failed traffic',
+    );
   }
 
   Future<void> refreshSubs() async {
@@ -2875,7 +4808,9 @@ class Store extends ChangeNotifier {
     var r = await engine.inspectSub(u, lenientTls: true);
     if (r == null) {
       final psiPort = psiphon.state.httpPort;
-      if (psiphon.state.phase == PsiphonPhase.connected && psiPort != null && psiPort > 0) {
+      if (psiphon.state.phase == PsiphonPhase.connected &&
+          psiPort != null &&
+          psiPort > 0) {
         r = await engine.inspectSubViaProxy(u, psiPort);
       }
     }
@@ -2892,12 +4827,20 @@ class Store extends ChangeNotifier {
       final freshSet = fresh.toSet();
       final old = subLinks[u] ?? [];
       final oldSet = old.toSet();
-      subLinks[u] = [...old.where(freshSet.contains), ...fresh.where((l) => !oldSet.contains(l))];
-      subFirst.putIfAbsent(u, () => DateTime.now().millisecondsSinceEpoch ~/ 1000);
+      subLinks[u] = [
+        ...old.where(freshSet.contains),
+        ...fresh.where((l) => !oldSet.contains(l)),
+      ];
+      subFirst.putIfAbsent(
+        u,
+        () => DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
       save();
     } else {
       subError[u] = 'refresh failed';
-      log('Subscription refresh failed, kept last known configs: ${Uri.tryParse(u)?.host ?? ''}');
+      log(
+        'Subscription refresh failed, kept last known configs: ${Uri.tryParse(u)?.host ?? ''}',
+      );
     }
     notifyListeners();
   }
@@ -2943,29 +4886,37 @@ class Store extends ChangeNotifier {
     }
     save();
   }
+
   void removeFavorite(String l) {
     favorites.remove(l);
     save();
   }
+
   void clearFavorites() {
     favorites.clear();
     save();
   }
+
   Future<void> testFavorites() async {
     await testPings(favorites);
     if (autoSortAfterTest) sortFavorites();
   }
+
   void sortFavorites() {
     _stableSort(favorites);
     save();
   }
+
   void deleteInvalidFavorites() {
-    final dead = favorites.where((l) => pings[l] == -1 || trafficFailed.contains(l)).toList();
+    final dead = favorites
+        .where((l) => pings[l] == -1 || trafficFailed.contains(l))
+        .toList();
     for (final l in dead) {
       forgetLink(l);
     }
     save();
   }
+
   void connectFavorite(String l) => connectLink(l);
 
   void addSpeedResult(SpeedResult r, String modeLabel) {
@@ -2982,6 +4933,7 @@ class Store extends ChangeNotifier {
     if (speedHistory.length > 50) speedHistory = speedHistory.sublist(0, 50);
     save();
   }
+
   void clearSpeedHistory() {
     speedHistory.clear();
     save();
@@ -2995,10 +4947,13 @@ class Store extends ChangeNotifier {
   // v10.1.12: delete-invalid acts on the subset that has a
   // verdict; one untested/new config no longer blocks it, and
   // persisted trafficFailed verdicts count after a restart.
-  bool tested(List<String> l) => l.any((x) => pings.containsKey(x) || trafficFailed.contains(x));
+  bool tested(List<String> l) =>
+      l.any((x) => pings.containsKey(x) || trafficFailed.contains(x));
 
   void deleteInvalidMy() {
-    final dead = myLinks.where((l) => pings[l] == -1 || trafficFailed.contains(l)).toList();
+    final dead = myLinks
+        .where((l) => pings[l] == -1 || trafficFailed.contains(l))
+        .toList();
     myLinks.removeWhere(dead.contains);
     for (final l in dead) {
       forgetLink(l);
@@ -3069,12 +5024,14 @@ class Store extends ChangeNotifier {
     // see the real outcome instead of a stale state.
     final gen = ++_linkGen;
     mode = 'personal';
-    connectedViaTab = viaTab;
+    connectedViaTab = normalizeViaTab(viaTab);
     single = l;
     activeSub = subUrl;
     save();
     go(0);
-    if ((engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) || psiphon.state.phase != PsiphonPhase.idle) {
+    if ((engine.state.phase != Phase.idle &&
+            engine.state.phase != Phase.failed) ||
+        psiphon.state.phase != PsiphonPhase.idle) {
       await disconnectAll();
     }
     if (gen != _linkGen) return;
@@ -3089,29 +5046,43 @@ class Store extends ChangeNotifier {
   /// not a chat-side probe filter — tests the pool (its probe
   /// still attempts configs the handshake probe could not reach)
   /// and tries providers in order with priority handling.
-  Future<bool> connectAutoBundles(List<ProviderBundle> bundles, {bool keepBad = false}) async {
+  Future<bool> connectAutoBundles(
+    List<ProviderBundle> bundles, {
+    bool keepBad = false,
+  }) async {
     mode = 'auto';
     save();
     engine.announce(t('connecting'));
     await _prepare();
-    await engine.connectOrdered(bundles, refetch: () async => bundles, keepBad: keepBad);
+    await engine.connectOrdered(
+      bundles,
+      refetch: () async => bundles,
+      keepBad: keepBad,
+    );
     return engine.state.phase == Phase.connected;
   }
 
   Future<bool> connectChain(String entryLink, String exitLink) async {
-    final a = core.parse(entryLink);
-    final b = core.parse(exitLink);
+    // configJsonOf also reads internal 'json:' configs, so a
+    // saved JSON/chain config can be a hop too.
+    final a = configJsonOf(entryLink);
+    final b = configJsonOf(exitLink);
     if (a == null || b == null) return false;
-    final cfg = buildChainConfig(a.config, b.config);
+    final cfg = buildChainConfig(a, b);
     if (cfg == null) return false;
-    log('Chain: ${a.remark} -> ${b.remark}');
-    await connectLink('json:${base64Url.encode(utf8.encode(cfg))}', viaTab: 3);
+    log(
+      'Chain: ${core.parse(entryLink)?.remark ?? 'JSON'} -> ${core.parse(exitLink)?.remark ?? 'JSON'}',
+    );
+    await connectLink(
+      'json:${base64Url.encode(utf8.encode(cfg))}',
+      viaTab: kTabTools,
+    );
     return engine.state.phase == Phase.connected;
   }
 
   void connectSub(String u) {
     mode = 'personal';
-    connectedViaTab = 2;
+    connectedViaTab = kTabServers;
     activeSub = u;
     single = null;
     save();
@@ -3130,15 +5101,19 @@ class Store extends ChangeNotifier {
   /// reconnecting to the next link.
   Future<void> connectSubOrdered(String u) async {
     final links = [...(subLinks[u] ?? [])];
-    final bestFresh = DateTime.now().millisecondsSinceEpoch ~/ 1000 - (bestAt[u] ?? 0) < 2 * 3600;
+    final bestFresh =
+        DateTime.now().millisecondsSinceEpoch ~/ 1000 - (bestAt[u] ?? 0) <
+        2 * 3600;
     final bestSub = bestFresh ? bestBySub[u] : null;
     if (bestSub != null && links.remove(bestSub)) links.insert(0, bestSub);
     for (final l in links) {
-      if (engine.state.phase == Phase.connected || psiphon.state.phase == PsiphonPhase.connected) return;
+      if (engine.state.phase == Phase.connected ||
+          psiphon.state.phase == PsiphonPhase.connected)
+        return;
       // connectLink now awaits the real outcome; the old
       // firstWhere waiter could match the previous attempt's
       // stale failed state and skip configs untested.
-      await connectLink(l, viaTab: 2, subUrl: u);
+      await connectLink(l, viaTab: kTabServers, subUrl: u);
       if (engine.state.phase == Phase.connected) return;
       if (engine.state.phase == Phase.idle) return; // user cancelled
     }
@@ -3160,40 +5135,42 @@ class Store extends ChangeNotifier {
   }
 
   static const hostPresets = [
-    'speed.cloudflare.com', 'www.cloudflare.com', 'cdnjs.cloudflare.com', 'developers.cloudflare.com',
-    'dash.cloudflare.com', 'blog.cloudflare.com', 'workers.cloudflare.com', 'pages.cloudflare.com',
-    'one.one.one.one', 'www.speedtest.net', 'discord.com', 'canva.com', 'www.shopify.com', 'medium.com',
-    'www.udemy.com', 'zula.ir', 'gitlab.com', 'www.digitalocean.com', 'nodejs.org', 'www.fiverr.com',
-    // v1.0.7: the user's own list (verbatim spellings, deduplicated
-    // against the 20 above). The finder tests them exactly like the
-    // presets: only hosts that answer Cloudflare's trace page pass,
-    // which is what makes a host usable as a fronting SNI.
-    'netlify.com', 'helm.sh', 'keda.sh', 'rook.io', 'istio.io', 'cilium.io', 'vuejs.org', 'nuxt.com',
-    'nuxr.com', 'vitejs.dev', 'smashingmagazine.com', 'fluxcd.io', 'harbor.io', 'calico.org', 'linkerd.io',
-    'openebs.io', 'tekton.dev', 'longhorn.io', 'blog.helm.sh', 'docs.helm.sh', 'crossplane.io', 'kubernetes.io',
-    'kubebuilder.io', 'letsencrypt.org', 'kind.sigs.k8s.io', 'kops.sigs.k8s.io', 'krew.sigs.k8s.io',
-    'kwok.sigs.k8s.io', 'kqueue.sigs.k8s.io', 'jobsets.sigs.k8s.io', 'kaniko.sigs.k8s.io', 'minikube.sigs.k8s.io',
-    'operatorframework.io', 'container.sigs.k8s.io', 'kustomize.sigs.k8s.io', 'argo-cd.readthedocs.io',
-    'cluster-api.sigs.k8s.io', 'descheduler.sigs.k8s.io', 'gateway-api.sigs.k8s.io', 'external-dns.sigs.k8s.io',
-    'service-apis.sigs.k8s.io', 'image-builder.sigs.k8s.io', 'kubectl.docs.kubernetes.io', 'metrics-server.sigs.k8s.io',
-    'scheduler-plugins.sigs.k8s.io', 'controller-runtime.sigs.k8s.io', 'prometheus-operator.sigs.k8s.io',
-    'node-feature-discovery.sigs.k8s.io', 'hierarchical-namespaces.sigs.k8s.io', 'secrets-store-csi-driver.sigs.k8s.io',
-    'security-profiles-operator.sigs.k8s.io', 'chatgpt.com', 'vercel.com', 'static.cloudflareinsights.com',
-    'sourceforge.net', 'a.fsdn.com', 'npmjs.com', 'e7.c.lencr.org', 'cdnjs.com', 'creativecommons.org',
-    'jsdelivr.com', 'phpbb.com', 'codepen.io', 'google.com', 'translate.google.com', 'gmail.com', 'github.com',
-    'coingecko.cfd', 'store.steampowered.com', 'apple.com', 'chat.deepseek.com', 'wikipedia.org', 'play.google.com',
-    'whatsapp.com', 'playstation.com', 'xbox.com', 'microsoft.com', 'fastly.com', 'www.hcaptcha.com',
-    'sciencedirect.com', 'code.visualstudio.com', 'youtube.com', 'facebook.com', 'instagram.com', 'twitter.com',
-    'amazon.com', 'yahoo.com', 'tiktok.com', 'reddit.com', 'linkedin.com', 'netflix.com', 'bing.com',
-    'office.com', 'live.com', 'twitch.tv', 'pinterest.com', 'stackoverflow.com', 'spotify.com', 'paypal.com',
-    'ebay.com', 'cnn.com', 'bbc.com', 'nytimes.com', 'weather.com', 'zoom.us', 'dropbox.com', 'adobe.com',
-    'wordpress.com', 'blogger.com', 'tumblr.com', 'imgur.com', 'quora.com', 'cloudflare.com', 'salesforce.com',
-    'shopify.com', 'etsy.com', 'glassdoor.com', 'monster.com', 'upwork.com', 'fiverr.com', 'freelancer.com',
-    'coursera.org', 'udemy.com', 'khanacademy.org', 'edx.org', 'duolingo.com', 'figma.com', 'asana.com',
-    'slack.com', 'atlassian.com', 'jira.com', 'bitbucket.org', 'heroku.com', 'aws.amazon.com', 'cloud.google.com',
-    'azure.microsoft.com', 'intel.com', 'nvidia.com', 'amd.com', 'x.com', 'threads.net', 'snapchat.com',
-    'telegram.org', 'viber.com', 'wechat.com', 'line.me', 'skype.com', 'signal.org', 'mastodon.social',
-    'bluesky.social', 'deviantart.com', 'behance.net', 'dribbble.com', 'artstation.com', 'pnpm.io', 'cert-manager.io',
+    // Audited 2026-12-22: only Cloudflare-fronted hosts (cf-ray /
+    // CF DNS verified where VM network allowed; in-app probe on the
+    // user's operator remains the decider). Removed 176->76: dead
+    // sigs.k8s.io subdomains and non-Cloudflare big-tech hosts that
+    // can never answer a fronting probe. Added verified AI hosts.
+    'speed.cloudflare.com',
+    'www.cloudflare.com',
+    'cdnjs.cloudflare.com',
+    'developers.cloudflare.com',
+    'dash.cloudflare.com',
+    'blog.cloudflare.com',
+    'workers.cloudflare.com',
+    'pages.cloudflare.com',
+    'one.one.one.one',
+    'cloudflare.com',
+    'static.cloudflareinsights.com',
+    'discord.com',
+    'canva.com', 'medium.com', 'gitlab.com', 'nodejs.org',
+    'chatgpt.com', 'openai.com', 'claude.ai', 'anthropic.com',
+    'perplexity.ai', 'notion.so', 'linear.app', 'npmjs.com',
+    'cdn.jsdelivr.net', 'codepen.io', 'signal.org', 'shopify.com',
+    'www.shopify.com', 'udemy.com', 'sourceforge.net', 'creativecommons.org',
+    'phpbb.com', 'artstation.com', 'www.speedtest.net', 'www.digitalocean.com',
+    'www.fiverr.com', 'fiverr.com', 'netlify.com', 'helm.sh',
+    'vuejs.org', 'nuxt.com', 'vitejs.dev', 'kubernetes.io',
+    'letsencrypt.org', 'e7.c.lencr.org', 'cdnjs.com', 'jsdelivr.com',
+    'coingecko.cfd',
+    'chat.deepseek.com',
+    'www.hcaptcha.com',
+    'sciencedirect.com',
+    'stackoverflow.com', 'etsy.com', 'glassdoor.com', 'upwork.com',
+    'coursera.org', 'khanacademy.org', 'edx.org', 'duolingo.com',
+    'figma.com', 'asana.com', 'slack.com', 'mastodon.social',
+    'bluesky.social', 'deviantart.com', 'behance.net', 'dribbble.com',
+    'pnpm.io', 'cert-manager.io', 'smashingmagazine.com', 'istio.io',
+    'cilium.io', 'linkerd.io', 'tekton.dev', 'crossplane.io',
   ];
 
   /// Presets + user-imported hosts, deduplicated (case-insensitive).
@@ -3214,8 +5191,14 @@ class Store extends ChangeNotifier {
     var added = 0;
     final known = allHosts.map((h) => h.toLowerCase()).toSet();
     for (final raw in text.split(RegExp(r'[\s,;]+'))) {
-      final h = raw.trim().toLowerCase().replaceAll(RegExp(r'^https?://'), '').split('/').first;
-      if (h.isEmpty || !h.contains('.') || h.contains(' ') || h.contains(':')) continue;
+      final h = raw
+          .trim()
+          .toLowerCase()
+          .replaceAll(RegExp(r'^https?://'), '')
+          .split('/')
+          .first;
+      if (h.isEmpty || !h.contains('.') || h.contains(' ') || h.contains(':'))
+        continue;
       if (known.add(h)) {
         userHosts.add(h);
         added++;
@@ -3243,7 +5226,10 @@ class Store extends ChangeNotifier {
         final h = hosts[i++];
         var ms = -1;
         for (var k = 0; k < 3 && ms < 0; k++) {
-          final r = await probeIp(k == 0 ? ip : randomIpIn('104.16.0.0/13', rng), h);
+          final r = await probeIp(
+            k == 0 ? ip : randomIpIn('104.16.0.0/13', rng),
+            h,
+          );
           if (r != null) ms = r.ms;
         }
         hostMs[h] = ms;
@@ -3253,9 +5239,12 @@ class Store extends ChangeNotifier {
 
     await Future.wait(List.generate(4, (_) => worker()));
     hostTesting = false;
-    final ok = hostMs.entries.where((e) => e.value > 0).toList()..sort((a, b) => a.value.compareTo(b.value));
+    final ok = hostMs.entries.where((e) => e.value > 0).toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
     if (ok.isNotEmpty) frontHost = ok.first.key;
-    log('Host finder: ${ok.length}/${hosts.length} hosts work${ok.isEmpty ? '' : ', best ${ok.first.key} (${ok.first.value} ms)'}');
+    log(
+      'Host finder: ${ok.length}/${hosts.length} hosts work${ok.isEmpty ? '' : ', best ${ok.first.key} (${ok.first.value} ms)'}',
+    );
     save();
   }
 
@@ -3292,8 +5281,8 @@ class Store extends ChangeNotifier {
   String get aiKey => aiApiKey.trim().isNotEmpty
       ? aiApiKey.trim()
       : aiRemoteKey.isNotEmpty
-          ? aiRemoteKey
-          : _bakedAiKey();
+      ? aiRemoteKey
+      : _bakedAiKey();
   String get aiBase => aiRemoteBase.isNotEmpty ? aiRemoteBase : bakedAiBase;
   String get aiModelEff => aiRemoteModel.isNotEmpty ? aiRemoteModel : aiModel;
   bool get aiReady => aiKey.isNotEmpty;
@@ -3324,7 +5313,8 @@ class Store extends ChangeNotifier {
   }
 
   String get gonkaBase => bakedGonkaBase;
-  String get gonkaKey => gonkaApiKey.trim().isNotEmpty ? gonkaApiKey.trim() : _bakedGonkaKey();
+  String get gonkaKey =>
+      gonkaApiKey.trim().isNotEmpty ? gonkaApiKey.trim() : _bakedGonkaKey();
   bool get gonkaReady => gonkaKey.isNotEmpty;
 
   static String _bakedCfAccountId() {
@@ -3353,7 +5343,8 @@ class Store extends ChangeNotifier {
   /// Baked values come from the CF_ACCOUNT_ID / CF_API_KEY repo
   /// secrets, so the provider works with no manual entry.
   String get cfBase => cfBaseFromAccountId(
-      cfAccountId.trim().isNotEmpty ? cfAccountId.trim() : _bakedCfAccountId());
+    cfAccountId.trim().isNotEmpty ? cfAccountId.trim() : _bakedCfAccountId(),
+  );
   String get cfKey =>
       cfApiKey.trim().isNotEmpty ? cfApiKey.trim() : _bakedCfKey();
   bool get cfReady => cfBase.isNotEmpty && cfKey.isNotEmpty;
@@ -3364,8 +5355,8 @@ class Store extends ChangeNotifier {
   String get aiChatModel => aiProvider == 'cf'
       ? (cfReady ? cfModel : aiModelEff)
       : aiProvider == 'gonka'
-          ? gonkaModel
-          : (aiProvider == 'custom' && customReady ? customModel : aiModelEff);
+      ? gonkaModel
+      : (aiProvider == 'custom' && customReady ? customModel : aiModelEff);
   Map<String, dynamic>? get customProvider {
     if (customName.isEmpty) return null;
     for (final p in customProviders) {
@@ -3373,9 +5364,12 @@ class Store extends ChangeNotifier {
     }
     return null;
   }
-  String get customBase => (customProvider?['base'] as String? ?? '').replaceAll(RegExp(r'/+$'), '');
+
+  String get customBase =>
+      (customProvider?['base'] as String? ?? '').replaceAll(RegExp(r'/+$'), '');
   String get customKey => (customProvider?['key'] as String? ?? '');
-  bool get customReady => customProvider != null && customKey.isNotEmpty && customModel.isNotEmpty;
+  bool get customReady =>
+      customProvider != null && customKey.isNotEmpty && customModel.isNotEmpty;
 
   /// Fetches the remote AI config JSON once (called when AI work
   /// starts, and from the manual refresh button). Accepted fields
@@ -3422,8 +5416,10 @@ class Store extends ChangeNotifier {
         changed = true;
       }
       save();
-      log('AI remote config: ${changed ? 'updated' : 'unchanged'}'
-          '${aiRemoteModel.isNotEmpty ? ' (model $aiRemoteModel)' : ''}');
+      log(
+        'AI remote config: ${changed ? 'updated' : 'unchanged'}'
+        '${aiRemoteModel.isNotEmpty ? ' (model $aiRemoteModel)' : ''}',
+      );
       return t('airemoteok');
     } on TimeoutException {
       return '${t('airemotefail')}: timed out';
@@ -3446,7 +5442,8 @@ class Store extends ChangeNotifier {
     if (!engOn && !psiOn) return t('sharenotconn');
     final relay = ShareRelay();
     final coreCands = <int>[10808, 10807];
-    if (engOn && engine.localProxyPort != null) coreCands.add(engine.localProxyPort!);
+    if (engOn && engine.localProxyPort != null)
+      coreCands.add(engine.localProxyPort!);
     final target = await relay.detectTarget(
       psiphonSocks: psiOn ? psiphon.state.socksPort : null,
       coreCandidates: coreCands,
@@ -3455,15 +5452,25 @@ class Store extends ChangeNotifier {
     // v10.1.12: fresh credentials per share session.
     final r = Random.secure();
     shareUser = 'v2rayag';
-    sharePass = List.generate(8, (_) => 'abcdefghjkmnpqrstuvwxyz23456789'[r.nextInt(31)]).join();
+    sharePass = List.generate(
+      8,
+      (_) => 'abcdefghjkmnpqrstuvwxyz23456789'[r.nextInt(31)],
+    ).join();
     try {
-      await relay.start(listenPort: sharePort, targetPort: target.port, user: shareUser, pass: sharePass);
+      await relay.start(
+        listenPort: sharePort,
+        targetPort: target.port,
+        user: shareUser,
+        pass: sharePass,
+      );
     } catch (e) {
       return '${t('sharefailed')} $e';
     }
     shareRelay = relay;
     sharePort = relay.port;
-    log('Share VPN: SOCKS5 relay ${relay.lanIps.join(', ')}:${relay.port} -> 127.0.0.1:${target.port} (${target.source})');
+    log(
+      'Share VPN: SOCKS5 relay ${relay.lanIps.join(', ')}:${relay.port} -> 127.0.0.1:${target.port} (${target.source})',
+    );
     save();
     notifyListeners();
     return '';
@@ -3483,12 +5490,19 @@ class Store extends ChangeNotifier {
   /// session is a plain socks:// single config in Personal mode, so
   /// it goes through the same plugin start + traffic-proof verify
   /// as any other config, and disconnects with disconnectAll.
-  Future<void> connectSharedProxy(String host, int port, {String user = '', String pass = ''}) async {
+  Future<void> connectSharedProxy(
+    String host,
+    int port, {
+    String user = '',
+    String pass = '',
+  }) async {
     sharedProxyHost = host;
     sharedProxyPort = port;
     sharedProxyUser = user;
     sharedProxyPass = pass;
-    final auth = user.isEmpty ? '' : '${Uri.encodeComponent(user)}:${Uri.encodeComponent(pass)}@';
+    final auth = user.isEmpty
+        ? ''
+        : '${Uri.encodeComponent(user)}:${Uri.encodeComponent(pass)}@';
     single = 'socks://$auth$host:$port#Shared%20proxy';
     mode = 'personal';
     sharedProxyActive = true;
@@ -3500,7 +5514,10 @@ class Store extends ChangeNotifier {
   Future<void> captureSystemLog() async {
     try {
       final r = await Process.run('logcat', ['-d', '-t', '800']);
-      final re = RegExp(r'vpn|xray|v2ray|vless|AndroidRuntime|FATAL|ForegroundService|v2rayag|tun2socks|libv2ray', caseSensitive: false);
+      final re = RegExp(
+        r'vpn|xray|v2ray|vless|AndroidRuntime|FATAL|ForegroundService|v2rayag|tun2socks|libv2ray',
+        caseSensitive: false,
+      );
       final lines = '${r.stdout}'.split('\n').where(re.hasMatch).toList();
       if (lines.isEmpty) log('[sys] nothing relevant in the system log');
       for (final l in lines.reversed.take(60).toList().reversed) {
@@ -3536,13 +5553,21 @@ class Store extends ChangeNotifier {
     for (var i = 0; i < 3; i++) {
       if (connType == 'proxy') {
         try {
-          (await Socket.connect('127.0.0.1', 10809, timeout: const Duration(milliseconds: 500))).destroy();
+          (await Socket.connect(
+            '127.0.0.1',
+            10809,
+            timeout: const Duration(milliseconds: 500),
+          )).destroy();
           return true;
         } catch (_) {}
       } else {
         if (await Native.vpnActive() == true) return true;
         try {
-          (await Socket.connect('127.0.0.1', 10809, timeout: const Duration(milliseconds: 500))).destroy();
+          (await Socket.connect(
+            '127.0.0.1',
+            10809,
+            timeout: const Duration(milliseconds: 500),
+          )).destroy();
           return true;
         } catch (_) {}
       }
@@ -3607,16 +5632,26 @@ class Store extends ChangeNotifier {
     return apps;
   }
 
-  List<String> rangesFor(String cdn) => liveRanges[cdn] ?? (cdn == 'Fastly' ? kFastlyRanges : kCfRanges);
-  String rangesInfo(String cdn) => '${rangesFor(cdn).length} ranges, ${rangesStamp[cdn] ?? 'built-in list'}';
+  List<String> rangesFor(String cdn) =>
+      liveRanges[cdn] ??
+      (cdn == 'Akamai'
+          ? kAkamaiRanges
+          : cdn == 'Fastly'
+          ? kFastlyRanges
+          : kCfRanges);
+  String rangesInfo(String cdn) =>
+      '${rangesFor(cdn).length} ranges, ${rangesStamp[cdn] ?? 'built-in list'}';
 
   Future<void> updateRanges() async {
-    final r = await fetchLiveRanges(scanCdn);
+    final r = scanCdn == 'Akamai'
+        ? await fetchAkamaiRanges()
+        : await fetchLiveRanges(scanCdn);
     if (r == null) {
       log('Could not download the $scanCdn range list. Using the built-in one');
     } else {
       liveRanges[scanCdn] = r;
-      rangesStamp[scanCdn] = 'updated ${DateTime.now().toString().split(' ').first}';
+      rangesStamp[scanCdn] =
+          'updated ${DateTime.now().toString().split(' ').first}';
       log('$scanCdn ranges updated: ${r.length}');
     }
     notifyListeners();
@@ -3631,7 +5666,31 @@ class Store extends ChangeNotifier {
     scanTotal = 0;
     scanStageNo = 1;
     notifyListeners();
-    final sni = scanCdn == 'Fastly' ? 'pypi.org' : (frontHost.isNotEmpty ? frontHost : 'speed.cloudflare.com');
+    if (scanCdn == 'Akamai' || scanCdn == 'Fastly') {
+      // Edge scan: DNS-seeded neighbourhoods + range-random,
+      // TLS-cert-validated (see edge_scanner.dart).
+      await scanEdge(
+        cdn: scanCdn,
+        ranges: rangesFor(scanCdn),
+        count: scanCount,
+        onProgress: (st, d, t) {
+          scanStageNo = st;
+          scanDone = d;
+          scanTotal = t;
+          if (d % 8 == 0 || d == t) notifyListeners();
+        },
+        onResults: (l) {
+          scanHits = l;
+          notifyListeners();
+        },
+        cancelled: () => _scanStop,
+      );
+      scanning = false;
+      log('Scan finished: ${scanHits.length} stable IPs on $scanCdn');
+      notifyListeners();
+      return;
+    }
+    final sni = frontHost.isNotEmpty ? frontHost : 'speed.cloudflare.com';
     await scanSmart(
       ranges: rangesFor(scanCdn),
       count: scanCount,
@@ -3656,6 +5715,7 @@ class Store extends ChangeNotifier {
   void stopScan() => _scanStop = true;
 
   bool validatingScan = false;
+
   /// Stage 3: validate top clean IPs with a real delay test
   /// through an actual fronted config, sequentially (native
   /// delay queue is single-thread). Hits with real traffic
@@ -3675,7 +5735,11 @@ class Store extends ChangeNotifier {
       final link = applyFronting(base, ip: h.ip, host: frontHost);
       final parsed = core.parse(link);
       if (parsed == null) continue;
-      final ms = await core.delay(parsed.config, testUrl, const Duration(seconds: 10));
+      final ms = await core.delay(
+        parsed.config,
+        testUrl,
+        const Duration(seconds: 10),
+      );
       if (ms == -2) break;
       h.realMs = ms > 0 ? ms : -1;
       log('Clean IP ${h.ip} real delay: ${ms > 0 ? '$ms ms' : 'no traffic'}');
@@ -3695,7 +5759,11 @@ class Store extends ChangeNotifier {
   Future<({String tag, String url, String apk})?> _fetchLatestRelease() async {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
-      final r = await (await c.getUrl(Uri.parse('https://api.github.com/repos/alireza-spec/V2rayAGVpn/releases/latest'))).close().timeout(const Duration(seconds: 8));
+      final r = await (await c.getUrl(
+        Uri.parse(
+          'https://api.github.com/repos/alireza-spec/V2rayAGVpn/releases/latest',
+        ),
+      )).close().timeout(const Duration(seconds: 8));
       if (r.statusCode != 200) return null;
       final j = jsonDecode(await r.transform(utf8.decoder).join());
       final tag = '${j['tag_name']}';
@@ -3705,7 +5773,8 @@ class Store extends ChangeNotifier {
       final assets = j['assets'];
       if (assets is List) {
         for (final a in assets) {
-          if (a is Map && '${a['name']}'.contains('arm64')) apk = '${a['browser_download_url']}';
+          if (a is Map && '${a['name']}'.contains('arm64'))
+            apk = '${a['browser_download_url']}';
         }
       }
       return (tag: tag, url: url, apk: apk);
@@ -3724,11 +5793,25 @@ class Store extends ChangeNotifier {
   /// long tokens never leave the phone in a shared report.
   static String redact(String text) {
     var out = text;
-    out = out.replaceAllMapped(RegExp(r'(vless|vmess|trojan|ss|hysteria2?|tuic|socks)://\S+'), (m) => '${m.group(1)}://[redacted]');
+    out = out.replaceAllMapped(
+      RegExp(r'(vless|vmess|trojan|ss|hysteria2?|tuic|socks)://\S+'),
+      (m) => '${m.group(1)}://[redacted]',
+    );
     out = out.replaceAll(RegExp(r'https?://\S+'), '[url-redacted]');
-    out = out.replaceAll(RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'), '[uuid-redacted]');
+    out = out.replaceAll(
+      RegExp(
+        r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}',
+      ),
+      '[uuid-redacted]',
+    );
     out = out.replaceAll(RegExp(r'json:\S+'), 'json:[redacted]');
-    out = out.replaceAllMapped(RegExp(r'(password|passwd|token|key|secret)\s*[=:]\s*\S+', caseSensitive: false), (m) => '${m.group(1)}=[redacted]');
+    out = out.replaceAllMapped(
+      RegExp(
+        r'(password|passwd|token|key|secret)\s*[=:]\s*\S+',
+        caseSensitive: false,
+      ),
+      (m) => '${m.group(1)}=[redacted]',
+    );
     out = out.replaceAll(RegExp(r'\b(\d{1,3}\.){3}\d{1,3}\b'), 'x.x.x.*');
     out = out.replaceAll(RegExp(r'[A-Za-z0-9+/=_\-]{32,}'), '[token-redacted]');
     return out;
@@ -3741,8 +5824,12 @@ class Store extends ChangeNotifier {
       ..writeln('mode: $mode connType: $connType')
       ..writeln('engine: ${engine.state.phase} ${engine.state.message}')
       ..writeln('psiphon: ${psiphon.state.phase} ${psiphon.state.message}')
-      ..writeln('providers: ${providerOrder.map((id) => '$id=${providerConfigCount(id)}').join(' ')}')
-      ..writeln('personal subs: ${mySubs.length}, servers: ${myLinks.length}, favourites: ${favorites.length}')
+      ..writeln(
+        'providers: ${providerOrder.map((id) => '$id=${providerConfigCount(id)}').join(' ')}',
+      )
+      ..writeln(
+        'personal subs: ${mySubs.length}, servers: ${myLinks.length}, favourites: ${favorites.length}',
+      )
       ..writeln('--- logs ---');
     for (final l in logs) {
       b.writeln(l);
@@ -3818,7 +5905,6 @@ class Store extends ChangeNotifier {
     }
   }
 
-
   Future<void> speedTest() async {
     speedBusy = true;
     speedResult = '';
@@ -3854,7 +5940,9 @@ class Store extends ChangeNotifier {
   File get _chatsFile {
     const d = '/data/data/com.v2rayag.v2rayag/files';
     final dir = Directory(d);
-    return File('${dir.existsSync() ? d : Directory.systemTemp.path}/aichats.json');
+    return File(
+      '${dir.existsSync() ? d : Directory.systemTemp.path}/aichats.json',
+    );
   }
 
   /// v10.1.8: the backup document: the whole store file plus
@@ -3871,7 +5959,8 @@ class Store extends ChangeNotifier {
     final storeJson = _storeJson();
     Object? chatsJson;
     try {
-      if (_chatsFile.existsSync()) chatsJson = jsonDecode(_chatsFile.readAsStringSync());
+      if (_chatsFile.existsSync())
+        chatsJson = jsonDecode(_chatsFile.readAsStringSync());
     } catch (_) {}
     return buildBackup(storeJson, chatsJson, includeSecrets: includeSecrets);
   }
@@ -3879,7 +5968,8 @@ class Store extends ChangeNotifier {
   /// Stage 5: export entry point for the Settings UI choice
   /// (backup_nosecrets / backup_withsecrets). Same document as
   /// [backupJson]; stripped unless secrets are opted into.
-  String exportBackup({bool includeSecrets = false}) => backupJson(includeSecrets: includeSecrets);
+  String exportBackup({bool includeSecrets = false}) =>
+      backupJson(includeSecrets: includeSecrets);
 
   /// v10.1.8: restores a backup document. Refuses while
   /// connected (restoring under a live tunnel would desync
@@ -3888,8 +5978,11 @@ class Store extends ChangeNotifier {
   Future<String> restoreBackup(String text) async {
     final b = parseBackup(text);
     if (b == null) return 'backup_invalid';
-    if (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) return 'backup_connected';
-    if (psiphon.state.phase != PsiphonPhase.idle && psiphon.state.phase != PsiphonPhase.failed) return 'backup_connected';
+    if (engine.state.phase != Phase.idle && engine.state.phase != Phase.failed)
+      return 'backup_connected';
+    if (psiphon.state.phase != PsiphonPhase.idle &&
+        psiphon.state.phase != PsiphonPhase.failed)
+      return 'backup_connected';
     try {
       // Snapshot current store first (undo copy beside the file).
       try {
@@ -3924,7 +6017,8 @@ class Store extends ChangeNotifier {
     if (p == null) return 'The core could not read this config';
     final r = await probeLink(l);
     final d = await core.delay(p.config, testUrl, const Duration(seconds: 12));
-    final m = 'Handshake: ${r.ms} ms, core delay: ${d == -2 ? 'unknown (timed out)' : '$d ms'}${core.lastError.isEmpty ? '' : ', error: ${core.lastError}'}';
+    final m =
+        'Handshake: ${r.ms} ms, core delay: ${d == -2 ? 'unknown (timed out)' : '$d ms'}${core.lastError.isEmpty ? '' : ', error: ${core.lastError}'}';
     log(m);
     return m;
   }
@@ -3970,44 +6064,241 @@ class Store extends ChangeNotifier {
     'light': [0xFFF3F6F6, 0xFFFFFFFF],
   };
   static const themes = ['forest', 'black', 'graphite', 'midnight', 'light'];
-  static const accents = [0xFF3CC4BA, 0xFF5FD068, 0xFF5AA2FF, 0xFFA58BFF, 0xFFF0B429, 0xFFFF6B6B];
+  static const accents = [
+    0xFF3CC4BA,
+    0xFF5FD068,
+    0xFF5AA2FF,
+    0xFFA58BFF,
+    0xFFF0B429,
+    0xFFFF6B6B,
+  ];
 
   ThemeData get themeData {
     final p = _pal[theme] ?? _pal['graphite']!;
     final light = theme == 'light';
-    final cs = ColorScheme.fromSeed(seedColor: Color(accent), brightness: light ? Brightness.light : Brightness.dark)
-        .copyWith(primary: Color(accent), surface: Color(p[1]));
+    final base = Color(p[0]);
+    final surf = Color(p[1]);
+    final acc = Color(accent);
+    // Unified glass palette: ONE hue family for the whole app.
+    // Every surface (scaffold, app bar, nav, drawer, dialogs,
+    // sheets, menus, cards, chips, inputs) is derived from the
+    // same base/surface pair with the same faint accent wash, so
+    // no screen reads two-tone (dark top over a blue body) and
+    // M3 surface tint can never recolor one surface on its own
+    // (surfaceTintColor is transparent everywhere below). Glass
+    // here is a translucent-looking tint + hairline border, not
+    // a live blur, so it costs nothing per frame on a 4 GB phone.
+    final glass = Color.alphaBlend(acc.withOpacity(light ? .04 : .07), surf);
+    final glassHi = Color.alphaBlend(acc.withOpacity(light ? .07 : .11), surf);
+    final onAcc = acc.computeLuminance() > .45 ? Colors.black87 : Colors.white;
+    final seed = ColorScheme.fromSeed(
+      seedColor: acc,
+      brightness: light ? Brightness.light : Brightness.dark,
+    );
+    final hair = seed.onSurface.withOpacity(light ? .10 : .14);
+    final cs = seed.copyWith(
+      primary: acc,
+      onPrimary: onAcc,
+      surface: glass,
+      surfaceDim: base,
+      surfaceBright: glassHi,
+      surfaceContainerLowest: base,
+      surfaceContainerLow: glass,
+      surfaceContainer: glass,
+      surfaceContainerHigh: glassHi,
+      surfaceContainerHighest: glassHi,
+      outline: seed.onSurface.withOpacity(.28),
+      outlineVariant: hair,
+    );
+    final shape20 = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: BorderSide(color: hair),
+    );
     return ThemeData(
       useMaterial3: true,
       colorScheme: cs,
-      scaffoldBackgroundColor: Color(p[0]),
-      canvasColor: Color(p[1]),
-      cardColor: Color(p[1]),
-      appBarTheme: AppBarTheme(backgroundColor: Color(p[0]), elevation: 0),
-      navigationBarTheme: NavigationBarThemeData(backgroundColor: Color(p[1]), indicatorColor: Color(accent).withOpacity(.22)),
-      drawerTheme: DrawerThemeData(backgroundColor: Color(p[1])),
-      dialogTheme: DialogThemeData(backgroundColor: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
-      bottomSheetTheme: BottomSheetThemeData(backgroundColor: Color(p[1]), shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24)))),
-      popupMenuTheme: PopupMenuThemeData(color: Color(p[1]), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
-      dividerTheme: DividerThemeData(color: cs.onSurface.withOpacity(.12)),
-      // v10.1.15 UI polish: softer cards, pill buttons, rounder
-      // sheets and calmer page transitions everywhere.
-      cardTheme: CardThemeData(
+      // Scaffold and app bar share the exact base color; the
+      // shell gradient (pages.dart) starts at this same color
+      // and lands on the nav color, so top, body and bottom
+      // bar meet with no seam in light or dark.
+      scaffoldBackgroundColor: base,
+      canvasColor: glass,
+      cardColor: glass,
+      dividerColor: hair,
+      appBarTheme: AppBarTheme(
+        backgroundColor: base,
+        foregroundColor: cs.onSurface,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
         elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: cs.onSurface.withOpacity(.08))),
+        scrolledUnderElevation: 0,
       ),
-      chipTheme: ChipThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999))),
-      filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)))),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)))),
-      textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)))),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: glass,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        elevation: 0,
+        indicatorColor: acc.withOpacity(.22),
+        iconTheme: WidgetStateProperty.resolveWith(
+          (st) => IconThemeData(
+            color: st.contains(WidgetState.selected)
+                ? acc
+                : cs.onSurface.withOpacity(.72),
+          ),
+        ),
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (st) => TextStyle(
+            fontSize: 12,
+            fontWeight: st.contains(WidgetState.selected)
+                ? FontWeight.w700
+                : FontWeight.w500,
+            color: st.contains(WidgetState.selected)
+                ? acc
+                : cs.onSurface.withOpacity(.72),
+          ),
+        ),
+      ),
+      drawerTheme: DrawerThemeData(
+        backgroundColor: glassHi,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadiusDirectional.horizontal(
+            end: Radius.circular(24),
+          ),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: glassHi,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: hair),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: glassHi,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          side: BorderSide(color: hair),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: glassHi,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: hair),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: glassHi,
+        contentTextStyle: TextStyle(color: cs.onSurface),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: hair),
+        ),
+      ),
+      dividerTheme: DividerThemeData(color: hair),
+      cardTheme: CardThemeData(
+        color: glass,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        elevation: 0,
+        shape: shape20,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: glass,
+        selectedColor: acc.withOpacity(.22),
+        disabledColor: glass.withOpacity(.5),
+        side: BorderSide(color: hair),
+        labelStyle: TextStyle(color: cs.onSurface),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+      ),
+      listTileTheme: ListTileThemeData(
+        tileColor: Colors.transparent,
+        selectedTileColor: acc.withOpacity(.14),
+        iconColor: cs.onSurface.withOpacity(.85),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      iconTheme: IconThemeData(color: cs.onSurface.withOpacity(.88)),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: acc,
+        linearTrackColor: cs.onSurface.withOpacity(.12),
+        circularTrackColor: cs.onSurface.withOpacity(.12),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (st) => st.contains(WidgetState.selected)
+              ? onAcc
+              : cs.onSurface.withOpacity(.7),
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (st) => st.contains(WidgetState.selected)
+              ? acc
+              : cs.onSurface.withOpacity(.18),
+        ),
+        trackOutlineColor: WidgetStatePropertyAll(hair),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (st) => st.contains(WidgetState.selected) ? acc : Colors.transparent,
+        ),
+        checkColor: WidgetStatePropertyAll(onAcc),
+        side: BorderSide(color: cs.onSurface.withOpacity(.4)),
+      ),
+      radioTheme: RadioThemeData(fillColor: WidgetStatePropertyAll(acc)),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: acc,
+          foregroundColor: onAcc,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: acc,
+          side: BorderSide(color: hair),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: acc,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
         filled: true,
-        fillColor: cs.onSurface.withOpacity(.05),
+        fillColor: glass,
+        hintStyle: TextStyle(color: cs.onSurface.withOpacity(.5)),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: hair),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: hair),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: acc, width: 1.4),
+        ),
       ),
-      pageTransitionsTheme: const PageTransitionsTheme(builders: {
-        TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
-      }),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {TargetPlatform.android: FadeUpwardsPageTransitionsBuilder()},
+      ),
     );
   }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v10.1.22
+
+- New antlered-V navy logo/icon everywhere; faster Automatic + Psiphon Wild; merged Servers/Subscriptions; unified glass theme/chat; connecting-only animation; dead sources/logs removed; hosts/domains/tools refreshed; scanners, blockers, Telegram proxy, share links, smart group. 214 tests.
+
 ## v10.1.21
 
 - Stage 5+6 combined (v10.1.20 build failed from mid-push edits, superseded): perf, Psiphon/WARP, secret-free backup+restore preserve, AI attachment compaction, provider dedupe, README modes. 131 tests.

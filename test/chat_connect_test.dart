@@ -74,7 +74,8 @@ void main() {
 
   test('USA ready question wording and flags', () {
     expect(readyQuestions[0][0], 'Connect me to a USA server');
-    expect(qFlags[0], '🇺🇸');
-    expect(qFlags[3], '🇬🇧');
+    // Codes, not emoji: chips render the real sprite FlagChip.
+    expect(qFlags[0], 'us');
+    expect(qFlags[3], 'gb');
   });
 }

@@ -89,6 +89,11 @@ class PsiphonState {
   // v1.0.7: same meaning as EngineState.geoLoading — the card shows
   // a spinner for IP/Location while the background lookup runs.
   final bool geoLoading;
+  // Volunteer inproxy (Conduit-style) activity, from tunnel-core
+  // InproxyProxyActivity notices. Zero/false until a notice says
+  // otherwise: announcing is never assumed from the toggle alone.
+  final bool inproxyAnnouncing;
+  final int inproxyClients;
   const PsiphonState({
     this.phase = PsiphonPhase.idle,
     this.message = '',
@@ -104,6 +109,8 @@ class PsiphonState {
     this.downTotal = 0,
     this.upTotal = 0,
     this.geoLoading = false,
+    this.inproxyAnnouncing = false,
+    this.inproxyClients = 0,
   });
 
   // stage5: partial updates must go through copyWith. Hand-built
@@ -130,6 +137,8 @@ class PsiphonState {
     int? downTotal,
     int? upTotal,
     bool? geoLoading,
+    bool? inproxyAnnouncing,
+    int? inproxyClients,
   }) {
     return PsiphonState(
       phase: phase ?? this.phase,
@@ -152,6 +161,8 @@ class PsiphonState {
       downTotal: downTotal ?? this.downTotal,
       upTotal: upTotal ?? this.upTotal,
       geoLoading: geoLoading ?? this.geoLoading,
+      inproxyAnnouncing: inproxyAnnouncing ?? this.inproxyAnnouncing,
+      inproxyClients: inproxyClients ?? this.inproxyClients,
     );
   }
 }
@@ -163,6 +174,16 @@ class PsiphonEngine {
   final _ctrl = StreamController<PsiphonState>.broadcast();
   Stream<PsiphonState> get states => _ctrl.stream;
   void Function(String) log = (_) {};
+
+  // Wild sweep drives attempts itself, so the engine's own
+  // region-rotating auto-retry must stand down during a sweep.
+  bool autoRetryEnabled = true;
+
+  // Volunteer inproxy settings, synced by the store and sent on
+  // every configure() so no caller can silently reset them.
+  bool inproxyEnabled = false;
+  int inproxyMaxClients = 10;
+  int inproxyLimitMbps = 2;
 
   // Built-in public sample bootstrap (see comment above). Not private IDs.
   static const _publicSponsor = 'FFFFFFFFFFFFFFFF';
@@ -308,14 +329,58 @@ class PsiphonEngine {
   // them). The secret bootstrap wins, otherwise the built-in public
   // sample bootstrap is used, so Psiphon always has servers to try.
   String _region = '';
+  bool _userRegion = false;
+  int _regionIdx = 0;
+  // Near-Iran egress first when the user picked no country:
+  // JP/SG/US exits add 100+ ms and meek to JP took 48s on phone.
+  static const _preferredRegions = [
+    'DE',
+    'NL',
+    'GB',
+    'FR',
+    'AT',
+    'CH',
+    'SE',
+    'PL',
+    '',
+  ];
+  static String _lastGoodRegion = '';
+  String? _nextRegion;
   int _diagCandidates = 0, _diagMissingKey = 0;
   bool _regionFallbackTried = false;
+
+  // Last explicit protocol/port choices, kept across the internal
+  // auto-retry re-configure so a user restriction (protocol select,
+  // custom local ports) is never silently dropped on retry.
+  List<String> _lastProtocols = const [];
+  int _lastSocksPort = 10818;
+  int _lastHttpPort = 10819;
 
   Future<void> configure({
     String egressRegion = '',
     String upstreamProxy = '',
+    List<String>? protocols,
+    bool exactRegion = false,
+    int? socksPort,
+    int? httpPort,
   }) async {
-    _region = egressRegion;
+    if (protocols != null) _lastProtocols = protocols;
+    if (socksPort != null && socksPort >= 1024 && socksPort <= 65535) {
+      _lastSocksPort = socksPort;
+    }
+    if (httpPort != null && httpPort >= 1024 && httpPort <= 65535) {
+      _lastHttpPort = httpPort;
+    }
+    _userRegion = exactRegion || egressRegion.isNotEmpty;
+    _regionIdx = 0;
+    _region = _userRegion
+        ? egressRegion
+        : (_nextRegion ??
+              (_lastGoodRegion.isNotEmpty
+                  ? _lastGoodRegion
+                  : _preferredRegions.first));
+    _nextRegion = null;
+    if (!_userRegion) log('Psiphon: preferring near region $_region');
     _regionFallbackTried = false;
     final secret = _secretBootstrap();
     var s = '';
@@ -341,8 +406,16 @@ class PsiphonEngine {
         'propagationChannelId': c,
         'remoteServerListUrl': _remoteUrl,
         'remoteServerListSignaturePublicKey': _remoteKey,
-        'egressRegion': egressRegion,
+        'egressRegion': _region,
         'upstreamProxy': upstreamProxy,
+        // Empty = bridge default (every protocol). A Wild attempt
+        // passes one family here to force that transport.
+        'protocols': _lastProtocols,
+        'socksPort': _lastSocksPort,
+        'httpPort': _lastHttpPort,
+        'inproxyEnabled': inproxyEnabled,
+        'inproxyMaxClients': inproxyMaxClients,
+        'inproxyLimitMbps': inproxyLimitMbps,
       });
     } catch (e) {
       log('Psiphon configure failed: $e');
@@ -354,7 +427,11 @@ class PsiphonEngine {
   /// failed); false when no retry applies, in which case the caller
   /// reports the failure itself. Never sets a failure state itself.
   Future<bool> _autoRetry() async {
-    if (_retrying || !_wanted || _autoRetryCount >= 3 || _connectedOnce)
+    if (!autoRetryEnabled ||
+        _retrying ||
+        !_wanted ||
+        _autoRetryCount >= 3 ||
+        _connectedOnce)
       return false;
     _retrying = true;
     final gen = _gen;
@@ -362,11 +439,24 @@ class PsiphonEngine {
       _autoRetryCount++;
       // v10.1.15: a saved region with no reachable servers must
       // not dead-end Psiphon; fall back to all regions once.
-      if (_region.isNotEmpty && !_regionFallbackTried) {
+      if (_userRegion && _region.isNotEmpty && !_regionFallbackTried) {
         _regionFallbackTried = true;
         log('Psiphon: region $_region failed, retrying with all regions');
+        final keep = _region;
         await configure(egressRegion: '');
+        _region = '';
+        _userRegion = true;
         _regionFallbackTried = true;
+        log('Psiphon: dropped user region $keep for this attempt');
+      } else if (!_userRegion && _regionIdx < _preferredRegions.length - 1) {
+        _regionIdx++;
+        _nextRegion = _preferredRegions[_regionIdx];
+        log(
+          'Psiphon: rotating to region ${_nextRegion!.isEmpty ? 'all' : _nextRegion}',
+        );
+        final idx = _regionIdx;
+        await configure(egressRegion: '');
+        _regionIdx = idx;
       }
       log(
         'Psiphon: first dial failed, retrying automatically ($_autoRetryCount/3)',
@@ -568,6 +658,26 @@ class PsiphonEngine {
           log('Psiphon regions available: ${rs.join(', ')}');
         }
         break;
+      case 'inproxy':
+        // Raw InproxyProxyActivity notice from tunnel-core. Parse
+        // defensively: field names have grown across versions, so
+        // read what is present and never invent a count.
+        final rawMsg = '${j['message'] ?? ''}';
+        int field(String name) {
+          final m = RegExp('"$name"\\s*:\\s*(\\d+)').firstMatch(rawMsg);
+          return m == null ? 0 : int.tryParse(m.group(1)!) ?? 0;
+        }
+
+        final announcing = RegExp(r'"announcing"\s*:\s*true').hasMatch(rawMsg);
+        final clients = field('connectedClients') + field('connectingClients');
+        if (announcing != _s.inproxyAnnouncing ||
+            clients != _s.inproxyClients) {
+          log('Psiphon inproxy: announcing=$announcing clients=$clients');
+          _set(
+            _s.copyWith(inproxyAnnouncing: announcing, inproxyClients: clients),
+          );
+        }
+        break;
       case 'log':
         final msg = '${j['message']}';
         // v46: tunnel-core SOCKS warnings about clients probing UDP
@@ -577,6 +687,12 @@ class PsiphonEngine {
         // Diagnostic notices flood Logs (hundreds of candidate
         // lines); summarize the noisy kinds, keep the signal.
         if (msg.contains('SOCKS proxy accept error')) break;
+        if (msg.startsWith('PruneServerEntry') ||
+            msg.startsWith('Homepage:') ||
+            msg.contains('secret=') ||
+            msg.startsWith('CandidateServers:') ||
+            msg.startsWith('SkipServerEntry'))
+          break;
         if (msg.startsWith('ConnectingServer:')) {
           _diagCandidates++;
           if (_diagCandidates % 50 == 0)
@@ -661,6 +777,7 @@ class PsiphonEngine {
             ),
           );
           log('Psiphon CONNECTED: ping $ping ms (location follows)');
+          if (_region.isNotEmpty) _lastGoodRegion = _region;
           _tick?.cancel();
           _tick = Timer.periodic(
             const Duration(seconds: 20),
@@ -807,8 +924,8 @@ class PsiphonEngine {
       // v10.1.12: a dead tunnel must not show Connected forever.
       // Three failed rechecks (~60s) drop to Reconnecting.
       _recheckFails++;
-      log('Psiphon recheck failed ($_recheckFails/3)');
-      if (_recheckFails >= 3) {
+      log('Psiphon recheck failed ($_recheckFails/5)');
+      if (_recheckFails >= 5) {
         _recheckFails = 0;
         _set(
           _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
@@ -840,6 +957,8 @@ class PsiphonEngine {
       return -1;
     }
 
+    final socksPing = await _socksPing();
+    if (socksPing > 0) return socksPing;
     final results = await Future.wait([
       attempt('http://cp.cloudflare.com/'),
       attempt('http://www.gstatic.com/generate_204'),
@@ -847,6 +966,71 @@ class PsiphonEngine {
     ]);
     for (final p in results) {
       if (p > 0) return p;
+    }
+    return -1;
+  }
+
+  /// Traffic proof through the SOCKS listener (the same path the
+  /// VPN layer uses), not only the HTTP proxy: the phone log showed
+  /// HTTP-proxy channel errors while the tunnel itself was fine.
+  Future<int> _socksPing() async {
+    final port = _s.socksPort;
+    if (port == null || port <= 0) return -1;
+    for (final host in ['cp.cloudflare.com', 'www.gstatic.com']) {
+      final sw = Stopwatch()..start();
+      Socket? sock;
+      try {
+        sock = await Socket.connect(
+          '127.0.0.1',
+          port,
+          timeout: const Duration(seconds: 3),
+        );
+        final data = <int>[];
+        final done = Completer<void>();
+        sock.listen(
+          (c) {
+            data.addAll(c);
+            if (!done.isCompleted &&
+                (data.length > 2 && data[0] == 0x05 ||
+                    String.fromCharCodes(data).contains('HTTP/'))) {
+              // greeting reply or HTTP response: handled below by length checks
+            }
+            if (String.fromCharCodes(data).contains('HTTP/') &&
+                !done.isCompleted)
+              done.complete();
+          },
+          onError: (_) {
+            if (!done.isCompleted) done.complete();
+          },
+          onDone: () {
+            if (!done.isCompleted) done.complete();
+          },
+        );
+        sock.add([0x05, 0x01, 0x00]);
+        await sock.flush();
+        await Future.delayed(const Duration(milliseconds: 300));
+        if (data.length < 2 || data[0] != 0x05) continue;
+        data.clear();
+        final hb = host.codeUnits;
+        sock.add([0x05, 0x01, 0x00, 0x03, hb.length, ...hb, 0x00, 0x50]);
+        await sock.flush();
+        await Future.delayed(const Duration(milliseconds: 500));
+        if (data.length < 2 || data[1] != 0x00) continue;
+        data.clear();
+        sock.add('GET / HTTP/1.0\r\nHost: $host\r\n\r\n'.codeUnits);
+        await sock.flush();
+        await done.future.timeout(const Duration(seconds: 4));
+        final text = String.fromCharCodes(data);
+        if (text.contains(' 200') ||
+            text.contains(' 204') ||
+            text.contains(' 301') ||
+            text.contains(' 302')) {
+          return sw.elapsedMilliseconds;
+        }
+      } catch (_) {
+      } finally {
+        sock?.destroy();
+      }
     }
     return -1;
   }

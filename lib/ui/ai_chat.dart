@@ -27,6 +27,7 @@ import '../app/store.dart';
 import '../engine/pool_engine.dart';
 import '../engine/providers.dart';
 import '../engine/psiphon_engine.dart';
+import 'pages.dart' show FlagChip;
 import 'speed_page.dart';
 
 /// Strips a model's thinking trace from its reply. GLM models
@@ -742,7 +743,9 @@ List<ProviderBundle> filterChatBundles(
 /// Psiphon, tools. The two country connects show their flag
 /// instead of an icon (v10.1.1: USA, not US, to avoid confusion).
 const _qIcons = [Icons.public, Icons.link_off, Icons.wifi_off, Icons.flag, Icons.star, Icons.share, Icons.bug_report, Icons.dns, Icons.shield, Icons.build];
-const qFlags = ['🇺🇸', null, null, '🇬🇧', null, null, null, null, null, null];
+// Country codes (not emoji): the ready-question chips render
+// the real sprite flag via FlagChip, like every other picker.
+const qFlags = ['us', null, null, 'gb', null, null, null, null, null, null];
 
 const readyQuestions = [
   // First: the one users actually ask for most — and it IS an
@@ -819,6 +822,28 @@ Never invent a server status. Never claim a server works without a real traffic 
 App facts: modes: Smart (providers, then CDN, then Psiphon until one carries real traffic), Automatic (provider pool), CDN Fronting (clean IP + front host from Tools), Personal (own servers/subs), Psiphon (independent emergency transport). Refresh rules: providers refresh once on first install, then every 12h, except Fast (first time, its row arrow, or Update all only; ticking never refreshes). Geo IP/location fills in the background after connect and never blocks Connected. Tools: IP scanner (finds clean IPs), Host/SNI finder (tests which hosts work as a fronting SNI on the user's operator; only hosts that answer Cloudflare pass), DNS latency test, Domain checker, Vless modifier, Base64 encode/decode, JSON config import (paste a full Xray JSON or an encoded config), Share VPN (sharer exposes the tunnel as a LAN SOCKS5 proxy in Proxy mode or Psiphon mode; joiner enters sharer IP + port and connects with no subscription; hotspot clients must set the proxy because Android hotspot bypasses the sharer's VPN by default). Sections: Home (connect + status), Servers (own configs), Subscriptions (add/refresh, bulk Ping/Sort/Delete all, Create profile, Connect in list order), Favorites (bulk Ping/Sort/Delete all/Delete invalid, tap a favorite to connect and jump Home), Settings (update check with a red badge when a newer release exists, backup export/restore, leak test + VPN kill-switch guide, Quick Settings tile). IPv6 switch in Settings (default off) adds Xray DNS queryStrategy UseIPv6 to core modes only. Photos: when the user sends a photo, read it and answer about what it actually shows; a text-only model says so instead of guessing.
 App snapshot (measured just now): ${_snapshot(s)}
 ''';
+
+/// Glass surface for the chat: the theme's glass tint at partial
+/// opacity over the shell gradient, a hairline border and a soft
+/// top-left sheen. Same palette as the rest of the app (the
+/// unified theme in store.dart), light and dark alike.
+BoxDecoration _glassDeco(BuildContext context, {double radius = 18, BorderRadiusGeometry? corners, Color? tint}) {
+  final cs = Theme.of(context).colorScheme;
+  final r = corners ?? BorderRadius.circular(radius);
+  return BoxDecoration(
+    borderRadius: r,
+    border: Border.all(color: cs.onSurface.withOpacity(.13)),
+    gradient: LinearGradient(
+      begin: AlignmentDirectional.topStart,
+      end: AlignmentDirectional.bottomEnd,
+      colors: [
+        Color.alphaBlend(cs.onSurface.withOpacity(.07), (tint ?? cs.surfaceContainerHigh).withOpacity(.82)),
+        (tint ?? cs.surfaceContainerHigh).withOpacity(.68),
+      ],
+    ),
+    boxShadow: [BoxShadow(color: Colors.black.withOpacity(.13), blurRadius: 12, offset: const Offset(0, 3))],
+  );
+}
 
 class AiChatPage extends StatefulWidget {
   const AiChatPage(this.s, {super.key, this.attachment, this.attachmentLabel, this.autoAsk});
@@ -2544,7 +2569,7 @@ class _AiChatState extends State<AiChatPage> {
               // v10.1.1: back arrow at the top of the drawer,
               // back to the chat.
               ListTile(
-                leading: const Icon(Icons.arrow_back),
+                leading: Icon(Directionality.of(context) == TextDirection.rtl ? Icons.arrow_forward : Icons.arrow_back),
                 title: Text(s.t('aichats')),
                 onTap: () => Navigator.pop(context),
               ),
@@ -2649,13 +2674,25 @@ class _AiChatState extends State<AiChatPage> {
         ),
       ),
       appBar: AppBar(
+        // Glass header: same base-to-glass gradient as the shell,
+        // hairline bottom edge, no M3 tint of its own.
+        flexibleSpace: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Theme.of(context).scaffoldBackgroundColor, Theme.of(context).colorScheme.surface],
+            ),
+            border: Border(bottom: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.12))),
+          ),
+        ),
         // Design 1 header: title plus a live status line (model
         // menu stays in the actions). The dot is real state: green
         // only when the current provider actually has a key.
         // v10.1.1: explicit back arrow in the top corner, next
         // to the title, back to the previous page.
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
+          icon: Icon(Directionality.of(context) == TextDirection.rtl ? Icons.arrow_forward : Icons.arrow_back),
           onPressed: () => Navigator.maybePop(context),
         ),
         title: ListenableBuilder(
@@ -2672,7 +2709,16 @@ class _AiChatState extends State<AiChatPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(children: [const Icon(Icons.auto_awesome, size: 20), const SizedBox(width: 8), Text(s.t('aichat'))]),
+                Row(children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: _glassDeco(context, radius: 10),
+                    child: Icon(Icons.auto_awesome, size: 17, color: Theme.of(context).colorScheme.primary),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(s.t('aichat')),
+                ]),
                 const SizedBox(height: 2),
                 Row(children: [
                   Container(width: 6, height: 6, decoration: BoxDecoration(shape: BoxShape.circle, color: ready ? Colors.greenAccent : Colors.grey)),
@@ -2792,7 +2838,20 @@ class _AiChatState extends State<AiChatPage> {
       // without waiting for the next sent message.
       body: ListenableBuilder(
         listenable: s,
-        builder: (_, __) => Column(children: [
+        builder: (_, __) => Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: const [0, .55, 1],
+              colors: [
+                Theme.of(context).scaffoldBackgroundColor,
+                Color.lerp(Theme.of(context).scaffoldBackgroundColor, Theme.of(context).colorScheme.surface, .55)!,
+                Theme.of(context).colorScheme.surface,
+              ],
+            ),
+          ),
+          child: Column(children: [
           if (remoteNote != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -2900,9 +2959,10 @@ class _AiChatState extends State<AiChatPage> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        CircleAvatar(
-                          radius: 16,
-                          backgroundColor: cs.primary.withOpacity(.18),
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: _glassDeco(context, radius: 999, tint: Color.alphaBlend(cs.primary.withOpacity(.22), cs.surfaceContainerHigh)),
                           child: Icon(Icons.auto_awesome, size: 16, color: cs.primary),
                         ),
                         const SizedBox(width: 8),
@@ -2912,17 +2972,16 @@ class _AiChatState extends State<AiChatPage> {
                             children: [
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: cs.onSurface.withOpacity(.08),
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
+                                decoration: _glassDeco(context, corners: const BorderRadiusDirectional.only(topStart: Radius.circular(18), topEnd: Radius.circular(18), bottomStart: Radius.circular(6), bottomEnd: Radius.circular(18))),
                                 child: Directionality(
                                   textDirection: _dirOf(m.text),
                                   child: MarkdownBody(
                                     data: m.text,
                                     selectable: true,
                                     styleSheet: MarkdownStyleSheet(
-                                      p: const TextStyle(fontSize: 14),
+                                      p: TextStyle(fontSize: 14, height: 1.45, color: cs.onSurface),
+                                      a: TextStyle(color: cs.primary, decoration: TextDecoration.underline),
+                                      code: TextStyle(fontSize: 13, color: cs.onSurface, backgroundColor: cs.onSurface.withOpacity(.10)),
                                     ),
                                   ),
                                 ),
@@ -3015,8 +3074,14 @@ class _AiChatState extends State<AiChatPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.85),
                         decoration: BoxDecoration(
-                          color: cs.primary,
-                          borderRadius: BorderRadius.circular(14),
+                          gradient: LinearGradient(
+                            begin: AlignmentDirectional.topStart,
+                            end: AlignmentDirectional.bottomEnd,
+                            colors: [Color.lerp(cs.primary, Colors.white, .16)!, cs.primary, Color.lerp(cs.primary, Colors.black, .14)!],
+                          ),
+                          border: Border.all(color: Colors.white.withOpacity(.22)),
+                          borderRadius: const BorderRadiusDirectional.only(topStart: Radius.circular(18), topEnd: Radius.circular(18), bottomStart: Radius.circular(18), bottomEnd: Radius.circular(6)),
+                          boxShadow: [BoxShadow(color: cs.primary.withOpacity(.32), blurRadius: 14, offset: const Offset(0, 4))],
                         ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -3072,6 +3137,8 @@ class _AiChatState extends State<AiChatPage> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Chip(
+                backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh.withOpacity(.8),
+                side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.13)),
                 avatar: const Icon(Icons.attach_file, size: 16),
                 label: Text(attachLabel ?? s.t('aiattach')),
                 deleteIcon: const Icon(Icons.close, size: 16),
@@ -3085,6 +3152,8 @@ class _AiChatState extends State<AiChatPage> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Chip(
+                backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh.withOpacity(.8),
+                side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.13)),
                 avatar: const Icon(Icons.photo, size: 16),
                 label: Text(pendingImageName!),
                 deleteIcon: const Icon(Icons.close, size: 16),
@@ -3109,10 +3178,11 @@ class _AiChatState extends State<AiChatPage> {
                 final q = readyQuestions[i];
                 final flag = qFlags[i];
                 return ActionChip(
-                  avatar: flag != null
-                      ? Text(flag, style: const TextStyle(fontSize: 16))
-                      : Icon(_qIcons[i], size: 16),
-                  label: Text(fa ? q[1] : q[0], style: const TextStyle(fontSize: 12)),
+                  // Real sprite flag (FlagChip), never an emoji.
+                  avatar: flag != null ? FlagChip(flag, width: 24) : Icon(_qIcons[i], size: 16, color: Theme.of(context).colorScheme.primary),
+                  backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh.withOpacity(.78),
+                  side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.13)),
+                  label: Text(fa ? q[1] : q[0], textDirection: fa ? TextDirection.rtl : TextDirection.ltr, style: const TextStyle(fontSize: 12)),
                   onPressed: busy ? null : () => _send(fa ? q[1] : q[0]),
                 );
               },
@@ -3123,7 +3193,10 @@ class _AiChatState extends State<AiChatPage> {
           if (replyQuote != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-              child: Row(children: [
+              child: Container(
+                padding: const EdgeInsetsDirectional.only(start: 10),
+                decoration: _glassDeco(context, radius: 14),
+                child: Row(children: [
                 const Icon(Icons.reply, size: 16, color: Colors.grey),
                 const SizedBox(width: 6),
                 Expanded(
@@ -3140,11 +3213,15 @@ class _AiChatState extends State<AiChatPage> {
                   constraints: const BoxConstraints(),
                   onPressed: () => setState(() => replyQuote = null),
                 ),
-              ]),
+                ]),
+              ),
             ),
           Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(children: [
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+            child: Container(
+              padding: const EdgeInsetsDirectional.only(start: 4, end: 6, top: 5, bottom: 5),
+              decoration: _glassDeco(context, radius: 30),
+              child: Row(children: [
               // Design 1's + button: opens the attach menu —
               // Photos, Files, or the current Logs (the old
               // one-tap logs attach lives there now).
@@ -3158,9 +3235,20 @@ class _AiChatState extends State<AiChatPage> {
                   controller: ctl,
                   minLines: 1,
                   maxLines: 4,
+                  // Persian UI: the field itself is RTL (hint,
+                  // caret and alignment start from the right);
+                  // Latin words inside still lay out by bidi.
+                  textDirection: fa ? TextDirection.rtl : TextDirection.ltr,
+                  textAlign: TextAlign.start,
                   decoration: InputDecoration(
                     hintText: s.t('aiask'),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(28)),
+                    hintTextDirection: fa ? TextDirection.rtl : TextDirection.ltr,
+                    filled: false,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                   ),
                   onSubmitted: (_) => _submit(),
                 ),
@@ -3175,14 +3263,21 @@ class _AiChatState extends State<AiChatPage> {
                   height: 48,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: busy ? Colors.grey : Theme.of(context).colorScheme.primary,
+                    gradient: busy
+                        ? null
+                        : LinearGradient(begin: AlignmentDirectional.topStart, end: AlignmentDirectional.bottomEnd, colors: [Color.lerp(Theme.of(context).colorScheme.primary, Colors.white, .18)!, Theme.of(context).colorScheme.primary]),
+                    color: busy ? Colors.grey : null,
+                    border: Border.all(color: Colors.white.withOpacity(.22)),
+                    boxShadow: busy ? null : [BoxShadow(color: Theme.of(context).colorScheme.primary.withOpacity(.38), blurRadius: 12, offset: const Offset(0, 3))],
                   ),
-                  child: const Icon(Icons.send, size: 20, color: Colors.white),
+                  child: Icon(Icons.send, size: 20, color: Theme.of(context).colorScheme.onPrimary),
                 ),
               ),
-            ]),
+              ]),
+            ),
           ),
-        ]),
+          ]),
+        ),
       ),
     );
   }

@@ -22,6 +22,7 @@ import '../engine/fronting.dart';
 import '../engine/native.dart';
 import '../engine/pool_engine.dart';
 import '../engine/psiphon_engine.dart';
+import 'share_links.dart';
 
 void _copy(BuildContext c, String text, String done) {
   Clipboard.setData(ClipboardData(text: text));
@@ -47,31 +48,88 @@ Future<String?> _pickTxt() async {
   }
 }
 
-class _DnsEntry {
+class DnsEntry {
   final String name, ip;
-  const _DnsEntry(this.name, this.ip);
+  const DnsEntry(this.name, this.ip);
 }
 
-const _dnsProviders = [
-  _DnsEntry('Cloudflare', '1.1.1.1'),
-  _DnsEntry('Google', '8.8.8.8'),
-  _DnsEntry('Quad9', '9.9.9.9'),
-  _DnsEntry('OpenDNS', '208.67.222.222'),
-  _DnsEntry('AdGuard', '94.140.14.14'),
-  _DnsEntry('Shecan', '178.22.122.100'),
-  // v1.0.7: second anycast addresses + more real public resolvers.
-  _DnsEntry('Cloudflare 2', '1.0.0.1'),
-  _DnsEntry('Google 2', '8.8.4.4'),
-  _DnsEntry('Quad9 2', '149.112.112.112'),
-  _DnsEntry('OpenDNS 2', '208.67.220.220'),
-  _DnsEntry('AdGuard 2', '94.140.15.15'),
-  _DnsEntry('Shecan 2', '185.51.200.2'),
-  _DnsEntry('ControlD', '76.76.2.0'),
-  _DnsEntry('CleanBrowsing', '185.228.168.9'),
-  _DnsEntry('Comodo', '8.26.56.26'),
-  _DnsEntry('Yandex', '77.88.8.8'),
-  _DnsEntry('OpenDNS Family', '208.67.222.123'),
-  _DnsEntry('Cloudflare Malware', '1.1.1.2'),
+/// True only for a dotted-quad IPv4 address with every octet in
+/// 0-255. A bare regex accepts 999.999.999.999, which then sits
+/// in the list forever as a fake "no reply" entry.
+bool isValidIpv4(String v) {
+  final parts = v.trim().split('.');
+  if (parts.length != 4) return false;
+  for (final part in parts) {
+    if (part.isEmpty || part.length > 3) return false;
+    final n = int.tryParse(part);
+    if (n == null || n < 0 || n > 255 || '$n' != part.replaceFirst(RegExp(r'^0+(?=\d)'), '')) return false;
+  }
+  return true;
+}
+
+/// Normalises typed/pasted domain input (full URL, host:port,
+/// trailing dot, upper case) to a bare host name, or null when
+/// it is not a plausible domain. Custom/imported entries used to
+/// accept anything with a dot in it, including spaces and ports,
+/// which then always reported "blocked" for a typing mistake.
+String? normalizeDomainInput(String raw) {
+  var v = raw.trim().toLowerCase();
+  v = v.replaceFirst(RegExp(r'^[a-z][a-z0-9+.-]*://'), '');
+  v = v.split('/').first.split('?').first.split('#').first;
+  if (v.contains('@')) v = v.split('@').last;
+  if (v.contains(':')) v = v.split(':').first;
+  if (v.endsWith('.')) v = v.substring(0, v.length - 1);
+  if (v.isEmpty || v.length > 253 || !v.contains('.')) return null;
+  if (isValidIpv4(v)) return v;
+  for (final label in v.split('.')) {
+    if (label.isEmpty || label.length > 63) return null;
+    if (!RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?$').hasMatch(label)) return null;
+  }
+  // The last label of a real domain is never all-numeric.
+  if (RegExp(r'^\d+$').hasMatch(v.split('.').last)) return null;
+  return v;
+}
+
+/// Runs [job] over [items] with at most [width] in flight, so a
+/// 60-domain check does not open 60 sockets at once on a phone.
+Future<void> _runPool<T>(List<T> items, int width, Future<void> Function(T) job) async {
+  var i = 0;
+  Future<void> worker() async {
+    while (i < items.length) {
+      await job(items[i++]);
+    }
+  }
+
+  await Future.wait(List.generate(math.min(width, items.length), (_) => worker()));
+}
+
+const dnsProviderDefaults = [
+  DnsEntry('Cloudflare', '1.1.1.1'),
+  DnsEntry('Cloudflare 2', '1.0.0.1'),
+  DnsEntry('Google', '8.8.8.8'),
+  DnsEntry('Google 2', '8.8.4.4'),
+  DnsEntry('Quad9', '9.9.9.9'),
+  DnsEntry('Quad9 2', '149.112.112.112'),
+  DnsEntry('Shecan (Iran)', '178.22.122.100'),
+  DnsEntry('Shecan 2 (Iran)', '185.51.200.2'),
+  DnsEntry('Electro (Iran)', '78.157.42.100'),
+  DnsEntry('Electro 2 (Iran)', '78.157.42.101'),
+  DnsEntry('AdGuard', '94.140.14.14'),
+  DnsEntry('AdGuard 2', '94.140.15.15'),
+  DnsEntry('OpenDNS', '208.67.222.222'),
+  DnsEntry('OpenDNS 2', '208.67.220.220'),
+  DnsEntry('Control D', '76.76.2.0'),
+  DnsEntry('Control D 2', '76.76.10.0'),
+  DnsEntry('CleanBrowsing Security', '185.228.168.9'),
+  DnsEntry('CleanBrowsing Security 2', '185.228.169.9'),
+  DnsEntry('Yandex', '77.88.8.8'),
+  DnsEntry('Yandex 2', '77.88.8.1'),
+  DnsEntry('Comodo', '8.26.56.26'),
+  DnsEntry('Comodo 2', '8.20.247.20'),
+  DnsEntry('Cloudflare Malware', '1.1.1.2'),
+  DnsEntry('Cloudflare Malware 2', '1.0.0.2'),
+  DnsEntry('OpenDNS Family', '208.67.222.123'),
+  DnsEntry('OpenDNS Family 2', '208.67.220.123'),
 ];
 
 /// One minimal DNS query (A record for example.com) over UDP, timed.
@@ -141,26 +199,26 @@ class DnsTestPage extends StatefulWidget {
 
 class _DnsTestState extends State<DnsTestPage> {
   final customCtl = TextEditingController();
-  final entries = <_DnsEntry>[..._dnsProviders];
+  final entries = <DnsEntry>[...dnsProviderDefaults];
   final results = <String, int>{};
   bool testing = false;
+
+  @override
+  void dispose() {
+    customCtl.dispose();
+    super.dispose();
+  }
 
   Future<void> _testAll() async {
     setState(() {
       testing = true;
       results.clear();
     });
-    final found = await Future.wait(entries.map((e) async {
+    await _runPool(entries, 13, (e) async {
       final ms = await _dnsQuery(e.ip);
-      return MapEntry(e.ip, ms ?? -1);
-    }));
-    if (!mounted) return;
-    setState(() {
-      for (final f in found) {
-        results[f.key] = f.value;
-      }
-      testing = false;
+      if (mounted) setState(() => results[e.ip] = ms ?? -1);
     });
+    if (mounted) setState(() => testing = false);
   }
 
   @override
@@ -189,8 +247,12 @@ class _DnsTestState extends State<DnsTestPage> {
             onPressed: () {
               final v = customCtl.text.trim();
               if (v.isEmpty || entries.any((e) => e.ip == v)) return;
+              if (!isValidIpv4(v)) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('invalidip'))));
+                return;
+              }
               setState(() {
-                entries.add(_DnsEntry(v, v));
+                entries.add(DnsEntry(v, v));
                 customCtl.clear();
               });
             },
@@ -207,24 +269,23 @@ class _DnsTestState extends State<DnsTestPage> {
             onPressed: () async {
               final text = await _pickTxt();
               if (text == null || !mounted) return;
-              final ipRe = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
               var added = 0;
               for (final raw in text.split(RegExp(r'[\r\n]+'))) {
                 final line = raw.trim();
                 if (line.isEmpty) continue;
                 final parts = line.split(RegExp(r'\s+'));
                 String name, ip;
-                if (parts.length >= 2 && ipRe.hasMatch(parts[1])) {
+                if (parts.length >= 2 && isValidIpv4(parts[1])) {
                   name = parts[0];
                   ip = parts[1];
-                } else if (ipRe.hasMatch(parts[0])) {
+                } else if (isValidIpv4(parts[0])) {
                   name = parts[0];
                   ip = parts[0];
                 } else {
                   continue;
                 }
                 if (entries.any((e) => e.ip == ip)) continue;
-                entries.add(_DnsEntry(name, ip));
+                entries.add(DnsEntry(name, ip));
                 added++;
                 if (added >= 100) break;
               }
@@ -268,58 +329,82 @@ class _DomResult {
   const _DomResult(this.ok, this.ms, this.code);
 }
 
-const _defaultDomains = [
-  'google.com',
-  'youtube.com',
+const defaultCheckDomains = [
+  // AI
+  'chatgpt.com',
+  'claude.ai',
+  'gemini.google.com',
+  'perplexity.ai',
+  'grok.com',
+  'deepseek.com',
+  'copilot.microsoft.com',
+  'huggingface.co',
+  // Social / messaging
   'telegram.org',
+  'web.telegram.org',
   'instagram.com',
   'x.com',
   'whatsapp.com',
   'facebook.com',
-  'wikipedia.org',
+  'threads.com',
+  'tiktok.com',
+  'discord.com',
+  'reddit.com',
+  'snapchat.com',
+  'signal.org',
+  'linkedin.com',
+  'pinterest.com',
+  'bsky.app',
+  // Streaming / media
+  'youtube.com',
+  'netflix.com',
+  'twitch.tv',
+  'spotify.com',
+  'soundcloud.com',
+  'vimeo.com',
+  'bbc.com',
+  // Dev
   'github.com',
+  'gitlab.com',
+  'stackoverflow.com',
+  'npmjs.com',
+  'pypi.org',
+  'docker.com',
+  'vercel.com',
+  'netlify.com',
+  'nodejs.org',
+  'developer.mozilla.org',
+  'arxiv.org',
+  // Google / cloud / everyday services
+  'google.com',
+  'mail.google.com',
+  'drive.google.com',
+  'play.google.com',
+  'translate.google.com',
+  'wikipedia.org',
   'cloudflare.com',
   'apple.com',
   'microsoft.com',
-  // v1.0.7: more real, popular domains across services, clouds and
-  // dev tools, so the checker says something useful on any network.
-  'chatgpt.com',
-  'vercel.com',
-  'npmjs.com',
-  'nodejs.org',
-  'codepen.io',
-  'translate.google.com',
-  'gmail.com',
-  'play.google.com',
+  'amazon.com',
+  'aws.amazon.com',
+  'digitalocean.com',
+  'paypal.com',
+  'dropbox.com',
+  'zoom.us',
+  'adobe.com',
+  // Gaming
+  'store.steampowered.com',
+  'epicgames.com',
   'playstation.com',
   'xbox.com',
-  'fastly.com',
-  'stackoverflow.com',
-  'spotify.com',
-  'paypal.com',
-  'ebay.com',
-  'cnn.com',
-  'bbc.com',
-  'nytimes.com',
-  'zoom.us',
-  'dropbox.com',
-  'adobe.com',
-  'wordpress.com',
-  'imgur.com',
-  'quora.com',
-  'salesforce.com',
-  'shopify.com',
-  'etsy.com',
-  'gitlab.com',
-  'digitalocean.com',
-  'aws.amazon.com',
-  'cloud.google.com',
-  'azure.microsoft.com',
-  'intel.com',
-  'nvidia.com',
-  'threads.net',
-  'snapchat.com',
-  'signal.org',
+  // Domestic (Iran): if these answer and nothing above does,
+  // the phone is on the national network only.
+  'aparat.com',
+  'digikala.com',
+  'divar.ir',
+  'snapp.ir',
+  'varzesh3.com',
+  'rubika.ir',
 ];
 
 Future<_DomResult> _checkDomain(String d) async {
@@ -328,6 +413,8 @@ Future<_DomResult> _checkDomain(String d) async {
   try {
     final req = await c.getUrl(Uri.parse('https://$d/'));
     req.followRedirects = false;
+    req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36');
+    req.headers.set(HttpHeaders.acceptHeader, 'text/html,application/xhtml+xml');
     final res = await req.close().timeout(const Duration(seconds: 6));
     // v10.1.12: headers only (ms = time to first response, not
     // full homepage download), and status-aware: an ISP block
@@ -352,23 +439,26 @@ class DomainCheckPage extends StatefulWidget {
 
 class _DomainCheckState extends State<DomainCheckPage> {
   final customCtl = TextEditingController();
-  final domains = <String>[..._defaultDomains];
+  final domains = <String>[...defaultCheckDomains];
   final results = <String, _DomResult>{};
   bool testing = false;
+
+  @override
+  void dispose() {
+    customCtl.dispose();
+    super.dispose();
+  }
 
   Future<void> _testAll() async {
     setState(() {
       testing = true;
       results.clear();
     });
-    final found = await Future.wait(domains.map((d) async => MapEntry(d, await _checkDomain(d))));
-    if (!mounted) return;
-    setState(() {
-      for (final f in found) {
-        results[f.key] = f.value;
-      }
-      testing = false;
+    await _runPool(domains, 12, (d) async {
+      final r = await _checkDomain(d);
+      if (mounted) setState(() => results[d] = r);
     });
+    if (mounted) setState(() => testing = false);
   }
 
   @override
@@ -381,7 +471,10 @@ class _DomainCheckState extends State<DomainCheckPage> {
       if (ra == null) return 1;
       if (rb == null) return -1;
       if (ra.ok != rb.ok) return ra.ok ? -1 : 1;
-      return ra.ms.compareTo(rb.ms);
+      if (ra.ok) return ra.ms.compareTo(rb.ms);
+      // Blocked rows: an HTTP answer (403/451) before silence.
+      if ((ra.code == null) != (rb.code == null)) return ra.code == null ? 1 : -1;
+      return 0;
     });
     return Scaffold(
       appBar: AppBar(title: Text(s.t('domaincheck'))),
@@ -393,8 +486,12 @@ class _DomainCheckState extends State<DomainCheckPage> {
           const SizedBox(width: 8),
           FilledButton(
             onPressed: () {
-              final v = customCtl.text.trim().toLowerCase().replaceAll(RegExp(r'^https?://'), '').split('/').first;
-              if (v.isEmpty || domains.contains(v)) return;
+              final v = normalizeDomainInput(customCtl.text);
+              if (v == null) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('invaliddomain'))));
+                return;
+              }
+              if (domains.contains(v)) return;
               setState(() {
                 domains.add(v);
                 customCtl.clear();
@@ -415,8 +512,8 @@ class _DomainCheckState extends State<DomainCheckPage> {
               if (text == null || !mounted) return;
               var added = 0;
               for (final raw in text.split(RegExp(r'[\s,;]+'))) {
-                final v = raw.trim().toLowerCase().replaceAll(RegExp(r'^https?://'), '').split('/').first;
-                if (v.isEmpty || !v.contains('.') || v.contains(' ') || domains.contains(v)) continue;
+                final v = normalizeDomainInput(raw);
+                if (v == null || domains.contains(v)) continue;
                 domains.add(v);
                 added++;
                 if (added >= 200) break;
@@ -443,7 +540,9 @@ class _DomainCheckState extends State<DomainCheckPage> {
             trailing: results[d] == null
                 ? null
                 : Text(
-                    results[d]!.ok ? '${s.t('reachable')} ${results[d]!.ms} ms' : s.t('blocked'),
+                    results[d]!.ok
+                        ? '${s.t('reachable')} ${results[d]!.ms} ms (${results[d]!.code})'
+                        : '${s.t('blocked')} (${results[d]!.code ?? s.t('noreply')})',
                     style: TextStyle(color: results[d]!.ok ? const Color(0xFF2BD67B) : Colors.redAccent),
                   ),
             onTap: () => _copy(context, d, s.t('copy')),
@@ -456,7 +555,7 @@ class _DomainCheckState extends State<DomainCheckPage> {
 /// Expands one-per-line IPs, dash ranges (a-b) and CIDR blocks into
 /// individual IPv4 addresses, capped at 256 (a /24 is 254 hosts; a
 /// careless /16 would otherwise produce 65k configs).
-List<String> _expandIps(String input) {
+List<String> expandIps(String input) {
   final out = <String>[];
   final ipRe = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
   int? parseIp(String v) {
@@ -513,18 +612,25 @@ class _VlessModifierState extends State<VlessModifierPage> {
   List<String> outputs = [];
   String note = '';
 
+  @override
+  void dispose() {
+    cfgCtl.dispose();
+    ipsCtl.dispose();
+    super.dispose();
+  }
+
   void _generate() {
     final s = widget.s;
     final cfg = cfgCtl.text.trim();
     final u = Uri.tryParse(cfg);
-    if (cfg.isEmpty || u == null || (u.scheme != 'vless' && u.scheme != 'trojan')) {
+    if (cfg.isEmpty || u == null || (u.scheme != 'vless' && u.scheme != 'trojan') || u.host.isEmpty || u.userInfo.isEmpty) {
       setState(() {
         outputs = [];
         note = s.t('invalidconfig');
       });
       return;
     }
-    final ips = _expandIps(ipsCtl.text);
+    final ips = expandIps(ipsCtl.text);
     setState(() {
       // applyFronting preserves SNI/Host; a naive host swap
       // generated dead links when the host was a domain.
@@ -712,16 +818,30 @@ class _LeakState extends State<LeakTestPage> {
   Future<void> _fetchRealIp() async {
     if (fetching) return;
     setState(() => fetching = true);
-    final c = HttpClient();
-    try {
-      final r = await (await c.getUrl(Uri.parse('https://ipwho.is/'))).close().timeout(const Duration(seconds: 8));
-      final j = jsonDecode(await r.transform(utf8.decoder).join());
-      if (mounted) setState(() => realIp = '${j['ip'] ?? ''}');
-    } catch (_) {
-      if (mounted) setState(() => realIp = '');
-    } finally {
-      c.close(force: true);
-      if (mounted) setState(() => fetching = false);
+    var ip = '';
+    for (final url in ['https://ipwho.is/', 'https://api.ipify.org?format=json']) {
+      final c = HttpClient();
+      try {
+        final r = await (await c.getUrl(Uri.parse(url))).close().timeout(const Duration(seconds: 8));
+        final j = jsonDecode(await r.transform(utf8.decoder).join());
+        // ipwho.is reports failure as HTTP 200 + success:false;
+        // only a real ip field counts, anything else falls
+        // through to the next endpoint instead of posing as data.
+        if (r.statusCode == 200 && j is Map && j['success'] != false && '${j['ip'] ?? ''}'.isNotEmpty) {
+          ip = '${j['ip']}';
+          break;
+        }
+      } catch (_) {
+        // try the next endpoint
+      } finally {
+        c.close(force: true);
+      }
+    }
+    if (mounted) {
+      setState(() {
+        realIp = ip;
+        fetching = false;
+      });
     }
   }
 
@@ -831,13 +951,13 @@ class PortCheckPage extends StatefulWidget {
 
 class _PortCheckState extends State<PortCheckPage> {
   final hostCtl = TextEditingController(text: '1.1.1.1');
-  final portsCtl = TextEditingController(text: '443, 80, 53, 853, 8443, 2408');
+  final portsCtl = TextEditingController(text: '443, 80, 53, 853, 8443, 2053');
   final results = <int, int>{};
   bool busy = false;
 
   Future<void> _run() async {
-    final host = hostCtl.text.trim();
-    final ports = portsCtl.text.split(RegExp(r'[^0-9]+')).map(int.tryParse).whereType<int>().where((p) => p > 0 && p < 65536).take(32).toList();
+    final host = normalizeDomainInput(hostCtl.text) ?? hostCtl.text.trim();
+    final ports = portsCtl.text.split(RegExp(r'[^0-9]+')).map(int.tryParse).whereType<int>().where((p) => p > 0 && p < 65536).toSet().take(32).toList();
     if (host.isEmpty || ports.isEmpty || busy) return;
     setState(() { busy = true; results.clear(); });
     await Future.wait(ports.map((port) async {
@@ -898,14 +1018,21 @@ class _ChainState extends State<ChainPage> {
     final seen = <String>{};
     final out = <String>[];
     for (final l in [...widget.s.personalLinks, for (final v in widget.s.subLinks.values) ...v]) {
-      if (!l.startsWith('json:') && seen.add(l)) out.add(l);
+      if (seen.add(l)) out.add(l);
     }
     return out;
   }
 
   String label(String l) {
+    if (l.startsWith('json:')) {
+      final cfg = decodeJsonLink(l);
+      return cfg == null ? 'JSON' : 'JSON ${jsonConfigName(cfg)}';
+    }
     final r = widget.s.core.parse(l)?.remark ?? '';
-    return r.isEmpty ? l.split('://').first : r;
+    if (r.isNotEmpty) return r;
+    final u = Uri.tryParse(l);
+    if (u != null && u.host.isNotEmpty) return '${u.scheme} ${u.host}:${u.port}';
+    return l.split('://').first;
   }
 
   Widget picker(String title, String? value, ValueChanged<String?> onChanged) => DropdownButtonFormField<String>(
@@ -947,7 +1074,56 @@ class _ChainState extends State<ChainPage> {
                     }
                   },
           ),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton.icon(
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: Text(shareTr(s, 'Export chain link', 'خروجی لینک زنجیره')),
+              onPressed: entry == null || exit == null || entry == exit
+                  ? null
+                  : () {
+                      final link = s.chainShareLink(entry!, exit!, name: '${label(entry!)} → ${label(exit!)}');
+                      if (link == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('chain_bad'))));
+                      } else {
+                        showShareLinkSheet(context, s, title: s.t('chain'), link: link);
+                      }
+                    },
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+              label: Text(shareTr(s, 'Save chain to Servers', 'ذخیره زنجیره در سرورها')),
+              onPressed: entry == null || exit == null || entry == exit
+                  ? null
+                  : () {
+                      final r = s.saveChainConfig(entry!, exit!);
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(r < 0
+                            ? s.t('chain_bad')
+                            : r == 0
+                                ? shareTr(s, 'Already in Servers', 'از قبل در سرورها هست')
+                                : '${s.t('added')}: 1'),
+                      ));
+                    },
+            ),
+          ]),
         ],
+        const SizedBox(height: 16),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.content_paste, size: 18),
+          label: Text(shareTr(s, 'Import chain link from clipboard', 'وارد کردن لینک زنجیره از کلیپ‌بورد')),
+          onPressed: () async {
+            final text = (await Clipboard.getData('text/plain'))?.text ?? '';
+            final r = s.importShareText(text);
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(r.configs > 0
+                  ? '${s.t('added')}: ${r.configs}'
+                  : shareTr(s, 'No chain link imported', 'لینک زنجیره‌ای وارد نشد')),
+            ));
+            if (mounted) setState(() {});
+          },
+        ),
       ]),
     );
   }

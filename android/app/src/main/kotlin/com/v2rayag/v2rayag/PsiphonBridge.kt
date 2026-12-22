@@ -72,8 +72,20 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
     @Volatile private var remoteServerListUrl = ""
     @Volatile private var remoteServerListSignaturePublicKey = ""
     @Volatile private var upstreamProxyUrl = ""
+    // Wild sweep: one forced protocol family per attempt; empty
+    // means the full default list below.
+    @Volatile private var forcedProtocols: List<String> = emptyList()
+    // Volunteer inproxy (Conduit-style relay for other users).
+    @Volatile private var inproxyEnabled = false
+    @Volatile private var inproxyMaxClients = 10
+    @Volatile private var inproxyLimitMbps = 2
     @Volatile private var socksPort = 0
     @Volatile private var httpPort = 0
+    // User-chosen local proxy ports (Psiphon Settings). Validated
+    // here too: an out-of-range or colliding pair falls back to
+    // the defaults instead of breaking the tunnel start.
+    @Volatile private var configSocksPort = 10818
+    @Volatile private var configHttpPort = 10819
 
     fun attach(events: EventChannel) {
         events.setStreamHandler(object : EventChannel.StreamHandler {
@@ -119,6 +131,19 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
                 remoteServerListUrl = call.argument<String>("remoteServerListUrl") ?: ""
                 remoteServerListSignaturePublicKey = call.argument<String>("remoteServerListSignaturePublicKey") ?: ""
                 upstreamProxyUrl = call.argument<String>("upstreamProxy") ?: ""
+                forcedProtocols = call.argument<List<String>>("protocols") ?: emptyList()
+                inproxyEnabled = call.argument<Boolean>("inproxyEnabled") ?: false
+                inproxyMaxClients = (call.argument<Int>("inproxyMaxClients") ?: 10).coerceIn(1, 50)
+                inproxyLimitMbps = (call.argument<Int>("inproxyLimitMbps") ?: 2).coerceIn(1, 20)
+                val wantSocks = call.argument<Int>("socksPort") ?: 10818
+                val wantHttp = call.argument<Int>("httpPort") ?: 10819
+                if (wantSocks in 1024..65535 && wantHttp in 1024..65535 && wantSocks != wantHttp) {
+                    configSocksPort = wantSocks
+                    configHttpPort = wantHttp
+                } else {
+                    configSocksPort = 10818
+                    configHttpPort = 10819
+                }
                 result.success(null)
             }
             "start" -> {
@@ -199,17 +224,53 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
         // Fixed ports: re-dials reuse them, so the VPN layer
         // survives a tunnel re-establish instead of pointing
         // at a dead random port.
-        cfg.put("LocalSocksProxyPort", 10818)
-        cfg.put("LocalHttpProxyPort", 10819)
-        // Meek/fronted first: plain SSH/OSSH is reset by DPI
-        // on the user's network (phone log 2026-12-22).
-        cfg.put("LimitTunnelProtocols", org.json.JSONArray(listOf(
-            "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH",
+        cfg.put("LocalSocksProxyPort", configSocksPort)
+        cfg.put("LocalHttpProxyPort", configHttpPort)
+        // Fast protocols first (phone log 2026-12-22: FRONTED-MEEK
+        // took 48s to JP and died; SSH to GB re-established in 2s).
+        // Meek/fronted stays as fallback for DPI-heavy networks.
+        val allProtocols = listOf(
+            "SSH", "OSSH", "TLS-OSSH", "QUIC-OSSH", "SHADOWSOCKS-OSSH",
             "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-OSSH",
-            "TLS-OSSH", "QUIC-OSSH", "OSSH", "SSH")))
+            "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH",
+            "FRONTED-MEEK-QUIC-OSSH",
+            "INPROXY-WEBRTC-SSH", "INPROXY-WEBRTC-OSSH",
+            "INPROXY-WEBRTC-QUIC-OSSH", "INPROXY-WEBRTC-FRONTED-MEEK-OSSH")
+        // Wild attempt: force exactly the requested family
+        // (unknown names are dropped; an all-unknown request
+        // falls back to the full list instead of no protocols).
+        val forced = forcedProtocols.filter { it in allProtocols }
+        val protocols = if (forced.isEmpty()) allProtocols else forced
+        cfg.put("LimitTunnelProtocols", org.json.JSONArray(protocols))
+        cfg.put("PrioritizeTunnelProtocols", org.json.JSONArray(protocols))
+        cfg.put("InitialLimitTunnelProtocols", org.json.JSONArray(
+            protocols.filter { it in listOf("SSH", "OSSH", "TLS-OSSH", "QUIC-OSSH") }
+                .ifEmpty { protocols }))
+        // Strength: 3 parallel tunnels multiplexed; when the VPN
+        // layer coming up kills one (network-change re-dial, phone
+        // log 14:23:37), the others keep traffic flowing.
+        cfg.put("TunnelPoolSize", 3)
+        cfg.put("ConnectionWorkerPoolSize", 60)
+        cfg.put("EstablishTunnelTimeoutSeconds", 120)
         // v10.1.12: diagnostics off in production (battery + log flood);
         // real errors still arrive via onExiting/onUpstreamProxyError.
         cfg.put("EmitDiagnosticNotices", true)
+        // Volunteer inproxy proxy, alongside the user's own
+        // tunnel (DisableTunnels stays off: this phone still
+        // connects for itself). Fields are tunnel-core's
+        // documented inproxy config; the session private key is
+        // omitted, so tunnel-core uses an ephemeral identity.
+        // Whether the broker accepts announcements depends on
+        // the network/sponsor authorization; activity notices
+        // (forwarded below) are the only proof it is relaying.
+        if (inproxyEnabled) {
+            val bytesPerSecond = inproxyLimitMbps * 1000000 / 8
+            cfg.put("InproxyEnableProxy", true)
+            cfg.put("InproxyMaxClients", inproxyMaxClients)
+            cfg.put("InproxyLimitUpstreamBytesPerSecond", bytesPerSecond)
+            cfg.put("InproxyLimitDownstreamBytesPerSecond", bytesPerSecond)
+            cfg.put("EmitInproxyProxyActivity", true)
+        }
         return cfg.toString()
     }
 
@@ -241,13 +302,28 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
     }
 
     override fun onDiagnosticMessage(message: String) {
+        // Inproxy activity is a structured notice, not log noise:
+        // forward it raw so Dart can show announcing/clients.
+        if (message.contains("InproxyProxyActivity")) {
+            emit("inproxy", mapOf("message" to message))
+            return
+        }
         // Drop high-volume notices before the channel; Dart
         // summarises the rest. Hundreds of main-looper posts
         // during a 50-way establish jank a 4 GB phone.
         if (message.startsWith("ConnectingServer") ||
             message.contains("missing public key") ||
             message.contains("Memory metrics") ||
-            message.contains("in-proxy protocol preferred")) return
+            message.contains("in-proxy protocol preferred") ||
+            message.startsWith("PruneServerEntry") ||
+            message.startsWith("Homepage:") ||
+            message.startsWith("SkipServerEntry") ||
+            message.startsWith("CandidateServers:") ||
+            message.startsWith("BuildInfo:") ||
+            message.startsWith("SessionId:") ||
+            message.startsWith("NetworkID:") ||
+            message.startsWith("ApplicationParameters:") ||
+            message.contains("secret=")) return
         emit("log", mapOf("message" to message))
     }
 

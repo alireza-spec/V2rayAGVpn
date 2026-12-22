@@ -1,0 +1,1809 @@
+// Advanced pages: full Psiphon Settings, extra tools (ads /
+// malicious blocking, geo assets, anti-censorship refresh, free
+// configs, WARP/MASQUE entries, YouTube split), DNS Scanner and
+// IP Scanner. Glass style + EN/FA literals, matching the app.
+//
+// Every control here is wired to a real mechanism (see
+// extra_settings.dart / ip_scanner.dart / store extra methods);
+// scope limits are written on the page itself, in both
+// languages, instead of being hidden.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+import '../app/store.dart';
+import '../engine/edge_scanner.dart';
+import '../engine/extra_settings.dart';
+import '../engine/ip_scanner.dart';
+import '../engine/psiphon_engine.dart';
+import '../engine/psiphon_wild.dart';
+import 'pages.dart' show FlagChip, GlassCard, PsiphonSetupPage, copyText, toast;
+
+String _tr(Store s, String en, String fa) => s.fa ? fa : en;
+
+/// Probes ride the active tunnel when one is up, which would
+/// measure the tunnel, not the scanned IP/DNS. Warn, never hide.
+void _warnIfTunnelUp(BuildContext context, Store s) {
+  if (s.phase.name == 'connected' ||
+      s.psiphon.state.phase == PsiphonPhase.connected) {
+    toast(
+      context,
+      _tr(
+        s,
+        'A tunnel is connected: probes may ride it. Disconnect for clean results.',
+        'یک تونل وصل است: تست‌ها ممکن است از داخل آن بروند. برای نتیجه تمیز قطع کن.',
+      ),
+    );
+  }
+}
+
+Widget _section(
+  BuildContext context,
+  Store s,
+  IconData icon,
+  String en,
+  String fa,
+  List<Widget> children,
+) {
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 14),
+    child: GlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _tr(s, en, fa),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    ),
+  );
+}
+
+Widget _hint(Store s, String en, String fa) => Padding(
+  padding: const EdgeInsets.only(bottom: 8),
+  child: Text(
+    _tr(s, en, fa),
+    style: const TextStyle(color: Colors.grey, fontSize: 12),
+  ),
+);
+
+Widget _switch(
+  Store s,
+  String en,
+  String fa,
+  bool value,
+  ValueChanged<bool> onChanged, {
+  String? subEn,
+  String? subFa,
+}) {
+  return SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    dense: true,
+    title: Text(_tr(s, en, fa)),
+    subtitle: subEn == null
+        ? null
+        : Text(
+            _tr(s, subEn, subFa ?? subEn),
+            style: const TextStyle(fontSize: 12),
+          ),
+    value: value,
+    onChanged: onChanged,
+  );
+}
+
+// ------------------------------------------------------------------
+// Psiphon Settings (full)
+// ------------------------------------------------------------------
+
+class PsiphonSettingsPage extends StatefulWidget {
+  const PsiphonSettingsPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<PsiphonSettingsPage> createState() => _PsiphonSettingsState();
+}
+
+class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
+  Store get s => widget.s;
+  ExtraSettings get x => s.extra;
+  late final _socksCtl = TextEditingController(text: '${x.psiSocksPort}');
+  late final _httpCtl = TextEditingController(text: '${x.psiHttpPort}');
+  late final _cdnIpsCtl = TextEditingController(text: x.cdnIps.join('\n'));
+  late final _sniCtl = TextEditingController(text: x.sniName);
+  final _passCtl = TextEditingController();
+  final _aesImportCtl = TextEditingController();
+  List<String> _generated = [];
+
+  @override
+  void dispose() {
+    _socksCtl.dispose();
+    _httpCtl.dispose();
+    _cdnIpsCtl.dispose();
+    _sniCtl.dispose();
+    _passCtl.dispose();
+    _aesImportCtl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    s.save();
+    setState(() {});
+  }
+
+  String _countryValue() {
+    final codes = livePsiRegions.isEmpty
+        ? psiCountries.keys.toList()
+        : livePsiRegions.where(psiCountries.containsKey).toList();
+    return codes.contains(s.psiCountry) ? s.psiCountry : '';
+  }
+
+  List<String> _generate() {
+    x.cdnIps = parseCdnIps(_cdnIpsCtl.text);
+    x.sniName = _sniCtl.text.trim();
+    final links = generateCdnLinks(baseLinks: s.cdnBaseLinks(), s: x);
+    s.save();
+    setState(() => _generated = links);
+    return links;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(_tr(s, 'Psiphon Settings', 'تنظیمات سایفون'))),
+      body: ListenableBuilder(
+        listenable: s,
+        builder: (ctx, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // Mode + country (real flags), applied immediately.
+            _section(ctx, s, Icons.public, 'Mode & country', 'حالت و کشور', [
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final m in ['vpn', 'proxy', 'combo'])
+                    ChoiceChip(
+                      label: Text(s.t('psi_mode_$m')),
+                      selected: s.psiMode == m,
+                      onSelected: (_) {
+                        s.psiMode = m;
+                        _save();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              DropdownButton<String>(
+                value: _countryValue(),
+                isExpanded: true,
+                items: [
+                  DropdownMenuItem(
+                    value: '',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.public, size: 20),
+                        const SizedBox(width: 10),
+                        Text(s.t('all_regions')),
+                      ],
+                    ),
+                  ),
+                  for (final code
+                      in (livePsiRegions.isEmpty
+                          ? psiCountries.keys.toList()
+                          : livePsiRegions
+                                .where(psiCountries.containsKey)
+                                .toList()))
+                    DropdownMenuItem(
+                      value: code,
+                      child: Row(
+                        children: [
+                          FlagChip(code),
+                          const SizedBox(width: 10),
+                          Text(psiCountries[code]!),
+                        ],
+                      ),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    s.psiCountry = v;
+                    _save();
+                  }
+                },
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.tune, size: 18),
+                label: Text(
+                  _tr(
+                    s,
+                    'Combo configs, custom proxy, volunteer relay, setup link',
+                    'کانفیگ‌های ترکیبی، پروکسی سفارشی، رله داوطلبانه، لینک تنظیمات',
+                  ),
+                ),
+                onPressed: () => Navigator.push(
+                  ctx,
+                  MaterialPageRoute(builder: (_) => PsiphonSetupPage(s)),
+                ),
+              ),
+            ]),
+
+            // Protocol select + Wild toggle.
+            _section(ctx, s, Icons.hub_outlined, 'Protocol', 'پروتکل', [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final f in const [
+                    ('all', 'All', 'همه'),
+                    ('direct', 'Direct', 'مستقیم'),
+                    ('inproxy', 'Volunteer relay', 'رله داوطلبانه'),
+                    ('meek', 'Fronted (meek)', 'فرانت‌شده'),
+                    ('custom', 'Custom', 'سفارشی'),
+                  ])
+                    ChoiceChip(
+                      label: Text(_tr(s, f.$2, f.$3)),
+                      selected: x.psiProtocolFamily == f.$1,
+                      onSelected: (_) {
+                        x.psiProtocolFamily = f.$1;
+                        _save();
+                      },
+                    ),
+                ],
+              ),
+              if (x.psiProtocolFamily == 'custom') ...[
+                const SizedBox(height: 8),
+                _hint(
+                  s,
+                  'Pick the exact tunnel protocols. Empty = all.',
+                  'پروتکل‌های دقیق تونل را انتخاب کن. خالی یعنی همه.',
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in kPsiAllProtocols)
+                      FilterChip(
+                        label: Text(p, style: const TextStyle(fontSize: 11)),
+                        selected: x.psiProtocols.contains(p),
+                        onSelected: (v) {
+                          if (v) {
+                            x.psiProtocols.add(p);
+                          } else {
+                            x.psiProtocols.remove(p);
+                          }
+                          _save();
+                        },
+                      ),
+                  ],
+                ),
+              ],
+              _switch(
+                s,
+                'Wild وحشی on connect',
+                'وحشی هنگام اتصال',
+                x.psiWild,
+                (v) {
+                  x.psiWild = v;
+                  _save();
+                },
+                subEn: 'A Psiphon connect sweeps protocol families x regions; first real traffic wins.',
+                subFa: 'اتصال سایفون خانواده‌های پروتکل و منطقه‌ها را یکی‌یکی امتحان می‌کند؛ اولین ترافیک واقعی برنده است.',
+              ),
+              if (s.wildRunning || s.wildStatus.isNotEmpty)
+                Text(
+                  s.wildStatus,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.pets, size: 18),
+                    label: Text(_tr(s, 'Start Wild now', 'وحشی را شروع کن')),
+                    onPressed: s.wildRunning
+                        ? null
+                        : () {
+                            s.mode = 'psiphon';
+                            s.single = null;
+                            s.save();
+                            unawaited(s.connectWild());
+                          },
+                  ),
+                  if (s.wildRunning)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                      label: Text(s.t('stop')),
+                      onPressed: s.stopWild,
+                    ),
+                ],
+              ),
+            ]),
+
+            // Local ports + Allow LAN.
+            _section(ctx, s, Icons.lan_outlined, 'Local proxy', 'پروکسی محلی', [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _socksCtl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'SOCKS port',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _httpCtl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'HTTP port',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton(
+                    onPressed: () {
+                      final a = int.tryParse(_socksCtl.text.trim());
+                      final b = int.tryParse(_httpCtl.text.trim());
+                      if (a == null ||
+                          b == null ||
+                          a < 1024 ||
+                          a > 65535 ||
+                          b < 1024 ||
+                          b > 65535 ||
+                          a == b) {
+                        toast(
+                          ctx,
+                          _tr(
+                            s,
+                            'Ports must be 1024-65535 and different',
+                            'پورت‌ها باید بین ۱۰۲۴ تا ۶۵۵۳۵ و متفاوت باشند',
+                          ),
+                        );
+                        return;
+                      }
+                      x.psiSocksPort = a;
+                      x.psiHttpPort = b;
+                      _save();
+                      toast(
+                        ctx,
+                        _tr(
+                          s,
+                          'Ports saved; they apply on next connect',
+                          'پورت‌ها ذخیره شد؛ از اتصال بعدی اعمال می‌شود',
+                        ),
+                      );
+                    },
+                    child: Text(s.t('save')),
+                  ),
+                ],
+              ),
+              _switch(
+                s,
+                'Allow LAN',
+                'اجازه شبکه محلی (LAN)',
+                x.psiAllowLan,
+                (v) {
+                  x.psiAllowLan = v;
+                  s.save();
+                  unawaited(s.syncLanRelay());
+                  setState(() {});
+                },
+                subEn: 'Other devices on this Wi-Fi can use the Psiphon SOCKS/HTTP proxy. No password: anyone on the network can use it while Psiphon is connected.',
+                subFa: 'دستگاه‌های دیگر روی همین وای‌فای می‌توانند از پروکسی سایفون استفاده کنند. رمز ندارد: تا وقتی سایفون وصل است هر کسی روی شبکه می‌تواند استفاده کند.',
+              ),
+              if (s.lanRelay.endpoints.isNotEmpty)
+                SelectableText(
+                  s.lanRelay.endpoints.join('\n'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+            ]),
+
+            // CDN fronting.
+            _section(
+              ctx,
+              s,
+              Icons.cloud_outlined,
+              'CDN fronting',
+              'فرانتینگ CDN',
+              [
+                _hint(
+                  s,
+                  'Fronting toggles remove those transports from Psiphon (fronted meek) and from the generated CDN configs below.',
+                  'کلیدهای فرانتینگ آن انتقال‌ها را از سایفون (میک فرانت‌شده) و از کانفیگ‌های CDN ساخته‌شده پایین حذف می‌کنند.',
+                ),
+                _switch(s, 'Fronting TLS', 'فرانتینگ TLS', x.frontTls, (v) {
+                  x.frontTls = v;
+                  _save();
+                }),
+                _switch(s, 'Fronting HTTP', 'فرانتینگ HTTP', x.frontHttp, (v) {
+                  x.frontHttp = v;
+                  _save();
+                }),
+                _switch(s, 'Fronting QUIC', 'فرانتینگ QUIC', x.frontQuic, (v) {
+                  x.frontQuic = v;
+                  _save();
+                }),
+                _switch(
+                  s,
+                  'Skip certificate verify',
+                  'رد کردن بررسی گواهی',
+                  x.skipCertVerify,
+                  (v) {
+                    x.skipCertVerify = v;
+                    _save();
+                  },
+                  subEn: 'Applies to generated CDN configs (allowInsecure) and scanner export. Psiphon\'s own tunnel has no such setting, so it is not faked there.',
+                  subFa: 'برای کانفیگ‌های CDN ساخته‌شده و خروجی اسکنر است. تونل خود سایفون چنین تنظیمی ندارد، پس آنجا جعل نمی‌شود.',
+                ),
+                _switch(
+                  s,
+                  'Built-in configs',
+                  'کانفیگ‌های داخلی',
+                  x.useBuiltinConfigs,
+                  (v) {
+                    x.useBuiltinConfigs = v;
+                    _save();
+                  },
+                  subEn: 'On: generate from provider configs. Off: from your personal list.',
+                  subFa: 'روشن: از کانفیگ‌های ارائه‌دهنده بساز. خاموش: از لیست شخصی خودت.',
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final t in ExtraSettings.kCdnTypes)
+                      ChoiceChip(
+                        label: Text(t),
+                        selected: x.cdnType == t,
+                        onSelected: (_) {
+                          x.cdnType = t;
+                          _save();
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _cdnIpsCtl,
+                  minLines: 3,
+                  maxLines: 8,
+                  decoration: InputDecoration(
+                    labelText: _tr(
+                      s,
+                      'CDN IPs (max 64, one per line)',
+                      'آی‌پی‌های CDN (حداکثر ۶۴، هر خط یکی)',
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.radar, size: 18),
+                      label: Text(
+                        _tr(
+                          s,
+                          'Find IPs (IP Scanner)',
+                          'پیدا کردن آی‌پی (اسکنر آی‌پی)',
+                        ),
+                      ),
+                      onPressed: () =>
+                          Navigator.push(
+                            ctx,
+                            MaterialPageRoute(
+                              builder: (_) => IpScannerPage(
+                                s,
+                                initialType: x.cdnType == 'Custom'
+                                    ? 'Cloudflare'
+                                    : x.cdnType,
+                              ),
+                            ),
+                          ).then((_) {
+                            _cdnIpsCtl.text = x.cdnIps.join('\n');
+                            setState(() {});
+                          }),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        x.cdnIps = parseCdnIps(_cdnIpsCtl.text);
+                        _cdnIpsCtl.text = x.cdnIps.join('\n');
+                        _save();
+                        toast(ctx, '${x.cdnIps.length} IPs');
+                      },
+                      child: Text(_tr(s, 'Clean list', 'تمیز کردن لیست')),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _switch(
+                  s,
+                  'No SNI',
+                  'بدون SNI',
+                  x.noSni,
+                  (v) {
+                    x.noSni = v;
+                    _save();
+                  },
+                  subEn: 'Generated configs dial the CDN IP with no SNI extension (host header kept).',
+                  subFa: 'کانفیگ‌های ساخته‌شده بدون SNI به آی‌پی CDN وصل می‌شوند (هدر هاست می‌ماند).',
+                ),
+                TextField(
+                  controller: _sniCtl,
+                  enabled: !x.noSni,
+                  decoration: InputDecoration(
+                    labelText: _tr(
+                      s,
+                      'SNI name (empty = keep config SNI)',
+                      'نام SNI (خالی یعنی SNI خود کانفیگ)',
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: x.tlsProfile,
+                  decoration: InputDecoration(
+                    labelText: _tr(
+                      s,
+                      'TLS profile (fingerprint)',
+                      'پروفایل TLS (اثر انگشت)',
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final p in ExtraSettings.kTlsProfiles)
+                      DropdownMenuItem(
+                        value: p,
+                        child: Text(p.isEmpty ? _tr(s, 'None', 'هیچ‌کدام') : p),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      x.tlsProfile = v;
+                      _save();
+                    }
+                  },
+                ),
+              ],
+            ),
+
+            // Export: Raw URL + AES encrypted URL.
+            _section(
+              ctx,
+              s,
+              Icons.ios_share_outlined,
+              'Export generated configs',
+              'خروجی کانفیگ‌های ساخته‌شده',
+              [
+                _hint(
+                  s,
+                  'Generates fronted variants from the base configs x CDN IPs (max 256). Raw URL = the links themselves. AES URL = the same links encrypted with your password (AES-256); without the password nobody can read them.',
+                  'از کانفیگ‌های پایه و آی‌پی‌های CDN نسخه فرانت‌شده می‌سازد (حداکثر ۲۵۶). لینک خام خود کانفیگ‌هاست. لینک AES همان‌ها را با رمز تو رمزگذاری می‌کند؛ بدون رمز خوانده نمی‌شود.',
+                ),
+                if (_generated.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '${_generated.length} ${_tr(s, 'configs generated', 'کانفیگ ساخته شد')}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.copy_all_outlined, size: 18),
+                      label: Text(_tr(s, 'Copy Raw URL', 'کپی لینک خام')),
+                      onPressed: () {
+                        final links = _generate();
+                        if (links.isEmpty) {
+                          toast(
+                            ctx,
+                            _tr(
+                              s,
+                              'No base configs: refresh providers first',
+                              'کانفیگ پایه‌ای نیست: اول ارائه‌دهنده‌ها را به‌روز کن',
+                            ),
+                          );
+                          return;
+                        }
+                        copyText(ctx, s, links.join('\n'));
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.playlist_add, size: 18),
+                      label: Text(
+                        _tr(s, 'Add Raw to list', 'افزودن خام به لیست'),
+                      ),
+                      onPressed: () {
+                        final links = _generate();
+                        final added = s.addGeneratedLinks(links);
+                        toast(
+                          ctx,
+                          '$added ${_tr(s, 'added', 'اضافه شد')} / ${links.length}',
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _passCtl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: _tr(s, 'AES password', 'رمز AES'),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.lock_outline, size: 18),
+                      label: Text(_tr(s, 'Copy AES URL', 'کپی لینک AES')),
+                      onPressed: () {
+                        if (_passCtl.text.isEmpty) {
+                          toast(
+                            ctx,
+                            _tr(
+                              s,
+                              'Enter a password first',
+                              'اول رمز را وارد کن',
+                            ),
+                          );
+                          return;
+                        }
+                        final links = _generate();
+                        if (links.isEmpty) {
+                          toast(
+                            ctx,
+                            _tr(
+                              s,
+                              'No base configs: refresh providers first',
+                              'کانفیگ پایه‌ای نیست: اول ارائه‌دهنده‌ها را به‌روز کن',
+                            ),
+                          );
+                          return;
+                        }
+                        copyText(
+                          ctx,
+                          s,
+                          aesExportUrl(links.join('\n'), _passCtl.text),
+                        );
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.lock_open_outlined, size: 18),
+                      label: Text(
+                        _tr(s, 'Add AES to list', 'افزودن AES به لیست'),
+                      ),
+                      onPressed: () {
+                        if (_passCtl.text.isEmpty) {
+                          toast(
+                            ctx,
+                            _tr(
+                              s,
+                              'Enter a password first',
+                              'اول رمز را وارد کن',
+                            ),
+                          );
+                          return;
+                        }
+                        final links = _generate();
+                        // Round-trip through the encrypted form so what
+                        // lands in the list is exactly what the AES URL
+                        // carries, decrypted with the same password.
+                        final plain = aesImportUrl(
+                          aesExportUrl(links.join('\n'), _passCtl.text),
+                          _passCtl.text,
+                        );
+                        if (plain == null) {
+                          toast(
+                            ctx,
+                            _tr(s, 'Encryption failed', 'رمزگذاری نشد'),
+                          );
+                          return;
+                        }
+                        final added = s.addGeneratedLinks(plain.split('\n'));
+                        toast(
+                          ctx,
+                          '$added ${_tr(s, 'added', 'اضافه شد')} / ${links.length}',
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _aesImportCtl,
+                  minLines: 1,
+                  maxLines: 3,
+                  decoration: InputDecoration(
+                    labelText: _tr(
+                      s,
+                      'Paste an AES URL to import',
+                      'لینک AES را برای وارد کردن بچسبان',
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: Text(
+                    _tr(
+                      s,
+                      'Decrypt + add to list',
+                      'رمزگشایی و افزودن به لیست',
+                    ),
+                  ),
+                  onPressed: () {
+                    final plain = aesImportUrl(
+                      _aesImportCtl.text,
+                      _passCtl.text,
+                    );
+                    if (plain == null) {
+                      toast(
+                        ctx,
+                        _tr(
+                          s,
+                          'Wrong password or bad AES URL',
+                          'رمز اشتباه است یا لینک AES خراب است',
+                        ),
+                      );
+                      return;
+                    }
+                    final added = s.addGeneratedLinks(plain.split('\n'));
+                    toast(ctx, '$added ${_tr(s, 'added', 'اضافه شد')}');
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------
+// Extra tools: blocking, geo, anti-censorship, free configs,
+// WARP/MASQUE entries, YouTube split, scanner navigation.
+// ------------------------------------------------------------------
+
+class ExtraToolsPage extends StatefulWidget {
+  const ExtraToolsPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<ExtraToolsPage> createState() => _ExtraToolsState();
+}
+
+class _ExtraToolsState extends State<ExtraToolsPage> {
+  Store get s => widget.s;
+  ExtraSettings get x => s.extra;
+  bool _freeBusy = false;
+  bool _warpBusy = false;
+  String _freeStatus = '';
+
+  String _geoLine() {
+    if (x.geoUpdatedAt == 0) {
+      return _tr(
+        s,
+        'Geo files: never downloaded. Blocking uses the built-in short lists below.',
+        'فایل‌های ژئو: هنوز دانلود نشده. مسدودسازی از لیست‌های کوتاه داخلی پایین استفاده می‌کند.',
+      );
+    }
+    final d = DateTime.fromMillisecondsSinceEpoch(x.geoUpdatedAt * 1000);
+    return '${_tr(s, 'Geo files updated', 'فایل‌های ژئو به‌روز شد')}: '
+        '${d.toString().split('.').first}\n'
+        'ads ${x.geoCounts['category-ads-all'] ?? 0} · '
+        'malware ${x.geoCounts['malware'] ?? 0} · '
+        'phishing ${x.geoCounts['phishing'] ?? 0} · '
+        'cryptominers ${x.geoCounts['cryptominers'] ?? 0}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(_tr(s, 'Extra tools', 'ابزارهای اضافه'))),
+      body: ListenableBuilder(
+        listenable: s,
+        builder: (ctx, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _section(
+              ctx,
+              s,
+              Icons.block_outlined,
+              'Ads & malicious blocking',
+              'مسدودسازی تبلیغ و لینک مخرب',
+              [
+                _hint(
+                  s,
+                  'Real routing rules to the blackhole outbound, applied on every connect (including Psiphon VPN mode). Before a geo update: built-in lists (${kBuiltinAdsDomains.length} ad/tracker domains, ${kBuiltinMaliciousDomains.length} miner domains). After: the full downloaded categories.',
+                  'قانون مسیریابی واقعی به خروجی بلک‌هول، در هر اتصال اعمال می‌شود (حالت VPN سایفون هم). قبل از به‌روزرسانی ژئو: لیست‌های داخلی (${kBuiltinAdsDomains.length} دامنه تبلیغ/ردیاب، ${kBuiltinMaliciousDomains.length} دامنه ماینر). بعد از آن: دسته‌های کامل دانلودشده.',
+                ),
+                _switch(s, 'Ads Block', 'مسدودسازی تبلیغات', x.blockAds, (v) {
+                  x.blockAds = v;
+                  s.save();
+                  setState(() {});
+                }),
+                _switch(
+                  s,
+                  'Block malicious links',
+                  'مسدودسازی لینک‌های مخرب',
+                  x.blockMalicious,
+                  (v) {
+                    x.blockMalicious = v;
+                    s.save();
+                    setState(() {});
+                  },
+                ),
+                Text(_geoLine(), style: const TextStyle(fontSize: 12)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.public, size: 18),
+                      label: Text(
+                        _tr(
+                          s,
+                          'Update geo asset files',
+                          'به‌روزرسانی فایل‌های ژئو',
+                        ),
+                      ),
+                      onPressed: s.geoBusy
+                          ? null
+                          : () async {
+                              final ok = await s.updateGeoAssets();
+                              if (!ctx.mounted) return;
+                              toast(
+                                ctx,
+                                ok
+                                    ? _tr(
+                                        s,
+                                        'Geo files updated',
+                                        'فایل‌های ژئو به‌روز شد',
+                                      )
+                                    : _tr(
+                                        s,
+                                        'Geo update failed, previous kept',
+                                        'به‌روزرسانی ژئو نشد، قبلی ماند',
+                                      ),
+                              );
+                              setState(() {});
+                            },
+                    ),
+                    if (s.geoBusy)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(s.geoStatus),
+                        ],
+                      ),
+                  ],
+                ),
+                _hint(
+                  s,
+                  'Downloaded as extra geo files beside the bundled ones (the core plugin re-copies its bundled files on every start, so replacing those would be undone). Rules reference the extra files directly.',
+                  'به‌صورت فایل ژئوی اضافه کنار فایل‌های داخلی دانلود می‌شود (پلاگین هسته در هر شروع فایل‌های داخلی را دوباره کپی می‌کند، پس جایگزینی آن‌ها برمی‌گشت). قانون‌ها مستقیم به فایل‌های اضافه اشاره می‌کنند.',
+                ),
+              ],
+            ),
+            _section(
+              ctx,
+              s,
+              Icons.shield_outlined,
+              'Anti-censorship parameters',
+              'پارامترهای ضد فیلتر',
+              [
+                _hint(
+                  s,
+                  'Refreshes provider configs, CDN range lists, the Bunny edge list and geo files. Psiphon\'s own parameters are fetched by its tunnel core on every connect; there is no app-side refresh for them, and this page does not pretend otherwise.',
+                  'کانفیگ‌های ارائه‌دهنده، لیست رنج‌های CDN، لیست لبه Bunny و فایل‌های ژئو را تازه می‌کند. پارامترهای خود سایفون را هسته تونلش در هر اتصال می‌گیرد؛ از سمت برنامه تازه‌سازی برایشان نیست و این صفحه وانمود نمی‌کند که هست.',
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: Text(
+                    _tr(
+                      s,
+                      'Update anti-censorship parameters',
+                      'به‌روزرسانی پارامترهای ضد فیلتر',
+                    ),
+                  ),
+                  onPressed: s.antiBusy
+                      ? null
+                      : () async {
+                          await s.updateAntiCensorship();
+                          if (mounted) setState(() {});
+                        },
+                ),
+                if (s.antiStatus.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    s.antiStatus,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+            _section(
+              ctx,
+              s,
+              Icons.card_giftcard_outlined,
+              'Get Free Config',
+              'گرفتن کانفیگ رایگان',
+              [
+                _hint(
+                  s,
+                  'From the existing providers only: refreshes them and adds their best configs (max 100) to your personal list.',
+                  'فقط از ارائه‌دهنده‌های موجود: تازه‌شان می‌کند و بهترین کانفیگ‌هایشان (حداکثر ۱۰۰) را به لیست شخصی اضافه می‌کند.',
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: Text(_tr(s, 'Get Free Config', 'گرفتن کانفیگ رایگان')),
+                  onPressed: _freeBusy
+                      ? null
+                      : () async {
+                          setState(() {
+                            _freeBusy = true;
+                            _freeStatus = _tr(
+                              s,
+                              'Refreshing providers…',
+                              'در حال تازه‌سازی ارائه‌دهنده‌ها…',
+                            );
+                          });
+                          final links = await s.getFreeConfigs();
+                          final added = s.addGeneratedLinks(links);
+                          if (!mounted) return;
+                          setState(() {
+                            _freeBusy = false;
+                            _freeStatus =
+                                '$added ${_tr(s, 'new configs added', 'کانفیگ جدید اضافه شد')} '
+                                '(${links.length} ${_tr(s, 'fetched', 'گرفته شد')})';
+                          });
+                        },
+                ),
+                if (_freeStatus.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _freeStatus,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ],
+            ),
+            _section(
+              ctx,
+              s,
+              Icons.vpn_key_outlined,
+              'WARP / MASQUE / YouTube entries',
+              'ورودی‌های WARP و MASQUE و یوتیوب',
+              [
+                _hint(
+                  s,
+                  'Adds ready entries to your personal list. WARP/MASQUE entries contain their private key, like every such config: do not share them. YouTube entry routes only YouTube through your best config, everything else direct.',
+                  'ورودی آماده به لیست شخصی اضافه می‌کند. ورودی‌های WARP و MASQUE کلید خصوصی خودشان را دارند، مثل هر کانفیگ این‌چنینی: به اشتراک نگذار. ورودی یوتیوب فقط یوتیوب را از بهترین کانفیگت رد می‌کند، بقیه مستقیم.',
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.add_link, size: 18),
+                      label: Text(
+                        _tr(
+                          s,
+                          'Add WARP/MASQUE entries',
+                          'افزودن ورودی WARP/MASQUE',
+                        ),
+                      ),
+                      onPressed: _warpBusy
+                          ? null
+                          : () async {
+                              setState(() => _warpBusy = true);
+                              final added = await s.addWarpMasqueEntries();
+                              if (!ctx.mounted) return;
+                              setState(() => _warpBusy = false);
+                              toast(
+                                ctx,
+                                '$added ${_tr(s, 'entries added', 'ورودی اضافه شد')}',
+                              );
+                            },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.smart_display_outlined, size: 18),
+                      label: Text(
+                        _tr(s, 'Add YouTube config', 'افزودن کانفیگ یوتیوب'),
+                      ),
+                      onPressed: () {
+                        final ok = s.addYoutubeEntry();
+                        toast(
+                          ctx,
+                          ok
+                              ? _tr(
+                                  s,
+                                  'YouTube config in your list',
+                                  'کانفیگ یوتیوب در لیستت هست',
+                                )
+                              : _tr(
+                                  s,
+                                  'No base config yet',
+                                  'هنوز کانفیگ پایه‌ای نیست',
+                                ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            _section(ctx, s, Icons.radar_outlined, 'Scanners', 'اسکنرها', [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.dns_outlined, size: 18),
+                    label: Text(_tr(s, 'DNS Scanner', 'اسکنر DNS')),
+                    onPressed: () => Navigator.push(
+                      ctx,
+                      MaterialPageRoute(builder: (_) => DnsScannerPage(s)),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.travel_explore_outlined, size: 18),
+                    label: Text(_tr(s, 'IP Scanner', 'اسکنر آی‌پی')),
+                    onPressed: () => Navigator.push(
+                      ctx,
+                      MaterialPageRoute(builder: (_) => IpScannerPage(s)),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(
+                      Icons.settings_ethernet_outlined,
+                      size: 18,
+                    ),
+                    label: Text(_tr(s, 'Psiphon Settings', 'تنظیمات سایفون')),
+                    onPressed: () => Navigator.push(
+                      ctx,
+                      MaterialPageRoute(builder: (_) => PsiphonSettingsPage(s)),
+                    ),
+                  ),
+                ],
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------
+// DNS Scanner
+// ------------------------------------------------------------------
+
+class DnsScannerPage extends StatefulWidget {
+  const DnsScannerPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<DnsScannerPage> createState() => _DnsScannerState();
+}
+
+class _DnsScannerState extends State<DnsScannerPage> {
+  Store get s => widget.s;
+  final _input = TextEditingController(
+    text:
+        '1.1.1.1\n1.0.0.1\n8.8.8.8\n8.8.4.4\n9.9.9.9\n'
+        '178.22.122.100\n185.51.200.2\n78.157.42.100\n78.157.42.101\n'
+        '94.140.14.14\n208.67.222.222\n77.88.8.8',
+  );
+  List<DnsProbeResult> _results = [];
+  bool _scanning = false;
+  bool _cancel = false;
+  int _done = 0, _total = 0;
+
+  @override
+  void dispose() {
+    _cancel = true;
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run() async {
+    _warnIfTunnelUp(context, s);
+    final ips = expandIpText(_input.text, cap: 1024);
+    if (ips.isEmpty) {
+      toast(
+        context,
+        _tr(s, 'No valid IPs or CIDRs', 'آی‌پی یا رنج معتبری نیست'),
+      );
+      return;
+    }
+    setState(() {
+      _scanning = true;
+      _cancel = false;
+      _results = [];
+      _done = 0;
+      _total = ips.length;
+    });
+    var i = 0;
+    final out = <DnsProbeResult>[];
+    Future<void> worker() async {
+      while (i < ips.length && !_cancel) {
+        final ip = ips[i++];
+        out.add(await probeDnsServer(ip));
+        if (mounted) {
+          setState(() {
+            _done++;
+            _results = sortDnsResults(out);
+          });
+        }
+      }
+    }
+
+    await Future.wait(List.generate(min(32, ips.length), (_) => worker()));
+    if (mounted) setState(() => _scanning = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final best = _results.where((r) => r.ok).firstOrNull;
+    return Scaffold(
+      appBar: AppBar(title: Text(_tr(s, 'DNS Scanner', 'اسکنر DNS'))),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _section(
+            context,
+            s,
+            Icons.dns_outlined,
+            'Servers to scan',
+            'سرورهای اسکن',
+            [
+              _hint(
+                s,
+                'IPs or CIDRs (max 1024). Each answer is validated; a private-IP answer for a public name is flagged suspicious, not healthy.',
+                'آی‌پی یا رنج (حداکثر ۱۰۲۴). هر پاسخ بررسی می‌شود؛ جواب آی‌پی خصوصی برای اسم عمومی مشکوک علامت می‌خورد، نه سالم.',
+              ),
+              TextField(
+                controller: _input,
+                minLines: 4,
+                maxLines: 10,
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 10),
+              if (_scanning) ...[
+                LinearProgressIndicator(
+                  value: _total == 0 ? null : _done / _total,
+                ),
+                const SizedBox(height: 6),
+                Text('$_done / $_total'),
+                const SizedBox(height: 6),
+              ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.radar, size: 18),
+                    label: Text(_tr(s, 'Scan', 'اسکن')),
+                    onPressed: _scanning ? null : _run,
+                  ),
+                  if (_scanning)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                      label: Text(s.t('stop')),
+                      onPressed: () => setState(() => _cancel = true),
+                    ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.clear_all, size: 18),
+                    label: Text(_tr(s, 'Clear', 'پاک کردن')),
+                    onPressed: _scanning
+                        ? null
+                        : () => setState(() => _results = []),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.data_object_outlined, size: 18),
+                    label: Text(_tr(s, 'Copy JSON', 'کپی JSON')),
+                    onPressed: _results.isEmpty
+                        ? null
+                        : () => copyText(
+                            context,
+                            s,
+                            const JsonEncoder.withIndent(
+                              '  ',
+                            ).convert([for (final r in _results) r.toJson()]),
+                          ),
+                  ),
+                  if (best != null)
+                    FilledButton.icon(
+                      icon: const Icon(Icons.check_circle_outline, size: 18),
+                      label: Text(
+                        '${_tr(s, 'Use best', 'استفاده از بهترین')}: ${best.ip}',
+                      ),
+                      onPressed: () {
+                        s.extra.customDns = best.ip;
+                        s.dnsMode = 'custom';
+                        s.save();
+                        toast(
+                          context,
+                          _tr(
+                            s,
+                            'DNS set to ${best.ip} (applies on next connect)',
+                            'DNS روی ${best.ip} تنظیم شد (از اتصال بعدی)',
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+          for (final r in _results)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: GlassCard(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      r.ok
+                          ? Icons.check_circle
+                          : (r.suspicious
+                                ? Icons.warning_amber_outlined
+                                : Icons.cancel_outlined),
+                      size: 18,
+                      color: r.ok
+                          ? const Color(0xFF2BD67B)
+                          : (r.suspicious
+                                ? Colors.orangeAccent
+                                : Colors.redAccent),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            r.ip,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          if (r.answers.isNotEmpty)
+                            Text(
+                              '${r.answers.join(', ')}'
+                              '${r.suspicious ? ' · ${_tr(s, 'suspicious answer', 'پاسخ مشکوک')}' : ''}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      r.ms >= 0 ? '${r.ms} ms' : '—',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------
+// IP Scanner
+// ------------------------------------------------------------------
+
+class IpScannerPage extends StatefulWidget {
+  const IpScannerPage(this.s, {super.key, this.initialType = 'Cloudflare'});
+  final Store s;
+  final String initialType;
+  @override
+  State<IpScannerPage> createState() => _IpScannerState();
+}
+
+class _IpScannerState extends State<IpScannerPage> {
+  Store get s => widget.s;
+  late String _type = kScannerTypes.contains(widget.initialType)
+      ? widget.initialType
+      : 'Cloudflare';
+  late final _sniCtl = TextEditingController(text: defaultSniFor(_type));
+  final _portCtl = TextEditingController(text: '443');
+  final _customCtl = TextEditingController();
+  int _count = 60;
+  List<IpProbeResult> _results = [];
+  bool _scanning = false;
+  bool _cancel = false;
+  int _done = 0, _total = 0;
+  String _stage = '';
+
+  @override
+  void dispose() {
+    _cancel = true;
+    _sniCtl.dispose();
+    _portCtl.dispose();
+    _customCtl.dispose();
+    super.dispose();
+  }
+
+  Future<Map<String, List<String>>> _seeds(String type) async {
+    final out = <String, List<String>>{};
+    for (final host in edgeSeedHosts(type)) {
+      try {
+        final addrs = await InternetAddress.lookup(host)
+            .timeout(const Duration(seconds: 5));
+        out[host] = [
+          for (final a in addrs)
+            if (a.type == InternetAddressType.IPv4) a.address,
+        ];
+      } catch (_) {
+        out[host] = [];
+      }
+    }
+    return out;
+  }
+
+  Future<void> _run() async {
+    _warnIfTunnelUp(context, s);
+    final sni = _sniCtl.text.trim();
+    final port = int.tryParse(_portCtl.text.trim()) ?? 443;
+    if (_type != 'WARP' && sni.isEmpty) {
+      toast(context, _tr(s, 'Enter an SNI name', 'نام SNI را وارد کن'));
+      return;
+    }
+    setState(() {
+      _scanning = true;
+      _cancel = false;
+      _results = [];
+      _done = 0;
+      _total = 0;
+      _stage = _tr(s, 'Preparing candidates…', 'در حال آماده‌سازی…');
+    });
+    final rng = Random();
+    var candidates = <String>[];
+    try {
+      if (_type == 'Bunny') {
+        _stage = _tr(s, 'Downloading edge list…', 'در حال دانلود لیست لبه…');
+        if (mounted) setState(() {});
+        final ips = await fetchBunnyEdgeIps();
+        if (ips == null) {
+          if (mounted) {
+            toast(
+              context,
+              _tr(s, 'Edge list download failed', 'دانلود لیست لبه نشد'),
+            );
+            setState(() => _scanning = false);
+          }
+          return;
+        }
+        candidates = scannerCandidates(
+          type: _type,
+          count: _count,
+          rng: rng,
+          bunnyIps: ips,
+        );
+      } else if (_type == 'Akamai' || _type == 'Fastly') {
+        final seeds = await _seeds(_type);
+        candidates = scannerCandidates(
+          type: _type,
+          count: _count,
+          rng: rng,
+          seeds: seeds,
+          ranges: s.rangesFor(_type),
+        );
+      } else if (_type == 'Cloudflare') {
+        candidates = scannerCandidates(
+          type: _type,
+          count: _count,
+          rng: rng,
+          ranges: s.rangesFor('Cloudflare'),
+        );
+      } else if (_type == 'WARP') {
+        candidates = scannerCandidates(
+          type: _type,
+          count: min(_count, 30),
+          rng: rng,
+        );
+      } else {
+        candidates = scannerCandidates(
+          type: _type,
+          count: _count,
+          rng: rng,
+          customText: _customCtl.text,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        toast(context, '$e');
+        setState(() => _scanning = false);
+      }
+      return;
+    }
+    if (candidates.isEmpty) {
+      if (mounted) {
+        toast(context, _tr(s, 'No candidates', 'کاندیدایی نیست'));
+        setState(() => _scanning = false);
+      }
+      return;
+    }
+    setState(() {
+      _total = candidates.length;
+      _stage = _type == 'WARP'
+          ? _tr(
+              s,
+              'Proving endpoints through the core (sequential)…',
+              'اثبات نقطه‌ها از داخل هسته (یکی‌یکی)…',
+            )
+          : _tr(s, 'TLS + SNI probe…', 'تست TLS و SNI…');
+    });
+    List<IpProbeResult> results;
+    if (_type == 'WARP') {
+      // UDP WireGuard: only a real core delay test proves an
+      // endpoint, and the native delay queue is sequential.
+      results = [];
+      for (final ip in candidates) {
+        if (_cancel) break;
+        final ms = await s.warpDelayForIp(ip);
+        results.add(
+          IpProbeResult(
+            ip: ip,
+            ms: ms >= 0 ? ms : -1,
+            certStatus: ms >= 0 ? 'traffic' : 'no-traffic',
+            detail: ms >= 0
+                ? _tr(s, 'traffic passed through core', 'ترافیک از هسته رد شد')
+                : _tr(s, 'no traffic proof', 'اثبات ترافیکی نشد'),
+          ),
+        );
+        if (mounted) {
+          setState(() {
+            _done++;
+            _results = sortProbeResults(results);
+          });
+        }
+      }
+    } else {
+      results = await runIpScan(
+        ips: candidates,
+        probe: (ip) => probeTlsIp(
+          ip,
+          sni,
+          port: port,
+          path: _type == 'Cloudflare' ? '/cdn-cgi/trace' : '/',
+          httpRequired: _type != 'Masque',
+        ),
+        onProgress: (d, t) {
+          if (mounted) setState(() => _done = d);
+        },
+        cancelled: () => _cancel,
+      );
+    }
+    if (mounted) {
+      setState(() {
+        _results = sortProbeResults(results);
+        _scanning = false;
+        _stage = '';
+      });
+    }
+  }
+
+  String _certLabel(IpProbeResult r) => switch (r.certStatus) {
+    'valid' => _tr(s, 'cert valid', 'گواهی معتبر'),
+    'invalid' => _tr(s, 'cert mismatch', 'گواهی ناهمخوان'),
+    'traffic' => _tr(s, 'traffic proven', 'ترافیک اثبات شد'),
+    'no-traffic' => _tr(s, 'no traffic', 'بدون ترافیک'),
+    _ => _tr(s, 'no TLS answer', 'پاسخ TLS نیست'),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final matched = _results.where((r) => r.matched).length;
+    return Scaffold(
+      appBar: AppBar(title: Text(_tr(s, 'IP Scanner', 'اسکنر آی‌پی'))),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _section(
+            context,
+            s,
+            Icons.travel_explore_outlined,
+            'Scan clean IPs',
+            'اسکن آی‌پی تمیز',
+            [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final t in kScannerTypes)
+                    ChoiceChip(
+                      label: Text(t),
+                      selected: _type == t,
+                      onSelected: _scanning
+                          ? null
+                          : (_) => setState(() {
+                              _type = t;
+                              _sniCtl.text = defaultSniFor(t);
+                            }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              _hint(
+                s,
+                _type == 'WARP'
+                    ? 'WARP endpoints are UDP: each candidate is proven with a real core delay test through a WARP config (max 30, sequential). No ping is presented as proof.'
+                    : 'Matched = TLS certificate validates for the SNI and the edge answers. Cert-mismatch IPs are shown with the certificate they presented, never counted as matched.',
+                _type == 'WARP'
+                    ? 'نقطه‌های WARP از نوع UDP هستند: هر کاندیدا با تست تأخیر واقعی هسته از داخل کانفیگ WARP اثبات می‌شود (حداکثر ۳۰، یکی‌یکی). هیچ پینگی به‌عنوان اثبات نشان داده نمی‌شود.'
+                    : 'همخوان یعنی گواهی TLS برای SNI معتبر است و لبه جواب می‌دهد. آی‌پی‌های با گواهی ناهمخوان با همان گواهی‌ای که نشان دادند نمایش داده می‌شوند و همخوان حساب نمی‌شوند.',
+              ),
+              if (_type != 'WARP')
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: _sniCtl,
+                        decoration: const InputDecoration(
+                          labelText: 'SNI',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _portCtl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Port',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              if (_type == 'Custom') ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _customCtl,
+                  minLines: 3,
+                  maxLines: 8,
+                  decoration: InputDecoration(
+                    labelText: _tr(s, 'IPs or CIDRs', 'آی‌پی یا رنج'),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text('${_tr(s, 'Count', 'تعداد')}: $_count'),
+                  Expanded(
+                    child: Slider(
+                      value: _count.toDouble(),
+                      min: 10,
+                      max: 300,
+                      divisions: 29,
+                      onChanged: _scanning
+                          ? null
+                          : (v) => setState(() => _count = v.round()),
+                    ),
+                  ),
+                ],
+              ),
+              if (_scanning) ...[
+                LinearProgressIndicator(
+                  value: _total == 0 ? null : _done / _total,
+                ),
+                const SizedBox(height: 6),
+                Text('$_stage $_done / $_total'),
+                const SizedBox(height: 6),
+              ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.radar, size: 18),
+                    label: Text(_tr(s, 'Scan', 'اسکن')),
+                    onPressed: _scanning ? null : _run,
+                  ),
+                  if (_scanning)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                      label: Text(s.t('stop')),
+                      onPressed: () => setState(() => _cancel = true),
+                    ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.clear_all, size: 18),
+                    label: Text(_tr(s, 'Clear', 'پاک کردن')),
+                    onPressed: _scanning
+                        ? null
+                        : () => setState(() => _results = []),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.sort, size: 18),
+                    label: Text(
+                      _tr(s, 'Sort by latency', 'مرتب‌سازی با تأخیر'),
+                    ),
+                    onPressed: _results.isEmpty
+                        ? null
+                        : () => setState(
+                            () => _results = sortProbeResults(_results),
+                          ),
+                  ),
+                ],
+              ),
+              if (_results.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '$matched ${_tr(s, 'matched', 'همخوان')} / ${_results.length}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.copy_all_outlined, size: 18),
+                      label: Text(
+                        _tr(s, 'Copy matched IPs', 'کپی آی‌پی‌های همخوان'),
+                      ),
+                      onPressed: matched == 0
+                          ? null
+                          : () => copyText(
+                              context,
+                              s,
+                              exportMatchedIps(_results),
+                            ),
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.data_object_outlined, size: 18),
+                      label: Text(_tr(s, 'Copy JSON', 'کپی JSON')),
+                      onPressed: () =>
+                          copyText(context, s, exportProbeJson(_results)),
+                    ),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.playlist_add, size: 18),
+                      label: Text(
+                        _tr(
+                          s,
+                          'Fill CDN IPs list (max 64)',
+                          'پر کردن لیست آی‌پی CDN (حداکثر ۶۴)',
+                        ),
+                      ),
+                      onPressed: matched == 0
+                          ? null
+                          : () {
+                              s.extra.cdnIps = parseCdnIps(
+                                exportMatchedIps(_results),
+                              );
+                              if (ExtraSettings.kCdnTypes.contains(_type)) {
+                                s.extra.cdnType = _type;
+                              }
+                              s.save();
+                              toast(
+                                context,
+                                '${s.extra.cdnIps.length} ${_tr(s, 'IPs saved to CDN list', 'آی‌پی در لیست CDN ذخیره شد')}',
+                              );
+                            },
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+          for (final r in _results)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: GlassCard(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      r.matched
+                          ? Icons.check_circle
+                          : (r.certStatus == 'invalid'
+                                ? Icons.warning_amber_outlined
+                                : Icons.cancel_outlined),
+                      size: 18,
+                      color: r.matched
+                          ? const Color(0xFF2BD67B)
+                          : (r.certStatus == 'invalid'
+                                ? Colors.orangeAccent
+                                : Colors.redAccent),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            r.ip,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            [
+                              _certLabel(r),
+                              if (r.httpStatus > 0) 'HTTP ${r.httpStatus}',
+                              if (r.detail.isNotEmpty) r.detail,
+                              if (r.certSubject.isNotEmpty) r.certSubject,
+                            ].join(' · '),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      r.ms >= 0 ? '${r.ms} ms' : '—',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

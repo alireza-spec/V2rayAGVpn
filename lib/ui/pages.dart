@@ -16,10 +16,13 @@ import '../engine/pool_engine.dart';
 import '../engine/psiphon_engine.dart';
 import '../engine/scanner.dart';
 import 'ai_chat.dart';
+import 'extra_pages.dart';
 import 'flag_sprite.dart';
 import 'logo.dart';
 import 'net_tools.dart';
+import 'share_links.dart';
 import 'share_vpn.dart';
+import 'smart_tools_page.dart';
 import 'speed_page.dart';
 
 const kTelegram = 'https://t.me/V2rayAG';
@@ -34,25 +37,46 @@ class FlagChip extends StatelessWidget {
   final double width;
   @override
   Widget build(BuildContext context) => Container(
-        width: width,
-        height: width * 0.68,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(color: Theme.of(context).colorScheme.onSurface.withOpacity(.18)),
-          boxShadow: [BoxShadow(color: Colors.black.withOpacity(.18), blurRadius: 4, offset: const Offset(0, 1))],
+    width: width,
+    height: width * 0.68,
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(5),
+      border: Border.all(
+        color: Theme.of(context).colorScheme.onSurface.withOpacity(.18),
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withOpacity(.18),
+          blurRadius: 4,
+          offset: const Offset(0, 1),
         ),
-        child: ClipRRect(borderRadius: BorderRadius.circular(4), child: FlagSprite(code: code.toLowerCase())),
-      );
+      ],
+    ),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(4),
+      child: FlagSprite(code: code.toLowerCase()),
+    ),
+  );
 }
 
 /// Glass surface: translucent, soft border, gentle shadow.
-BoxDecoration glassDecoration(BuildContext context, {double radius = 20, Color? tint}) {
+BoxDecoration glassDecoration(
+  BuildContext context, {
+  double radius = 20,
+  Color? tint,
+}) {
   final cs = Theme.of(context).colorScheme;
   return BoxDecoration(
     color: (tint ?? cs.surface).withOpacity(.72),
     borderRadius: BorderRadius.circular(radius),
     border: Border.all(color: cs.onSurface.withOpacity(.10)),
-    boxShadow: [BoxShadow(color: Colors.black.withOpacity(.14), blurRadius: 14, offset: const Offset(0, 4))],
+    boxShadow: [
+      BoxShadow(
+        color: Colors.black.withOpacity(.14),
+        blurRadius: 14,
+        offset: const Offset(0, 4),
+      ),
+    ],
   );
 }
 
@@ -72,10 +96,12 @@ String fmtDur(int s) {
   return '${t(s ~/ 3600)}:${t(s % 3600 ~/ 60)}:${t(s % 60)}';
 }
 
-void toast(BuildContext c, String m) =>
-    ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 2)));
+void toast(BuildContext c, String m) => ScaffoldMessenger.of(c).showSnackBar(
+  SnackBar(content: Text(m), duration: const Duration(seconds: 2)),
+);
 
-Future<String> clip() async => (await Clipboard.getData('text/plain'))?.text ?? '';
+Future<String> clip() async =>
+    (await Clipboard.getData('text/plain'))?.text ?? '';
 
 void copyText(BuildContext c, Store s, String t) {
   Clipboard.setData(ClipboardData(text: t));
@@ -104,60 +130,116 @@ Map<String, String> _linkInfoUncached(String l) {
       return {'p': 'json', 'n': name, 'h': name};
     }
     if (l.startsWith('vmess://')) {
-      final j = jsonDecode(utf8.decode(base64.decode(base64.normalize(l.substring(8))))) as Map<String, dynamic>;
-      return {'p': 'vmess', 'n': '${j['ps'] ?? ''}', 'h': '${j['add']}:${j['port']}'};
+      final j = jsonDecode(
+        utf8.decode(base64.decode(base64.normalize(l.substring(8)))),
+      ) as Map<String, dynamic>;
+      return {
+        'p': 'vmess',
+        'n': '${j['ps'] ?? ''}',
+        'h': '${j['add']}:${j['port']}',
+      };
     }
     final u = Uri.parse(l);
-    return {'p': u.scheme, 'n': Uri.decodeComponent(u.fragment), 'h': '${u.host}:${u.port}'};
+    return {
+      'p': u.scheme,
+      'n': Uri.decodeComponent(u.fragment),
+      'h': '${u.host}:${u.port}',
+    };
   } catch (_) {
     return {'p': '?', 'n': l, 'h': ''};
   }
 }
 
 Widget infoRow(String k, String v) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text(k, style: const TextStyle(color: Colors.grey)),
-        const SizedBox(width: 16),
-        Flexible(child: Text(v, textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.w700))),
-      ]),
-    );
+  padding: const EdgeInsets.symmetric(vertical: 5),
+  child: Row(
+    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    children: [
+      Text(k, style: const TextStyle(color: Colors.grey)),
+      const SizedBox(width: 16),
+      Flexible(
+        child: Text(
+          v,
+          textAlign: TextAlign.end,
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      ),
+    ],
+  ),
+);
 
 /// v1.0.7: info row whose value is a widget — used for the geo
 /// rows, where a small spinner replaces "-" while the background
 /// location lookup is still running (detecting, not empty).
 Widget infoRowW(String k, Widget v) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text(k, style: const TextStyle(color: Colors.grey)),
-        const SizedBox(width: 16),
-        Flexible(child: Align(alignment: AlignmentDirectional.centerEnd, child: v)),
-      ]),
-    );
+  padding: const EdgeInsets.symmetric(vertical: 5),
+  child: Row(
+    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    children: [
+      Text(k, style: const TextStyle(color: Colors.grey)),
+      const SizedBox(width: 16),
+      Flexible(
+        child: Align(alignment: AlignmentDirectional.centerEnd, child: v),
+      ),
+    ],
+  ),
+);
 
 /// v1.0.7: the value side of a geo row: spinner while detecting,
 /// "-" only after the lookup finished (or was never needed), the
 /// real value once it lands.
 Widget geoValue({required bool loading, required String? value}) {
-  if (value != null && value.isNotEmpty) return Text(value, textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.w700));
+  if (value != null && value.isNotEmpty)
+    return Text(
+      value,
+      textAlign: TextAlign.end,
+      style: const TextStyle(fontWeight: FontWeight.w700),
+    );
   if (loading) {
-    return const Row(mainAxisSize: MainAxisSize.min, children: [
-      SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-    ]);
+    return const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      ],
+    );
   }
-  return const Text('-', textAlign: TextAlign.end, style: TextStyle(fontWeight: FontWeight.w700));
+  return const Text(
+    '-',
+    textAlign: TextAlign.end,
+    style: TextStyle(fontWeight: FontWeight.w700),
+  );
 }
 
-Future<String?> ask(BuildContext c, Store s, String title, {String initial = ''}) {
+Future<String?> ask(
+  BuildContext c,
+  Store s,
+  String title, {
+  String initial = '',
+}) {
   final ctl = TextEditingController(text: initial);
   return showDialog<String>(
     context: c,
     builder: (_) => AlertDialog(
       title: Text(title),
-      content: TextField(controller: ctl, autofocus: true, minLines: 1, maxLines: 4),
+      content: TextField(
+        controller: ctl,
+        autofocus: true,
+        minLines: 1,
+        maxLines: 4,
+      ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(c), child: Text(s.t('cancel'))),
-        FilledButton(onPressed: () => Navigator.pop(c, ctl.text.trim()), child: Text(s.t('ok'))),
+        TextButton(
+          onPressed: () => Navigator.pop(c),
+          child: Text(s.t('cancel')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(c, ctl.text.trim()),
+          child: Text(s.t('ok')),
+        ),
       ],
     ),
   );
@@ -184,7 +266,13 @@ final _neverNotify = ChangeNotifier();
 /// preserved untouched. TickerMode also mutes every animation
 /// ticker in a hidden tab.
 class _Gated extends StatefulWidget {
-  const _Gated({required this.s, required this.active, required this.builder, this.eager = false, this.rebuildOnHide = true});
+  const _Gated({
+    required this.s,
+    required this.active,
+    required this.builder,
+    this.eager = false,
+    this.rebuildOnHide = true,
+  });
   final Store s;
   final bool active;
   // Build once even while inactive (drawer: a swipe-open drag
@@ -223,8 +311,11 @@ class _GatedState extends State<_Gated> {
 
   @override
   Widget build(BuildContext context) {
-    if (_cached == null && !widget.active && !widget.eager) return const SizedBox.shrink();
-    if (_cached == null || (widget.active && (_builtActive != true || _dirty)) || (!widget.active && widget.rebuildOnHide && _builtActive != false)) {
+    if (_cached == null && !widget.active && !widget.eager)
+      return const SizedBox.shrink();
+    if (_cached == null ||
+        (widget.active && (_builtActive != true || _dirty)) ||
+        (!widget.active && widget.rebuildOnHide && _builtActive != false)) {
       _cached = widget.builder(context);
       _builtActive = widget.active;
       _dirty = false;
@@ -258,7 +349,11 @@ class _ShellState extends State<Shell> {
   late String _lang = s.lang;
 
   void _onStore() {
-    if (s.tab != _tab || s.connectedViaTab != _via || s.engine.state.phase != _eng || s.psiphon.state.phase != _psi || s.lang != _lang) {
+    if (s.tab != _tab ||
+        s.connectedViaTab != _via ||
+        s.engine.state.phase != _eng ||
+        s.psiphon.state.phase != _psi ||
+        s.lang != _lang) {
       _tab = s.tab;
       _via = s.connectedViaTab;
       _eng = s.engine.state.phase;
@@ -281,7 +376,11 @@ class _ShellState extends State<Shell> {
   }
 
   void _maybeOnboard(BuildContext ctx) {
-    if (s.onboarded || Shell._onboardingShown || s.myLinks.isNotEmpty || s.mySubs.isNotEmpty) return;
+    if (s.onboarded ||
+        Shell._onboardingShown ||
+        s.myLinks.isNotEmpty ||
+        s.mySubs.isNotEmpty)
+      return;
     Shell._onboardingShown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!ctx.mounted) return;
@@ -311,127 +410,319 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final ctx = context;
     _maybeOnboard(ctx);
-    const names = ['home', 'servers', 'subs', 'tools', 'settings'];
-    const icons = [Icons.power_settings_new, Icons.dns_outlined, Icons.link, Icons.build_outlined, Icons.tune];
+    const names = ['home', 'servers', 'tools', 'settings'];
+    const icons = [
+      Icons.power_settings_new,
+      Icons.dns_outlined,
+      Icons.build_outlined,
+      Icons.tune,
+    ];
     return Scaffold(
       onDrawerChanged: (o) {
         if (o != _drawerOpen) setState(() => _drawerOpen = o);
       },
-            appBar: AppBar(
-              title: Row(children: [
-                ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.memory(_logoBytes, width: 32, height: 32)),
-                const SizedBox(width: 10),
-                const Text('V2rayAG', style: TextStyle(fontWeight: FontWeight.w800)),
-              ]),
-              actions: [
-                IconButton(
-                  tooltip: s.t('speedtest'),
-                  icon: Icon(Icons.speed, color: (s.engine.state.phase == Phase.connected || s.psiphon.state.phase == PsiphonPhase.connected) ? null : Colors.grey),
-                  onPressed: (s.engine.state.phase == Phase.connected || s.psiphon.state.phase == PsiphonPhase.connected)
-                      ? () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => SpeedTestPage(s, autoStart: true)))
-                      : null,
-                ),
-                IconButton(
-                  tooltip: s.t('favorites'),
-                  icon: const Icon(Icons.star_border),
-                  onPressed: () {
-                    if (s.favorites.isEmpty) {
-                      toast(ctx, s.t('nofav'));
-                    } else {
-                      Navigator.push(ctx, MaterialPageRoute(builder: (_) => FavoritesPage(s)));
-                    }
-                  },
-                ),
-                IconButton(icon: const Icon(Icons.article_outlined), tooltip: s.t('logs'), onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => LogsPage(s)))),
-                IconButton(
-                  icon: Icon(Icons.auto_awesome, color: Theme.of(ctx).colorScheme.primary),
-                  tooltip: s.t('aichat'),
-                  onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => AiChatPage(s))),
-                ),
-              ],
+      appBar: AppBar(
+        title: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: Image.memory(_logoBytes, width: 32, height: 32),
             ),
-            drawer: Drawer(
-              child: SafeArea(
-                child: _Gated(
-                  s: s,
-                  active: _drawerOpen,
-                  eager: true,
-                  builder: (_) {
-                    // v1.0.6: the drawer status covers every path, not
-                    // just the core engine — Psiphon, Psiphon+V2ray
-                    // combo, and core modes (Smart/Auto/CDN/Personal).
-                    // The store notifies on Psiphon state changes, so
-                    // this rebuilds when the tunnel connects, while the
-                    // inner stream still feeds live engine values.
-                    final psi = s.psiphon.state;
-                    final psiOn = psi.phase == PsiphonPhase.connected && !s.psiComboBusy;
-                    final combo = s.psiComboActive;
-                    return StreamBuilder<EngineState>(
-                      stream: s.engine.states,
-                      initialData: s.engine.state,
-                      builder: (_, snap) {
-                        // Closed drawer: engine ticks return the
-                        // cached drawer instead of rebuilding it.
-                        if (!_drawerOpen && _drawerCached != null) return _drawerCached!;
-                        final e = snap.data!;
-                        final engOn = e.phase == Phase.connected;
-                        final on = combo || psiOn || engOn;
-                        final busy = !on && (e.phase == Phase.searching || e.phase == Phase.testing || e.phase == Phase.connecting || e.phase == Phase.switching || psi.phase == PsiphonPhase.connecting || s.psiComboBusy);
-                    final accent = Theme.of(ctx).colorScheme.primary;
-                    final color = on ? const Color(0xFF2BD67B) : (busy ? const Color(0xFF4DA3FF) : Colors.grey);
-                    Widget item(IconData ic, String label, VoidCallback f, {int? tab, Widget? trailing}) => ListTile(
-                          dense: true,
-                          selected: tab != null && s.tab == tab,
-                          selectedTileColor: accent.withOpacity(.14),
-                          leading: Icon(ic),
-                          title: Text(label),
-                          trailing: trailing,
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            f();
-                          },
-                        );
-                    Widget head(String t) => Padding(padding: const EdgeInsets.fromLTRB(20, 14, 20, 2), child: Text(t, style: const TextStyle(fontSize: 11, letterSpacing: 1.4, fontWeight: FontWeight.w800, color: Colors.grey)));
-                    return _drawerCached = Column(children: [
+            const SizedBox(width: 10),
+            const Text(
+              'V2rayAG',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: s.t('speedtest'),
+            icon: Icon(
+              Icons.speed,
+              color:
+                  (s.engine.state.phase == Phase.connected ||
+                      s.psiphon.state.phase == PsiphonPhase.connected)
+                  ? null
+                  : Colors.grey,
+            ),
+            onPressed:
+                (s.engine.state.phase == Phase.connected ||
+                    s.psiphon.state.phase == PsiphonPhase.connected)
+                ? () => Navigator.push(
+                    ctx,
+                    MaterialPageRoute(
+                      builder: (_) => SpeedTestPage(s, autoStart: true),
+                    ),
+                  )
+                : null,
+          ),
+          IconButton(
+            tooltip: s.t('favorites'),
+            icon: const Icon(Icons.star_border),
+            onPressed: () {
+              if (s.favorites.isEmpty) {
+                toast(ctx, s.t('nofav'));
+              } else {
+                Navigator.push(
+                  ctx,
+                  MaterialPageRoute(builder: (_) => FavoritesPage(s)),
+                );
+              }
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.article_outlined),
+            tooltip: s.t('logs'),
+            onPressed: () => Navigator.push(
+              ctx,
+              MaterialPageRoute(builder: (_) => LogsPage(s)),
+            ),
+          ),
+          IconButton(
+            icon: Icon(
+              Icons.auto_awesome,
+              color: Theme.of(ctx).colorScheme.primary,
+            ),
+            tooltip: s.t('aichat'),
+            onPressed: () => Navigator.push(
+              ctx,
+              MaterialPageRoute(builder: (_) => AiChatPage(s)),
+            ),
+          ),
+        ],
+      ),
+      drawer: Drawer(
+        child: SafeArea(
+          child: _Gated(
+            s: s,
+            active: _drawerOpen,
+            eager: true,
+            builder: (_) {
+              // v1.0.6: the drawer status covers every path, not
+              // just the core engine — Psiphon, Psiphon+V2ray
+              // combo, and core modes (Smart/Auto/CDN/Personal).
+              // The store notifies on Psiphon state changes, so
+              // this rebuilds when the tunnel connects, while the
+              // inner stream still feeds live engine values.
+              final psi = s.psiphon.state;
+              final psiOn =
+                  psi.phase == PsiphonPhase.connected && !s.psiComboBusy;
+              final combo = s.psiComboActive;
+              return StreamBuilder<EngineState>(
+                stream: s.engine.states,
+                initialData: s.engine.state,
+                builder: (_, snap) {
+                  // Closed drawer: engine ticks return the
+                  // cached drawer instead of rebuilding it.
+                  if (!_drawerOpen && _drawerCached != null)
+                    return _drawerCached!;
+                  final e = snap.data!;
+                  final engOn = e.phase == Phase.connected;
+                  final on = combo || psiOn || engOn;
+                  final busy =
+                      !on &&
+                      (e.phase == Phase.searching ||
+                          e.phase == Phase.testing ||
+                          e.phase == Phase.connecting ||
+                          e.phase == Phase.switching ||
+                          psi.phase == PsiphonPhase.connecting ||
+                          s.psiComboBusy);
+                  final accent = Theme.of(ctx).colorScheme.primary;
+                  final color = on
+                      ? const Color(0xFF2BD67B)
+                      : (busy ? const Color(0xFF4DA3FF) : Colors.grey);
+                  Widget item(
+                    IconData ic,
+                    String label,
+                    VoidCallback f, {
+                    int? tab,
+                    Widget? trailing,
+                  }) => ListTile(
+                    dense: true,
+                    selected: tab != null && s.tab == tab,
+                    selectedTileColor: accent.withOpacity(.14),
+                    leading: Icon(ic),
+                    title: Text(label),
+                    trailing: trailing,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      f();
+                    },
+                  );
+                  Widget head(String t) => Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 2),
+                    child: Text(
+                      t,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 1.4,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.grey,
+                      ),
+                    ),
+                  );
+                  return _drawerCached = Column(
+                    children: [
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-                        decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [accent.withOpacity(.3), Colors.transparent])),
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Row(children: [
-                            ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.memory(_logoBytes, width: 52, height: 52)),
-                            const SizedBox(width: 12),
-                            const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text('V2rayAG', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 21)),
-                              Text('SECURE · FAST · RELIABLE · PROXY', style: TextStyle(fontSize: 9, letterSpacing: 1)),
-                              Text('Powered by HashtagAlireza', style: TextStyle(fontSize: 9, color: Colors.grey)),
-                            ]),
-                          ]),
-                          const SizedBox(height: 14),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            decoration: BoxDecoration(color: Theme.of(ctx).colorScheme.onSurface.withOpacity(.08), borderRadius: BorderRadius.circular(14), border: Border.all(color: color.withOpacity(.6))),
-                            child: Row(children: [
-                              Icon(on ? Icons.verified_user_rounded : (busy ? Icons.sync : Icons.shield_outlined), color: color, size: 22),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                  Text(on ? (combo ? s.t('drawer_combo') : (psiOn ? s.t('drawer_psi') : s.t('connected'))) : (busy ? (psi.phase == PsiphonPhase.connecting || s.psiComboBusy ? psi.message : e.message) : s.t('notconn')), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1)),
-                                  if (on) Text(combo || engOn ? '${e.configName ?? ''}   ${fmtDur(e.traffic.durationSec)}' : '${psi.exitIp ?? ''}   ${psi.connectedAt == null ? '00:00:00' : fmtDur(DateTime.now().difference(psi.connectedAt!).inSeconds)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
-                                  if (on && ((combo || engOn) ? (e.location ?? '').isNotEmpty : (psi.location ?? '').isNotEmpty)) Text(combo || engOn ? e.location! : psi.location!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                                ]),
-                              ),
-                            ]),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              accent.withOpacity(.3),
+                              Colors.transparent,
+                            ],
                           ),
-                        ]),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Image.memory(
+                                    _logoBytes,
+                                    width: 52,
+                                    height: 52,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                const Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'V2rayAG',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 21,
+                                      ),
+                                    ),
+                                    Text(
+                                      'SECURE · FAST · RELIABLE · PROXY',
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        letterSpacing: 1,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Powered by HashtagAlireza',
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        color: Colors.grey,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Theme.of(ctx).colorScheme.onSurface
+                                    .withOpacity(.08),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: color.withOpacity(.6),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    on
+                                        ? Icons.verified_user_rounded
+                                        : (busy
+                                              ? Icons.sync
+                                              : Icons.shield_outlined),
+                                    color: color,
+                                    size: 22,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          on
+                                              ? (combo
+                                                    ? s.t('drawer_combo')
+                                                    : (psiOn
+                                                          ? s.t('drawer_psi')
+                                                          : s.t('connected')))
+                                              : (busy
+                                                    ? (psi.phase ==
+                                                                  PsiphonPhase
+                                                                      .connecting ||
+                                                              s.psiComboBusy
+                                                          ? psi.message
+                                                          : e.message)
+                                                    : s.t('notconn')),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: color,
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 12,
+                                            letterSpacing: 1,
+                                          ),
+                                        ),
+                                        if (on)
+                                          Text(
+                                            combo || engOn
+                                                ? '${e.configName ?? ''}   ${fmtDur(e.traffic.durationSec)}'
+                                                : '${psi.exitIp ?? ''}   ${psi.connectedAt == null ? '00:00:00' : fmtDur(DateTime.now().difference(psi.connectedAt!).inSeconds)}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        if (on &&
+                                            ((combo || engOn)
+                                                ? (e.location ?? '').isNotEmpty
+                                                : (psi.location ?? '')
+                                                      .isNotEmpty))
+                                          Text(
+                                            combo || engOn
+                                                ? e.location!
+                                                : psi.location!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.grey,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                         child: SizedBox(
                           width: double.infinity,
                           child: FilledButton.icon(
-                            icon: Icon(on || busy ? Icons.power_off : Icons.power_settings_new),
-                            label: Text(on || busy ? s.t('disconnect') : s.t('connect')),
+                            icon: Icon(
+                              on || busy
+                                  ? Icons.power_off
+                                  : Icons.power_settings_new,
+                            ),
+                            label: Text(
+                              on || busy ? s.t('disconnect') : s.t('connect'),
+                            ),
                             onPressed: () {
                               Navigator.pop(ctx);
                               if (on || busy) {
@@ -445,138 +736,322 @@ class _ShellState extends State<Shell> {
                         ),
                       ),
                       Expanded(
-                        child: ListView(padding: EdgeInsets.zero, children: [
-                          head(s.t('navigate')),
-                          item(Icons.power_settings_new, s.t('home'), () => s.go(0), tab: 0),
-                          item(Icons.dns_outlined, s.t('servers'), () => s.go(1), tab: 1),
-                          item(Icons.link, s.t('subs'), () => s.go(2), tab: 2),
-                          item(Icons.build_outlined, s.t('tools'), () => s.go(3), tab: 3),
-                          item(Icons.tune, s.t('settings'), () => s.go(4), tab: 4),
-                          head(s.t('shortcuts')),
-                          item(Icons.radar, s.t('scanner'), () => s.go(3)),
-                          item(Icons.shield_moon_outlined, s.t('psisettings'), () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => PsiphonSetupPage(s)))),
-                          item(Icons.apps, s.t('apps'), () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => AppsPage(s)))),
-                          item(Icons.article_outlined, s.t('logs'), () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => LogsPage(s)))),
-                          head(s.t('quick')),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: Wrap(spacing: 8, runSpacing: 4, children: [
-                              ChoiceChip(label: const Text('English'), selected: !s.fa, onSelected: (_) {
-                                s.lang = 'en';
-                                s.save();
-                              }),
-                              ChoiceChip(label: const Text('فارسی'), selected: s.fa, onSelected: (_) {
-                                s.lang = 'fa';
-                                s.save();
-                              }),
-                              ChoiceChip(label: Text(s.t('vpnmode')), selected: s.connType == 'vpn', onSelected: (_) {
-                                s.connType = 'vpn';
-                                s.save();
-                              }),
-                              ChoiceChip(label: Text(s.t('proxymode')), selected: s.connType == 'proxy', onSelected: (_) {
-                                s.connType = 'proxy';
-                                s.save();
-                              }),
-                            ]),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                            child: Row(children: [
-                              for (final t in Store.themes)
-                                Semantics(
-                                  button: true,
-                                  selected: s.theme == t,
-                                  label: '${_tr2(s, 'Theme', 'پوسته')}: $t',
-                                  child: GestureDetector(
-                                  onTap: () {
-                                    s.theme = t;
-                                    s.save();
-                                  },
-                                  child: Container(
-                                    margin: const EdgeInsetsDirectional.only(end: 10),
-                                    width: 30,
-                                    height: 30,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: Color({'forest': 0xFF101C1A, 'black': 0xFF000000, 'graphite': 0xFF3A3D41, 'midnight': 0xFF16264A, 'light': 0xFFF3F6F6}[t]!),
-                                      border: Border.all(color: s.theme == t ? accent : Colors.white24, width: s.theme == t ? 3 : 1),
-                                    ),
-                                  ),
-                                  ),
+                        child: ListView(
+                          padding: EdgeInsets.zero,
+                          children: [
+                            head(s.t('navigate')),
+                            item(
+                              Icons.power_settings_new,
+                              s.t('home'),
+                              () => s.go(0),
+                              tab: 0,
+                            ),
+                            item(
+                              Icons.dns_outlined,
+                              s.t('servers'),
+                              () => s.goServers(0),
+                              tab: 1,
+                            ),
+                            item(
+                              Icons.link,
+                              s.t('subs'),
+                              () => s.goServers(1),
+                              tab: 1,
+                            ),
+                            item(
+                              Icons.build_outlined,
+                              s.t('tools'),
+                              () => s.go(2),
+                              tab: 2,
+                            ),
+                            item(
+                              Icons.tune,
+                              s.t('settings'),
+                              () => s.go(3),
+                              tab: 3,
+                            ),
+                            head(s.t('shortcuts')),
+                            item(Icons.radar, s.t('scanner'), () => s.go(2)),
+                            item(
+                              Icons.shield_moon_outlined,
+                              s.t('psisettings'),
+                              () => Navigator.push(
+                                ctx,
+                                MaterialPageRoute(
+                                  builder: (_) => PsiphonSettingsPage(s),
                                 ),
-                            ]),
-                          ),
-                          head(s.t('aboutsec')),
-                          item(Icons.send_outlined, 'Telegram @V2rayAG', () async {
-                            if (!await Native.openUrl(kTelegram) && ctx.mounted) copyText(ctx, s, kTelegram);
-                          }),
-                          item(Icons.system_update_alt, s.t('update'), () async {
-                            final m = await s.checkUpdate();
-                            if (ctx.mounted) toast(ctx, m);
-                          }, trailing: s.updateAvailable
-                              ? Row(mainAxisSize: MainAxisSize.min, children: [
-                                  Container(width: 8, height: 8, decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.red)),
-                                  const SizedBox(width: 6),
-                                  Text(s.latestTag, style: const TextStyle(color: Colors.red, fontSize: 12)),
-                                ])
-                              : null),
-                          item(Icons.share_outlined, s.t('share'), () => copyText(ctx, s, 'V2rayAG  $kTelegram')),
-                          item(Icons.info_outline, s.t('about'), () => showDialog<void>(
+                              ),
+                            ),
+                            item(
+                              Icons.apps,
+                              s.t('apps'),
+                              () => Navigator.push(
+                                ctx,
+                                MaterialPageRoute(builder: (_) => AppsPage(s)),
+                              ),
+                            ),
+                            item(
+                              Icons.article_outlined,
+                              s.t('logs'),
+                              () => Navigator.push(
+                                ctx,
+                                MaterialPageRoute(builder: (_) => LogsPage(s)),
+                              ),
+                            ),
+                            head(s.t('quick')),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                              ),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  ChoiceChip(
+                                    label: const Text('English'),
+                                    selected: !s.fa,
+                                    onSelected: (_) {
+                                      s.lang = 'en';
+                                      s.save();
+                                    },
+                                  ),
+                                  ChoiceChip(
+                                    label: const Text('فارسی'),
+                                    selected: s.fa,
+                                    onSelected: (_) {
+                                      s.lang = 'fa';
+                                      s.save();
+                                    },
+                                  ),
+                                  ChoiceChip(
+                                    label: Text(s.t('vpnmode')),
+                                    selected: s.connType == 'vpn',
+                                    onSelected: (_) {
+                                      s.connType = 'vpn';
+                                      s.save();
+                                    },
+                                  ),
+                                  ChoiceChip(
+                                    label: Text(s.t('proxymode')),
+                                    selected: s.connType == 'proxy',
+                                    onSelected: (_) {
+                                      s.connType = 'proxy';
+                                      s.save();
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                              child: Row(
+                                children: [
+                                  for (final t in Store.themes)
+                                    Semantics(
+                                      button: true,
+                                      selected: s.theme == t,
+                                      label: '${_tr2(s, 'Theme', 'پوسته')}: $t',
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          s.theme = t;
+                                          s.save();
+                                        },
+                                        child: Container(
+                                          margin:
+                                              const EdgeInsetsDirectional.only(
+                                                end: 10,
+                                              ),
+                                          width: 30,
+                                          height: 30,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: Color(
+                                              {
+                                                'forest': 0xFF101C1A,
+                                                'black': 0xFF000000,
+                                                'graphite': 0xFF3A3D41,
+                                                'midnight': 0xFF16264A,
+                                                'light': 0xFFF3F6F6,
+                                              }[t]!,
+                                            ),
+                                            border: Border.all(
+                                              color: s.theme == t
+                                                  ? accent
+                                                  : Colors.white24,
+                                              width: s.theme == t ? 3 : 1,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            head(s.t('aboutsec')),
+                            item(
+                              Icons.send_outlined,
+                              'Telegram @V2rayAG',
+                              () async {
+                                if (!await Native.openUrl(kTelegram) &&
+                                    ctx.mounted)
+                                  copyText(ctx, s, kTelegram);
+                              },
+                            ),
+                            item(
+                              Icons.system_update_alt,
+                              s.t('update'),
+                              () async {
+                                final m = await s.checkUpdate();
+                                if (ctx.mounted) toast(ctx, m);
+                              },
+                              trailing: s.updateAvailable
+                                  ? Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: const BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: Colors.red,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          s.latestTag,
+                                          style: const TextStyle(
+                                            color: Colors.red,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : null,
+                            ),
+                            item(
+                              Icons.share_outlined,
+                              s.t('share'),
+                              () => copyText(ctx, s, 'V2rayAG  $kTelegram'),
+                            ),
+                            item(
+                              Icons.info_outline,
+                              s.t('about'),
+                              () => showDialog<void>(
                                 context: ctx,
                                 builder: (_) => AlertDialog(
                                   title: const Text('V2rayAG'),
-                                  content: Text('${s.t('dev')}\nTelegram: @V2rayAG\nPowered by HashtagAlireza\n$kAppVersion'),
-                                  actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.t('ok')))],
+                                  content: Text(
+                                    '${s.t('dev')}\nTelegram: @V2rayAG\nPowered by HashtagAlireza\n$kAppVersion',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: Text(s.t('ok')),
+                                    ),
+                                  ],
                                 ),
-                              )),
-                        ]),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      Padding(padding: const EdgeInsets.all(10), child: Text('V2rayAG  $kAppVersion', style: const TextStyle(fontSize: 11, color: Colors.grey))),
-                    ]);
-                      },
-                    );
-                  },
-                ),
+                      Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Text(
+                          'V2rayAG  $kAppVersion',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ),
+      body: Container(
+        // Unified glass shell: the gradient runs vertically
+        // from the exact app-bar color (scaffold base) to
+        // the exact nav-bar color (colorScheme.surface,
+        // the glass tint the nav uses), so top, body and
+        // bottom bar are one palette with no seam and no
+        // accent-blue body under a dark top. Static paint,
+        // no blur: free on a 4 GB phone.
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            stops: const [0, .55, 1],
+            colors: [
+              Theme.of(ctx).scaffoldBackgroundColor,
+              Color.lerp(
+                Theme.of(ctx).scaffoldBackgroundColor,
+                Theme.of(ctx).colorScheme.surface,
+                .55,
+              )!,
+              Theme.of(ctx).colorScheme.surface,
+            ],
+          ),
+        ),
+        // IndexedStack preserves each tab's state (search,
+        // scroll, expansion) across switches; _Gated keeps
+        // hidden tabs from rebuilding on store notifies.
+        child: IndexedStack(
+          index: s.tab,
+          children: [
+            _Gated(
+              s: s,
+              active: s.tab == 0,
+              builder: (_) => HomePage(s, active: s.tab == 0),
+            ),
+            _Gated(s: s, active: s.tab == 1, builder: (_) => ServersHubPage(s)),
+            _Gated(
+              s: s,
+              active: s.tab == 2,
+              rebuildOnHide: false,
+              builder: (_) => ToolsPage(s),
+            ),
+            _Gated(
+              s: s,
+              active: s.tab == 3,
+              rebuildOnHide: false,
+              builder: (_) => SettingsPage(s),
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: s.tab,
+        onDestinationSelected: s.go,
+        destinations: [
+          for (var k = 0; k < 4; k++)
+            NavigationDestination(
+              icon: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(icons[k]),
+                  if (s.connectedViaTab == k &&
+                      (s.engine.state.phase == Phase.connected ||
+                          s.psiphon.state.phase == PsiphonPhase.connected))
+                    const PositionedDirectional(
+                      end: -7,
+                      top: -5,
+                      child: Icon(
+                        Icons.check_circle,
+                        size: 13,
+                        color: Color(0xFF4DA3FF),
+                      ),
+                    ),
+                ],
               ),
+              label: s.t(names[k]),
             ),
-            body: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Theme.of(ctx).colorScheme.primary.withOpacity(.10),
-                    Theme.of(ctx).scaffoldBackgroundColor,
-                    Theme.of(ctx).colorScheme.primary.withOpacity(.05),
-                  ],
-                ),
-              ),
-              // IndexedStack preserves each tab's state (search,
-              // scroll, expansion) across switches; _Gated keeps
-              // hidden tabs from rebuilding on store notifies.
-              child: IndexedStack(index: s.tab, children: [
-                _Gated(s: s, active: s.tab == 0, builder: (_) => HomePage(s, active: s.tab == 0)),
-                _Gated(s: s, active: s.tab == 1, builder: (_) => ServersPage(s)),
-                _Gated(s: s, active: s.tab == 2, builder: (_) => SubsPage(s)),
-                _Gated(s: s, active: s.tab == 3, rebuildOnHide: false, builder: (_) => ToolsPage(s)),
-                _Gated(s: s, active: s.tab == 4, rebuildOnHide: false, builder: (_) => SettingsPage(s)),
-              ]),
-            ),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: s.tab,
-              onDestinationSelected: s.go,
-              destinations: [
-                for (var k = 0; k < 5; k++)
-                  NavigationDestination(
-                    icon: Stack(clipBehavior: Clip.none, children: [
-                      Icon(icons[k]),
-                      if (s.connectedViaTab == k && (s.engine.state.phase == Phase.connected || s.psiphon.state.phase == PsiphonPhase.connected))
-                        const PositionedDirectional(end: -7, top: -5, child: Icon(Icons.check_circle, size: 13, color: Color(0xFF4DA3FF))),
-                    ]),
-                    label: s.t(names[k]),
-                  )
-              ],
-            ),
+        ],
+      ),
     );
   }
 }
@@ -586,7 +1061,12 @@ class _ShellState extends State<Shell> {
 /// Stage 3 glass surface: soft blur, translucent fill, hairline
 /// border. Used on Home mode bar and speed cards.
 class GlassCard extends StatelessWidget {
-  const GlassCard({super.key, required this.child, this.radius = 20, this.padding});
+  const GlassCard({
+    super.key,
+    required this.child,
+    this.radius = 20,
+    this.padding,
+  });
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry? padding;
@@ -604,7 +1084,14 @@ class GlassCard extends StatelessWidget {
             color: cs.surface.withOpacity(.55),
             borderRadius: BorderRadius.circular(radius),
             border: Border.all(color: cs.onSurface.withOpacity(.14)),
-            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [cs.onSurface.withOpacity(.08), cs.onSurface.withOpacity(.02)]),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                cs.onSurface.withOpacity(.08),
+                cs.onSurface.withOpacity(.02),
+              ],
+            ),
           ),
           child: child,
         ),
@@ -634,7 +1121,8 @@ class _HomeState extends State<HomePage> {
     return w;
   }
 
-  bool get _frozen => !widget.active && _cached != null && _cachedMode == s.mode;
+  bool get _frozen =>
+      !widget.active && _cached != null && _cachedMode == s.mode;
 
   Widget _modes(BuildContext ctx, bool locked) {
     // v10.1.13: four calm buttons — Automatic, Psiphon, WARP,
@@ -642,7 +1130,13 @@ class _HomeState extends State<HomePage> {
     // Personal has no button: connecting from Servers or
     // Subscriptions needs no mode selection at all, and that tab
     // carries a small blue check while connected.
-    final icons = {'auto': Icons.bolt, 'psiphon': Icons.shield_moon_outlined, 'warp': Icons.cloud_done_outlined, 'smart': Icons.auto_awesome, 'cdn': Icons.cloud_outlined};
+    final icons = {
+      'auto': Icons.bolt,
+      'psiphon': Icons.shield_moon_outlined,
+      'warp': Icons.cloud_done_outlined,
+      'smart': Icons.auto_awesome,
+      'cdn': Icons.cloud_outlined,
+    };
     final accent = Theme.of(ctx).colorScheme.primary;
     void pick(String m) {
       s.mode = m;
@@ -651,15 +1145,21 @@ class _HomeState extends State<HomePage> {
       s.save();
     }
 
-    Widget btn(String m, String label, IconData icon, bool selected, VoidCallback? onTap) => Expanded(
-          child: Semantics(
-            button: true,
-            selected: selected,
-            enabled: !locked,
-            label: label,
-            onTap: locked ? null : onTap,
-            child: ExcludeSemantics(
-              child: GestureDetector(
+    Widget btn(
+      String m,
+      String label,
+      IconData icon,
+      bool selected,
+      VoidCallback? onTap,
+    ) => Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        enabled: !locked,
+        label: label,
+        onTap: locked ? null : onTap,
+        child: ExcludeSemantics(
+          child: GestureDetector(
             onTap: locked ? null : onTap,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 250),
@@ -667,53 +1167,108 @@ class _HomeState extends State<HomePage> {
               decoration: BoxDecoration(
                 color: selected ? accent.withOpacity(.2) : Colors.transparent,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: selected ? accent : Colors.transparent),
+                border: Border.all(
+                  color: selected ? accent : Colors.transparent,
+                ),
               ),
-              child: Column(children: [
-                Icon(icon, size: 20, color: selected ? accent : Colors.grey),
-                const SizedBox(height: 2),
-                Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: selected ? accent : Colors.grey)),
-              ]),
-            ),
+              child: Column(
+                children: [
+                  Icon(icon, size: 20, color: selected ? accent : Colors.grey),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? accent : Colors.grey,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        );
+        ),
+      ),
+    );
     final moreSelected = s.mode == 'smart' || s.mode == 'cdn';
     return GlassCard(
       radius: 18,
       padding: const EdgeInsets.all(4),
-      child: Row(children: [
-        btn('auto', s.t('auto'), icons['auto']!, s.mode == 'auto', () => pick('auto')),
-        btn('psiphon', s.t('psiphon'), icons['psiphon']!, s.mode == 'psiphon', () => pick('psiphon')),
-        btn('warp', s.t('warp'), icons['warp']!, s.mode == 'warp', () => pick('warp')),
-        btn('more', moreSelected ? s.t(s.mode) : s.t('more'), Icons.expand_more, moreSelected, () {
-          showModalBottomSheet<void>(
-            context: ctx,
-            showDragHandle: true,
-            builder: (sheetCtx) => SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  for (final m in ['smart', 'cdn'])
-                    ListTile(
-                      leading: Icon(icons[m], color: s.mode == m ? accent : Colors.grey),
-                      title: Text(s.t(m), style: TextStyle(fontWeight: FontWeight.w700, color: s.mode == m ? accent : null)),
-                      subtitle: Text(s.t('${m}_d')),
-                      trailing: s.mode == m ? Icon(Icons.check_circle, color: accent) : null,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      tileColor: s.mode == m ? accent.withOpacity(.12) : null,
-                      onTap: () {
-                        pick(m);
-                        Navigator.pop(sheetCtx);
-                      },
+      child: Row(
+        children: [
+          btn(
+            'auto',
+            s.t('auto'),
+            icons['auto']!,
+            s.mode == 'auto',
+            () => pick('auto'),
+          ),
+          btn(
+            'psiphon',
+            s.t('psiphon'),
+            icons['psiphon']!,
+            s.mode == 'psiphon',
+            () => pick('psiphon'),
+          ),
+          btn(
+            'warp',
+            s.t('warp'),
+            icons['warp']!,
+            s.mode == 'warp',
+            () => pick('warp'),
+          ),
+          btn(
+            'more',
+            moreSelected ? s.t(s.mode) : s.t('more'),
+            Icons.expand_more,
+            moreSelected,
+            () {
+              showModalBottomSheet<void>(
+                context: ctx,
+                showDragHandle: true,
+                builder: (sheetCtx) => SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final m in ['smart', 'cdn'])
+                          ListTile(
+                            leading: Icon(
+                              icons[m],
+                              color: s.mode == m ? accent : Colors.grey,
+                            ),
+                            title: Text(
+                              s.t(m),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: s.mode == m ? accent : null,
+                              ),
+                            ),
+                            subtitle: Text(s.t('${m}_d')),
+                            trailing: s.mode == m
+                                ? Icon(Icons.check_circle, color: accent)
+                                : null,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            tileColor: s.mode == m
+                                ? accent.withOpacity(.12)
+                                : null,
+                            onTap: () {
+                              pick(m);
+                              Navigator.pop(sheetCtx);
+                            },
+                          ),
+                      ],
                     ),
-                ]),
-              ),
-            ),
-          );
-        }),
-      ]),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -721,60 +1276,148 @@ class _HomeState extends State<HomePage> {
     const names = ['step1', 'step2', 'step3', 'step4'];
     return Padding(
       padding: const EdgeInsets.only(top: 14),
-      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        for (var i = 0; i < 4; i++) ...[
-          Column(children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              width: 12,
-              height: 12,
-              decoration: BoxDecoration(shape: BoxShape.circle, color: i <= step ? color : Colors.white12, boxShadow: i == step ? [BoxShadow(color: color.withOpacity(.6), blurRadius: 10)] : null),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          for (var i = 0; i < 4; i++) ...[
+            Column(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: i <= step ? color : Colors.white12,
+                    boxShadow: i == step
+                        ? [
+                            BoxShadow(
+                              color: color.withOpacity(.6),
+                              blurRadius: 10,
+                            ),
+                          ]
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  s.t(names[i]),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: i <= step ? color : Colors.grey,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 4),
-            Text(s.t(names[i]), style: TextStyle(fontSize: 11, color: i <= step ? color : Colors.grey)),
-          ]),
-          if (i < 3) Container(width: 28, height: 2, margin: const EdgeInsets.only(bottom: 16, left: 6, right: 6), color: i < step ? color : Colors.white12),
+            if (i < 3)
+              Container(
+                width: 28,
+                height: 2,
+                margin: const EdgeInsets.only(bottom: 16, left: 6, right: 6),
+                color: i < step ? color : Colors.white12,
+              ),
+          ],
         ],
-      ]),
+      ),
     );
   }
 
-  Widget _speed(BuildContext ctx, IconData ic, Color c, String label, String speed, String total) => Expanded(
-        child: GlassCard(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [Icon(ic, color: c, size: 18), const SizedBox(width: 6), Text(label, style: const TextStyle(color: Colors.grey))]),
-              const SizedBox(height: 6),
-              Text(speed, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-              Text(total, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-            ]),
-          ),
+  Widget _speed(
+    BuildContext ctx,
+    IconData ic,
+    Color c,
+    String label,
+    String speed,
+    String total,
+  ) => Expanded(
+    child: GlassCard(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(ic, color: c, size: 18),
+                const SizedBox(width: 6),
+                Text(label, style: const TextStyle(color: Colors.grey)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              speed,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            Text(
+              total,
+              style: const TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+          ],
         ),
-      );
+      ),
+    ),
+  );
 
   @override
-  Widget build(BuildContext context) => s.mode == 'psiphon' ? _buildPsiphon(context) : _buildEngine(context);
+  Widget build(BuildContext context) =>
+      s.mode == 'psiphon' ? _buildPsiphon(context) : _buildEngine(context);
 
   Widget _buildEngine(BuildContext context) => StreamBuilder<EngineState>(
-        stream: s.engine.states,
-        initialData: s.engine.state,
-        builder: (ctx, snap) {
-          if (_frozen) return _cached!;
-          final e = snap.data!;
-          final on = e.phase == Phase.connected;
-          final busy = e.phase == Phase.searching || e.phase == Phase.testing || e.phase == Phase.connecting || e.phase == Phase.switching;
-          final st = on ? 2 : (busy ? 1 : 0);
-          final color = on ? const Color(0xFF2BD67B) : (busy ? const Color(0xFF4DA3FF) : Theme.of(ctx).colorScheme.primary);
-          final sub = e.sub;
-          const grey = TextStyle(color: Colors.grey, fontSize: 13);
-          final label = on ? s.t('connected') : (busy ? e.message.toUpperCase() : s.t('notconn'));
-          return _cache(ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+    stream: s.engine.states,
+    initialData: s.engine.state,
+    builder: (ctx, snap) {
+      if (_frozen) return _cached!;
+      final e = snap.data!;
+      final on = e.phase == Phase.connected;
+      final busy =
+          e.phase == Phase.searching ||
+          e.phase == Phase.testing ||
+          e.phase == Phase.connecting ||
+          e.phase == Phase.switching;
+      final st = on ? 2 : (busy ? 1 : 0);
+      final color = on
+          ? const Color(0xFF2BD67B)
+          : (busy
+                ? const Color(0xFF4DA3FF)
+                : Theme.of(ctx).colorScheme.primary);
+      final sub = e.sub;
+      const grey = TextStyle(color: Colors.grey, fontSize: 13);
+      final label = on
+          ? s.t('connected')
+          : (busy ? e.message.toUpperCase() : s.t('notconn'));
+      return _cache(
+        ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
             _modes(ctx, on || busy),
             const SizedBox(height: 10),
             Text(s.t('${s.mode}_d'), textAlign: TextAlign.center, style: grey),
-            if (s.mode == 'cdn') Text(s.cdnUsingProviderFallback ? '${s.t('cdnfromproviders')}: ${s.cdnCandidateCount}' : (s.cdnLinks.isNotEmpty ? '${s.t('cdnconfigs')}: ${s.cdnLinks.length}' : '${s.t('pool')}: ${s.pool.length}'), textAlign: TextAlign.center, style: grey.copyWith(fontSize: 12)),
-            if (s.mode == 'cdn') Center(child: TextButton.icon(icon: const Icon(Icons.settings_outlined, size: 16), label: Text(s.t('cdnsetup'), style: const TextStyle(fontSize: 12)), onPressed: on || busy ? null : () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => CdnPage(s))))),
+            if (s.mode == 'cdn')
+              Text(
+                s.cdnUsingProviderFallback
+                    ? '${s.t('cdnfromproviders')}: ${s.cdnCandidateCount}'
+                    : (s.cdnLinks.isNotEmpty
+                          ? '${s.t('cdnconfigs')}: ${s.cdnLinks.length}'
+                          : '${s.t('pool')}: ${s.pool.length}'),
+                textAlign: TextAlign.center,
+                style: grey.copyWith(fontSize: 12),
+              ),
+            if (s.mode == 'cdn')
+              Center(
+                child: TextButton.icon(
+                  icon: const Icon(Icons.settings_outlined, size: 16),
+                  label: Text(
+                    s.t('cdnsetup'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  onPressed: on || busy
+                      ? null
+                      : () => Navigator.push(
+                          ctx,
+                          MaterialPageRoute(builder: (_) => CdnPage(s)),
+                        ),
+                ),
+              ),
             // v10.1.2: the providers box belongs to Automatic
             // only. Smart tries providers, then CDN, then
             // Psiphon on its own — its card must not carry the
@@ -790,7 +1433,10 @@ class _HomeState extends State<HomePage> {
                 onTap: () {
                   if (on || busy) {
                     s.disconnectAll();
-                  } else if (s.mode == 'personal' && s.mySubs.isEmpty && s.personalLinks.isEmpty && s.single == null) {
+                  } else if (s.mode == 'personal' &&
+                      s.mySubs.isEmpty &&
+                      s.personalLinks.isEmpty &&
+                      s.single == null) {
                     toast(ctx, s.t('addfirst'));
                   } else {
                     s.connect();
@@ -798,61 +1444,173 @@ class _HomeState extends State<HomePage> {
                 },
               ),
             ),
-            Text(label, textAlign: TextAlign.center, style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: 15)),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 2,
+                fontSize: 15,
+              ),
+            ),
             if (busy) _steps(e.step, color),
-            if (e.phase == Phase.failed) Padding(padding: const EdgeInsets.only(top: 8), child: Text(e.message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent))),
-            if (s.mode == 'personal' && s.activeSub != null && e.phase == Phase.failed) TryNextSubButton(s: s, current: s.activeSub!),
-            if (busy) Center(child: TextButton(onPressed: s.disconnectAll, child: Text(s.t('cancel')))),
+            if (e.phase == Phase.failed)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  e.message,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            if (s.mode == 'personal' &&
+                s.activeSub != null &&
+                e.phase == Phase.failed)
+              TryNextSubButton(s: s, current: s.activeSub!),
+            if (busy)
+              Center(
+                child: TextButton(
+                  onPressed: s.disconnectAll,
+                  child: Text(s.t('cancel')),
+                ),
+              ),
             if (on) ...[
               const SizedBox(height: 6),
-              Text(fmtDur(e.traffic.durationSec), textAlign: TextAlign.center, style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w300, letterSpacing: 2)),
+              Text(
+                fmtDur(e.traffic.durationSec),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 38,
+                  fontWeight: FontWeight.w300,
+                  letterSpacing: 2,
+                ),
+              ),
               const SizedBox(height: 10),
-              Row(children: [
-                _speed(ctx, Icons.arrow_downward_rounded, const Color(0xFF2BD67B), s.t('down'), '${fmtBytes(e.traffic.downSpeed)}/s', fmtBytes(e.traffic.downTotal)),
-                _speed(ctx, Icons.arrow_upward_rounded, const Color(0xFF5AA2FF), s.t('up'), '${fmtBytes(e.traffic.upSpeed)}/s', fmtBytes(e.traffic.upTotal)),
-              ]),
+              Row(
+                children: [
+                  _speed(
+                    ctx,
+                    Icons.arrow_downward_rounded,
+                    const Color(0xFF2BD67B),
+                    s.t('down'),
+                    '${fmtBytes(e.traffic.downSpeed)}/s',
+                    fmtBytes(e.traffic.downTotal),
+                  ),
+                  _speed(
+                    ctx,
+                    Icons.arrow_upward_rounded,
+                    const Color(0xFF5AA2FF),
+                    s.t('up'),
+                    '${fmtBytes(e.traffic.upSpeed)}/s',
+                    fmtBytes(e.traffic.upTotal),
+                  ),
+                ],
+              ),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Column(children: [
-                    infoRow(s.t('server'), e.configName ?? '-'),
-                    infoRowW(s.t(e.exitIpMeasured ? 'ip' : 'serverip'), geoValue(loading: e.geoLoading, value: e.exitIp)),
-                    infoRowW(s.t('loc'), geoValue(loading: e.geoLoading, value: (e.location ?? '').isEmpty ? null : e.location)),
-                    if (e.countryCode != null &&
-                        claimedCcOf(e.configName ?? '') != null &&
-                        claimedCcOf(e.configName ?? '') != e.countryCode)
-                      infoRow('', '${flagOf(claimedCcOf(e.configName ?? '')!)} ${s.t('locmismatch')}'),
-                    infoRow(s.t('ping'), e.delayMs == null ? '-' : '${e.delayMs} ms'),
-                    if (s.connType == 'vpn') infoRow(s.t('tun'), e.tunOk ? s.t('active') : s.t('missing')),
-                    if (e.proxyInfo != null) infoRow(s.t('proxyinfo'), e.proxyInfo!),
-                  ]),
+                  child: Column(
+                    children: [
+                      infoRow(s.t('server'), e.configName ?? '-'),
+                      infoRowW(
+                        s.t(e.exitIpMeasured ? 'ip' : 'serverip'),
+                        geoValue(loading: e.geoLoading, value: e.exitIp),
+                      ),
+                      infoRowW(
+                        s.t('loc'),
+                        geoValue(
+                          loading: e.geoLoading,
+                          value: (e.location ?? '').isEmpty ? null : e.location,
+                        ),
+                      ),
+                      if (e.countryCode != null &&
+                          claimedCcOf(e.configName ?? '') != null &&
+                          claimedCcOf(e.configName ?? '') != e.countryCode)
+                        infoRow(
+                          '',
+                          '${flagOf(claimedCcOf(e.configName ?? '')!)} ${s.t('locmismatch')}',
+                        ),
+                      infoRow(
+                        s.t('ping'),
+                        e.delayMs == null ? '-' : '${e.delayMs} ms',
+                      ),
+                      if (s.connType == 'vpn')
+                        infoRow(
+                          s.t('tun'),
+                          e.tunOk ? s.t('active') : s.t('missing'),
+                        ),
+                      if (e.proxyInfo != null)
+                        infoRow(s.t('proxyinfo'), e.proxyInfo!),
+                    ],
+                  ),
                 ),
               ),
               // v10.1.9: three equal buttons under the card; the
               // favourite star used to sit on the card corner,
               // overlapping the server row, so it is a button now.
-              Row(children: [
-                Expanded(
-                  child: OutlinedButton.icon(icon: const Icon(Icons.speed, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('speedtest'))), onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => SpeedTestPage(s, autoStart: true)))),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.copy, size: 18),
-                    label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('copyaddr'))),
-                    onPressed: e.exitIp == null || e.exitIp!.isEmpty ? null : () => copyText(ctx, s, e.exitIp!),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.speed, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(s.t('speedtest')),
+                      ),
+                      onPressed: () => Navigator.push(
+                        ctx,
+                        MaterialPageRoute(
+                          builder: (_) => SpeedTestPage(s, autoStart: true),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.copy, size: 18),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(s.t('copyaddr')),
+                      ),
+                      onPressed: e.exitIp == null || e.exitIp!.isEmpty
+                          ? null
+                          : () => copyText(ctx, s, e.exitIp!),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: Icon(
+                        s.curLink != null && s.isFavorite(s.curLink!)
+                            ? Icons.star
+                            : Icons.star_border,
+                        size: 18,
+                      ),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          s.curLink != null && s.isFavorite(s.curLink!)
+                              ? s.t('faved')
+                              : s.t('addfav'),
+                        ),
+                      ),
+                      onPressed: s.curLink == null
+                          ? null
+                          : () => s.toggleFavorite(s.curLink!),
+                    ),
+                  ),
+                ],
+              ),
+              if (s.speedResult.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    s.speedResult,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: Icon(s.curLink != null && s.isFavorite(s.curLink!) ? Icons.star : Icons.star_border, size: 18),
-                    label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.curLink != null && s.isFavorite(s.curLink!) ? s.t('faved') : s.t('addfav'))),
-                    onPressed: s.curLink == null ? null : () => s.toggleFavorite(s.curLink!),
-                  ),
-                ),
-              ]),
-              if (s.speedResult.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(s.speedResult, style: const TextStyle(fontWeight: FontWeight.w800))),
               // v10.1.12: usage box for the connected config's own
               // subscription (total / remaining / expiry, refreshed
               // live by the engine). Shown when the panel reports
@@ -861,29 +1619,51 @@ class _HomeState extends State<HomePage> {
               // hidden for aggregator providers that never report.
               if (sub != null &&
                   sub.url.isNotEmpty &&
-                  (sub.known || e.providerName == null || e.providerName == 'V2rayAG Exclusive'))
+                  (sub.known ||
+                      e.providerName == null ||
+                      e.providerName == 'V2rayAG Exclusive'))
                 SubCard(s, sub),
-              Center(child: FilledButton.tonal(onPressed: s.disconnectAll, child: Text(s.t('disconnect')))),
+              Center(
+                child: FilledButton.tonal(
+                  onPressed: s.disconnectAll,
+                  child: Text(s.t('disconnect')),
+                ),
+              ),
             ],
-          ]));
-        },
+          ],
+        ),
       );
+    },
+  );
 
   Widget _buildPsiphon(BuildContext context) => StreamBuilder<PsiphonState>(
-        stream: s.psiphon.states,
-        initialData: s.psiphon.state,
-        builder: (ctx, snap) {
-          if (_frozen) return _cached!;
-          final e = snap.data!;
-          final on = e.phase == PsiphonPhase.connected && !s.psiComboBusy;
-          final busy = e.phase == PsiphonPhase.connecting || s.psiComboBusy;
-          final st = on ? 2 : (busy ? 1 : 0);
-          final color = on ? const Color(0xFF2BD67B) : (busy ? const Color(0xFF4DA3FF) : Theme.of(ctx).colorScheme.primary);
-          const grey = TextStyle(color: Colors.grey, fontSize: 13);
-          final label = on ? s.t('connected') : (busy ? (s.psiComboBusy ? s.t('connecting') : e.message.toUpperCase()) : s.t('notconn'));
-          final flag = flagOf(e.region);
-          final locShown = (e.location ?? '').isEmpty ? '-' : (flag.isEmpty ? e.location! : '$flag ${e.location!}');
-          return _cache(ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+    stream: s.psiphon.states,
+    initialData: s.psiphon.state,
+    builder: (ctx, snap) {
+      if (_frozen) return _cached!;
+      final e = snap.data!;
+      final on = e.phase == PsiphonPhase.connected && !s.psiComboBusy;
+      final busy = e.phase == PsiphonPhase.connecting || s.psiComboBusy;
+      final st = on ? 2 : (busy ? 1 : 0);
+      final color = on
+          ? const Color(0xFF2BD67B)
+          : (busy
+                ? const Color(0xFF4DA3FF)
+                : Theme.of(ctx).colorScheme.primary);
+      const grey = TextStyle(color: Colors.grey, fontSize: 13);
+      final label = on
+          ? s.t('connected')
+          : (busy
+                ? (s.psiComboBusy ? s.t('connecting') : e.message.toUpperCase())
+                : s.t('notconn'));
+      final flag = flagOf(e.region);
+      final locShown = (e.location ?? '').isEmpty
+          ? '-'
+          : (flag.isEmpty ? e.location! : '$flag ${e.location!}');
+      return _cache(
+        ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
             _modes(ctx, on || busy),
             // v45: the Psiphon page stays uncluttered: every explanation
             // lives behind this info button, on this page only.
@@ -896,11 +1676,40 @@ class _HomeState extends State<HomePage> {
               ),
             ),
             if (s.psiphonVpnActive)
-              Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(s.t('psivpn_on'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.w700, fontSize: 13))),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  s.t('psivpn_on'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.greenAccent,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
             if (s.psiComboActive)
-              Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(s.t('psi_combo_on'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.w700, fontSize: 13))),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  s.t('psi_combo_on'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.greenAccent,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
             if (s.psiphonVpnError.isNotEmpty)
-              Padding(padding: const EdgeInsets.only(bottom: 4, left: 16, right: 16), child: Text(s.psiphonVpnError, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent, fontSize: 12))),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4, left: 16, right: 16),
+                child: Text(
+                  s.psiphonVpnError,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                ),
+              ),
             Center(
               child: PowerButton(
                 color: color,
@@ -922,45 +1731,141 @@ class _HomeState extends State<HomePage> {
             ),
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 300),
-              child: Text(label, key: ValueKey(label), textAlign: TextAlign.center, style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: 15)),
+              child: Text(
+                label,
+                key: ValueKey(label),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 2,
+                  fontSize: 15,
+                ),
+              ),
             ),
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Text('${s.t('psi_attempts_total')}: #${s.psiphonAttempts}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 13)),
+              child: Text(
+                '${s.t('psi_attempts_total')}: #${s.psiphonAttempts}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.grey, fontSize: 13),
+              ),
             ),
-            if (e.phase == PsiphonPhase.needsConfig || e.phase == PsiphonPhase.failed)
+            if (e.phase == PsiphonPhase.needsConfig ||
+                e.phase == PsiphonPhase.failed)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(e.message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent)),
+                child: Text(
+                  e.message,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
               ),
             if (busy) ...[
-              Center(child: TextButton(onPressed: s.disconnectAll, child: Text(s.t('cancel')))),
-              Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(s.t('psiphon_hint'), textAlign: TextAlign.center, style: grey)),
-              Center(child: TextButton(onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => LogsPage(s))), child: Text(s.t('logs')))),
-              Center(child: TextButton(onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => PsiphonSetupPage(s))), child: Text(s.t('psisettings')))),
+              Center(
+                child: TextButton(
+                  onPressed: s.disconnectAll,
+                  child: Text(s.t('cancel')),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Text(
+                  s.t('psiphon_hint'),
+                  textAlign: TextAlign.center,
+                  style: grey,
+                ),
+              ),
+              Center(
+                child: TextButton(
+                  onPressed: () => Navigator.push(
+                    ctx,
+                    MaterialPageRoute(builder: (_) => LogsPage(s)),
+                  ),
+                  child: Text(s.t('logs')),
+                ),
+              ),
+              Center(
+                child: TextButton(
+                  onPressed: () => Navigator.push(
+                    ctx,
+                    MaterialPageRoute(builder: (_) => PsiphonSettingsPage(s)),
+                  ),
+                  child: Text(s.t('psisettings')),
+                ),
+              ),
             ],
             if (e.phase == PsiphonPhase.failed)
-              Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
-                TextButton(onPressed: () => s.connect(), child: Text(s.t('retry'))),
-                TextButton(onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => LogsPage(s))), child: Text(s.t('logs'))),
-              ])),
+              Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: () => s.connect(),
+                      child: Text(s.t('retry')),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.push(
+                        ctx,
+                        MaterialPageRoute(builder: (_) => LogsPage(s)),
+                      ),
+                      child: Text(s.t('logs')),
+                    ),
+                  ],
+                ),
+              ),
             if (on) ...[
               const SizedBox(height: 6),
-              Text(e.connectedAt == null ? '00:00:00' : fmtDur(DateTime.now().difference(e.connectedAt!).inSeconds), textAlign: TextAlign.center, style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w300, letterSpacing: 2)),
+              Text(
+                e.connectedAt == null
+                    ? '00:00:00'
+                    : fmtDur(
+                        DateTime.now().difference(e.connectedAt!).inSeconds,
+                      ),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 38,
+                  fontWeight: FontWeight.w300,
+                  letterSpacing: 2,
+                ),
+              ),
               const SizedBox(height: 10),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Column(children: [
-                    infoRow(s.t('conntype'), s.t('psiphon')),
-                    infoRowW(s.t('ip'), geoValue(loading: e.geoLoading, value: e.exitIp)),
-                    infoRowW(s.t('loc'), geoValue(loading: e.geoLoading, value: (e.location ?? '').isEmpty ? null : locShown)),
-                    infoRow(s.t('ping'), e.pingMs == null ? '-' : '${e.pingMs} ms'),
-                    infoRow(s.t('down'), '${fmtBytes(e.downSpeed)}/s'),
-                    infoRow(s.t('up'), '${fmtBytes(e.upSpeed)}/s'),
-                    infoRow(s.t('total'), '${fmtBytes(e.downTotal + e.upTotal)}'),
-                    infoRow(s.t('proxyinfo'), 'HTTP 127.0.0.1:${e.httpPort ?? '-'}  SOCKS5 127.0.0.1:${e.socksPort ?? '-'}'),
-                  ]),
+                  child: Column(
+                    children: [
+                      infoRow(s.t('conntype'), s.t('psiphon')),
+                      infoRowW(
+                        s.t('ip'),
+                        geoValue(loading: e.geoLoading, value: e.exitIp),
+                      ),
+                      infoRowW(
+                        s.t('loc'),
+                        geoValue(
+                          loading: e.geoLoading,
+                          value: (e.location ?? '').isEmpty ? null : locShown,
+                        ),
+                      ),
+                      infoRow(
+                        s.t('ping'),
+                        e.pingMs == null ? '-' : '${e.pingMs} ms',
+                      ),
+                      infoRow(s.t('down'), '${fmtBytes(e.downSpeed)}/s'),
+                      infoRow(s.t('up'), '${fmtBytes(e.upSpeed)}/s'),
+                      infoRow(
+                        s.t('total'),
+                        '${fmtBytes(e.downTotal + e.upTotal)}',
+                      ),
+                      infoRow(
+                        s.t('proxyinfo'),
+                        'HTTP 127.0.0.1:${e.httpPort ?? '-'}  SOCKS5 127.0.0.1:${e.socksPort ?? '-'}',
+                      ),
+                    ],
+                  ),
                 ),
               ),
               // v45: the ping note and the proxy warning moved into the
@@ -972,30 +1877,59 @@ class _HomeState extends State<HomePage> {
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(s.t('psi_proxy_use'), style: const TextStyle(fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 8),
-                    infoRow('SOCKS5', '127.0.0.1:${e.socksPort ?? '-'}'),
-                    infoRow('HTTP', '127.0.0.1:${e.httpPort ?? '-'}'),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(icon: const Icon(Icons.copy, size: 16), label: Text(s.t('psi_proxy_copy')), onPressed: () => copyText(ctx, s, 'SOCKS5 127.0.0.1:${e.socksPort ?? ''}')),
-                  ]),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.t('psi_proxy_use'),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 8),
+                      infoRow('SOCKS5', '127.0.0.1:${e.socksPort ?? '-'}'),
+                      infoRow('HTTP', '127.0.0.1:${e.httpPort ?? '-'}'),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.copy, size: 16),
+                        label: Text(s.t('psi_proxy_copy')),
+                        onPressed: () => copyText(
+                          ctx,
+                          s,
+                          'SOCKS5 127.0.0.1:${e.socksPort ?? ''}',
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
-              Row(children: [
-                OutlinedButton.icon(icon: const Icon(Icons.speed), label: Text(s.t('speedtest')), onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => SpeedTestPage(s, autoStart: true)))),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy, size: 18),
-                  label: Text(s.t('copyaddr')),
-                  onPressed: e.exitIp == null || e.exitIp!.isEmpty ? null : () => copyText(ctx, s, e.exitIp!),
-                ),
-              ]),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.speed),
+                    label: Text(s.t('speedtest')),
+                    onPressed: () => Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (_) => SpeedTestPage(s, autoStart: true),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy, size: 18),
+                    label: Text(s.t('copyaddr')),
+                    onPressed: e.exitIp == null || e.exitIp!.isEmpty
+                        ? null
+                        : () => copyText(ctx, s, e.exitIp!),
+                  ),
+                ],
+              ),
             ],
-          ]));
-        },
+          ],
+        ),
       );
+    },
+  );
 }
 
 /// Flag emoji for a 2-letter ISO country code, '' when unknown.
@@ -1009,7 +1943,6 @@ String flagOf(String? cc) {
 /// v45: Psiphon egress countries offered in settings, in English
 /// alphabetical order. The codes are what Psiphon's EgressRegion takes.
 
-
 /// v45: every Psiphon explanation lives here, behind the info button
 /// on the Psiphon page only, so the page itself stays uncluttered.
 void showPsiphonInfo(BuildContext ctx, Store s) {
@@ -1018,21 +1951,29 @@ void showPsiphonInfo(BuildContext ctx, Store s) {
     builder: (_) => AlertDialog(
       title: Text(s.t('psiphon')),
       content: SingleChildScrollView(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(s.t('psiphon_d')),
-          const SizedBox(height: 12),
-          Text(s.t('psivpn_h')),
-          const SizedBox(height: 12),
-          Text(s.t('psi_proxy_warn')),
-          const SizedBox(height: 12),
-          Text(s.t('psi_proxy_how')),
-          const SizedBox(height: 12),
-          Text(s.t('ping_h')),
-          const SizedBox(height: 12),
-          Text(s.t('psiphon_hint')),
-        ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(s.t('psiphon_d')),
+            const SizedBox(height: 12),
+            Text(s.t('psivpn_h')),
+            const SizedBox(height: 12),
+            Text(s.t('psi_proxy_warn')),
+            const SizedBox(height: 12),
+            Text(s.t('psi_proxy_how')),
+            const SizedBox(height: 12),
+            Text(s.t('ping_h')),
+            const SizedBox(height: 12),
+            Text(s.t('psiphon_hint')),
+          ],
+        ),
       ),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.t('close')))],
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(s.t('close')),
+        ),
+      ],
     ),
   );
 }
@@ -1055,54 +1996,130 @@ class ProvidersPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final open = s.providersExpanded;
-    final onCount = s.providerOrder.where((id) => s.providerEnabled[id] == true).length;
+    final onCount = s.providerOrder
+        .where((id) => s.providerEnabled[id] == true)
+        .length;
     return Container(
       margin: const EdgeInsets.only(top: 14),
       padding: EdgeInsets.symmetric(horizontal: 14, vertical: open ? 14 : 4),
-      decoration: BoxDecoration(border: Border.all(color: Theme.of(context).colorScheme.onSurface.withOpacity(.12)), borderRadius: BorderRadius.circular(18), color: Theme.of(context).cardColor),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () {
-            s.providersExpanded = !s.providersExpanded;
-            s.save();
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(children: [
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.t('providers'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-                  Text('$onCount/${s.providerOrder.length} ${s.t('enabledcount')}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                ]),
+      decoration: BoxDecoration(
+        border: Border.all(
+          color: Theme.of(context).colorScheme.onSurface.withOpacity(.12),
+        ),
+        borderRadius: BorderRadius.circular(18),
+        color: Theme.of(context).cardColor,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              s.providersExpanded = !s.providersExpanded;
+              s.save();
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.t('providers'),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
+                        ),
+                        Text(
+                          '$onCount/${s.providerOrder.length} ${s.t('enabledcount')}',
+                          style: const TextStyle(
+                            color: Colors.grey,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: open ? .5 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    child: const Icon(Icons.keyboard_arrow_down),
+                  ),
+                ],
               ),
-              AnimatedRotation(turns: open ? .5 : 0, duration: const Duration(milliseconds: 200), child: const Icon(Icons.keyboard_arrow_down)),
-            ]),
+            ),
           ),
-        ),
-        AnimatedCrossFade(
-          duration: const Duration(milliseconds: 200),
-          crossFadeState: open ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-          firstChild: const SizedBox(width: double.infinity),
-          secondChild: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const SizedBox(height: 2),
-            Text(s.t('providers_h'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-            const SizedBox(height: 8),
-            Wrap(spacing: 8, children: [
-              TextButton.icon(onPressed: locked ? null : () => s.refreshEnabledProviders(force: true), icon: const Icon(Icons.refresh, size: 16), label: Text(s.t('updateselected'), style: const TextStyle(fontSize: 12))),
-              TextButton.icon(onPressed: locked ? null : () => s.refreshAllProviders(force: true), icon: const Icon(Icons.cloud_sync_outlined, size: 16), label: Text(s.t('updateall'), style: const TextStyle(fontSize: 12))),
-              TextButton.icon(
-                onPressed: locked
-                    ? null
-                    : () => s.selectAllProviders(!(s.providerOrder.isNotEmpty && s.providerOrder.every((id) => s.providerEnabled[id] == true))),
-                icon: const Icon(Icons.select_all, size: 16),
-                label: Text((s.providerOrder.isNotEmpty && s.providerOrder.every((id) => s.providerEnabled[id] == true)) ? s.t('deselectall') : s.t('selectall'), style: const TextStyle(fontSize: 12)),
-              ),
-            ]),
-            for (var i = 0; i < s.providerOrder.length; i++) _row(context, accent, i),
-          ]),
-        ),
-      ]),
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 200),
+            crossFadeState: open
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: const SizedBox(width: double.infinity),
+            secondChild: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 2),
+                Text(
+                  s.t('providers_h'),
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    TextButton.icon(
+                      onPressed: locked
+                          ? null
+                          : () => s.refreshEnabledProviders(force: true),
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(
+                        s.t('updateselected'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: locked
+                          ? null
+                          : () => s.refreshAllProviders(force: true),
+                      icon: const Icon(Icons.cloud_sync_outlined, size: 16),
+                      label: Text(
+                        s.t('updateall'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: locked
+                          ? null
+                          : () => s.selectAllProviders(
+                              !(s.providerOrder.isNotEmpty &&
+                                  s.providerOrder.every(
+                                    (id) => s.providerEnabled[id] == true,
+                                  )),
+                            ),
+                      icon: const Icon(Icons.select_all, size: 16),
+                      label: Text(
+                        (s.providerOrder.isNotEmpty &&
+                                s.providerOrder.every(
+                                  (id) => s.providerEnabled[id] == true,
+                                ))
+                            ? s.t('deselectall')
+                            : s.t('selectall'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                for (var i = 0; i < s.providerOrder.length; i++)
+                  _row(context, accent, i),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1115,33 +2132,85 @@ class ProvidersPanel extends StatelessWidget {
     final updated = (p.id == 'unlimited' && s.unlimitedEmbedded.isNotEmpty)
         ? 'Embedded'
         : (p.id == 'fast'
-            ? (s.providerLastRefresh['fast'] == null ? s.t('noneyet') : _ago(DateTime.fromMillisecondsSinceEpoch(s.providerLastRefresh['fast']! * 1000), s.t('noneyet')))
-            : _ago(s.providerLastUpdated(id), s.t('noneyet')));
+              ? (s.providerLastRefresh['fast'] == null
+                    ? s.t('noneyet')
+                    : _ago(
+                        DateTime.fromMillisecondsSinceEpoch(
+                          s.providerLastRefresh['fast']! * 1000,
+                        ),
+                        s.t('noneyet'),
+                      ))
+              : _ago(s.providerLastUpdated(id), s.t('noneyet')));
     return Container(
       margin: const EdgeInsets.only(top: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(color: on ? accent.withOpacity(.08) : Colors.transparent, borderRadius: BorderRadius.circular(12), border: Border.all(color: on ? accent.withOpacity(.4) : Theme.of(context).colorScheme.onSurface.withOpacity(.12))),
-      child: Row(children: [
-        Checkbox(value: on, onChanged: locked ? null : (_) => s.toggleProvider(id)),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${i + 1}. ${p.name}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-            Text('$count ${s.t('configs')}   ·   ${s.t('lastupdate')} $updated${p.id == 'fast' ? '   ·   ${s.t('fastlimit')}' : ''}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
-          ]),
+      decoration: BoxDecoration(
+        color: on ? accent.withOpacity(.08) : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: on
+              ? accent.withOpacity(.4)
+              : Theme.of(context).colorScheme.onSurface.withOpacity(.12),
         ),
-        if (busy)
-          const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-        else
+      ),
+      child: Row(
+        children: [
+          Checkbox(
+            value: on,
+            onChanged: locked ? null : (_) => s.toggleProvider(id),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${i + 1}. ${p.name}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  '$count ${s.t('configs')}   ·   ${s.t('lastupdate')} $updated${p.id == 'fast' ? '   ·   ${s.t('fastlimit')}' : ''}',
+                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          if (busy)
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else
+            IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              tooltip: s.t('refresh'),
+              icon: const Icon(Icons.refresh, size: 18),
+              onPressed: locked
+                  ? null
+                  : () => s.refreshProvider(p, force: true),
+            ),
           IconButton(
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),
-            tooltip: s.t('refresh'),
-            icon: const Icon(Icons.refresh, size: 18),
-            onPressed: locked ? null : () => s.refreshProvider(p, force: true),
+            tooltip: _tr2(s, 'Move up', 'بالا ببر'),
+            icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+            onPressed: locked || i == 0 ? null : () => s.moveProvider(i, i - 1),
           ),
-        IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(), tooltip: _tr2(s, 'Move up', 'بالا ببر'), icon: const Icon(Icons.keyboard_arrow_up, size: 20), onPressed: locked || i == 0 ? null : () => s.moveProvider(i, i - 1)),
-        IconButton(padding: EdgeInsets.zero, constraints: const BoxConstraints(), tooltip: _tr2(s, 'Move down', 'پایین ببر'), icon: const Icon(Icons.keyboard_arrow_down, size: 20), onPressed: locked || i == s.providerOrder.length - 1 ? null : () => s.moveProvider(i, i + 1)),
-      ]),
+          IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(),
+            tooltip: _tr2(s, 'Move down', 'پایین ببر'),
+            icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+            onPressed: locked || i == s.providerOrder.length - 1
+                ? null
+                : () => s.moveProvider(i, i + 1),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1159,24 +2228,27 @@ class _SpeedTestRowState extends State<SpeedTestRow> {
   String result = '';
 
   @override
-  Widget build(BuildContext context) => Row(children: [
-        OutlinedButton.icon(
-          icon: const Icon(Icons.speed),
-          label: Text(busy ? '...' : widget.label),
-          onPressed: busy
-              ? null
-              : () async {
-                  setState(() => busy = true);
-                  final r = await widget.run();
-                  if (mounted) setState(() {
+  Widget build(BuildContext context) => Row(
+    children: [
+      OutlinedButton.icon(
+        icon: const Icon(Icons.speed),
+        label: Text(busy ? '...' : widget.label),
+        onPressed: busy
+            ? null
+            : () async {
+                setState(() => busy = true);
+                final r = await widget.run();
+                if (mounted)
+                  setState(() {
                     busy = false;
                     result = r;
                   });
-                },
-        ),
-        const SizedBox(width: 12),
-        Text(result, style: const TextStyle(fontWeight: FontWeight.w800)),
-      ]);
+              },
+      ),
+      const SizedBox(width: 12),
+      Text(result, style: const TextStyle(fontWeight: FontWeight.w800)),
+    ],
+  );
 }
 
 class PsiphonSetupPage extends StatefulWidget {
@@ -1196,156 +2268,564 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
   late bool proxyCustom = widget.s.psiProxyCustom;
   late final proxyIp = TextEditingController(text: widget.s.psiProxyIp);
   late final proxyPort = TextEditingController(text: widget.s.psiProxyPort);
+  late bool inproxy = widget.s.psiInproxy;
+  late int inproxyClients = widget.s.psiInproxyMaxClients;
+  late int inproxyMbps = widget.s.psiInproxyMbps;
+
+  void _applyForm(Store s) {
+    s.psiMode = mode;
+    s.psiCountry = country;
+    s.psiComboLinks = comboLinks.text;
+    s.psiComboUseApp = comboUseApp;
+    s.psiProxyCustom = proxyCustom;
+    s.psiProxyIp = proxyIp.text.trim();
+    s.psiProxyPort = proxyPort.text.trim();
+    s.setInproxy(
+      enabled: inproxy,
+      maxClients: inproxyClients,
+      mbps: inproxyMbps,
+    );
+    s.save();
+  }
+
+  String _familyLabel(Store s, String id) => switch (id) {
+    'direct' => _tr2(s, 'Direct', 'مستقیم'),
+    'inproxy' => _tr2(s, 'Volunteer relay', 'رله داوطلبانه'),
+    'meek' => _tr2(s, 'Fronted', 'فرانت‌شده'),
+    _ => _tr2(s, 'All protocols', 'همه پروتکل‌ها'),
+  };
 
   @override
   Widget build(BuildContext context) {
     final s = widget.s;
-    InputDecoration d(String l) => InputDecoration(labelText: l, border: const OutlineInputBorder());
+    InputDecoration d(String l) =>
+        InputDecoration(labelText: l, border: const OutlineInputBorder());
     return Scaffold(
       appBar: AppBar(title: Text(s.t('psisetup'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Card(child: Padding(padding: const EdgeInsets.all(16), child: Text(s.t('psisetup_h')))),
-        const SizedBox(height: 14),
-        // Section 1: mode. The combo box and the custom-proxy fields
-        // only appear when their own option is selected, never before.
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Padding(padding: const EdgeInsets.all(8), child: Text(s.t('psi_mode'), style: const TextStyle(fontWeight: FontWeight.w800))),
-              RadioListTile<String>(
-                title: Text(s.t('psi_mode_vpn')),
-                subtitle: Text(s.t('psivpn_h')),
-                value: 'vpn',
-                groupValue: mode,
-                onChanged: (v) {
-                  if (v != null) setState(() => mode = v);
-                },
-              ),
-              RadioListTile<String>(
-                title: Text(s.t('psi_mode_proxy')),
-                subtitle: Text(s.t('psi_mode_proxy_h')),
-                value: 'proxy',
-                groupValue: mode,
-                onChanged: (v) {
-                  if (v != null) setState(() => mode = v);
-                },
-              ),
-              RadioListTile<String>(
-                title: Text(s.t('psi_mode_combo')),
-                subtitle: Text(s.t('psi_combo_h')),
-                value: 'combo',
-                groupValue: mode,
-                onChanged: (v) {
-                  if (v != null) setState(() => mode = v);
-                },
-              ),
-              if (mode == 'proxy') ...[
-                const Divider(),
-                RadioListTile<bool>(
-                  title: Text(s.t('psi_proxy_local')),
-                  value: false,
-                  groupValue: proxyCustom,
-                  onChanged: (v) {
-                    if (v != null) setState(() => proxyCustom = v);
-                  },
-                ),
-                RadioListTile<bool>(
-                  title: Text(s.t('psi_proxy_custom')),
-                  subtitle: Text(s.t('psi_proxy_custom_h')),
-                  value: true,
-                  groupValue: proxyCustom,
-                  onChanged: (v) {
-                    if (v != null) setState(() => proxyCustom = v);
-                  },
-                ),
-                if (proxyCustom) ...[
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(s.t('psisetup_h')),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Section 1: mode. The combo box and the custom-proxy fields
+          // only appear when their own option is selected, never before.
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                    child: TextField(controller: proxyIp, decoration: d(s.t('psi_proxy_ip'))),
+                    padding: const EdgeInsets.all(8),
+                    child: Text(
+                      s.t('psi_mode'),
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: TextField(controller: proxyPort, decoration: d(s.t('psi_proxy_port')), keyboardType: TextInputType.number),
+                  RadioListTile<String>(
+                    title: Text(s.t('psi_mode_vpn')),
+                    subtitle: Text(s.t('psivpn_h')),
+                    value: 'vpn',
+                    groupValue: mode,
+                    onChanged: (v) {
+                      if (v != null) setState(() => mode = v);
+                    },
+                  ),
+                  RadioListTile<String>(
+                    title: Text(s.t('psi_mode_proxy')),
+                    subtitle: Text(s.t('psi_mode_proxy_h')),
+                    value: 'proxy',
+                    groupValue: mode,
+                    onChanged: (v) {
+                      if (v != null) setState(() => mode = v);
+                    },
+                  ),
+                  RadioListTile<String>(
+                    title: Text(s.t('psi_mode_combo')),
+                    subtitle: Text(s.t('psi_combo_h')),
+                    value: 'combo',
+                    groupValue: mode,
+                    onChanged: (v) {
+                      if (v != null) setState(() => mode = v);
+                    },
+                  ),
+                  if (mode == 'proxy') ...[
+                    const Divider(),
+                    RadioListTile<bool>(
+                      title: Text(s.t('psi_proxy_local')),
+                      value: false,
+                      groupValue: proxyCustom,
+                      onChanged: (v) {
+                        if (v != null) setState(() => proxyCustom = v);
+                      },
+                    ),
+                    RadioListTile<bool>(
+                      title: Text(s.t('psi_proxy_custom')),
+                      subtitle: Text(s.t('psi_proxy_custom_h')),
+                      value: true,
+                      groupValue: proxyCustom,
+                      onChanged: (v) {
+                        if (v != null) setState(() => proxyCustom = v);
+                      },
+                    ),
+                    if (proxyCustom) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                        child: TextField(
+                          controller: proxyIp,
+                          decoration: d(s.t('psi_proxy_ip')),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: TextField(
+                          controller: proxyPort,
+                          decoration: d(s.t('psi_proxy_port')),
+                          keyboardType: TextInputType.number,
+                        ),
+                      ),
+                    ],
+                  ],
+                  if (mode == 'combo') ...[
+                    const Divider(),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                      child: TextField(
+                        controller: comboLinks,
+                        decoration: d(s.t('psi_combo_links')),
+                        minLines: 4,
+                        maxLines: 10,
+                        enabled: !comboUseApp,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: Text(
+                        s.t('psi_combo_links_h'),
+                        style: const TextStyle(
+                          color: Colors.grey,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    CheckboxListTile(
+                      title: Text(s.t('psi_combo_useapp')),
+                      subtitle: Text(s.t('psi_combo_useapp_h')),
+                      value: comboUseApp,
+                      onChanged: (v) {
+                        if (v != null) setState(() => comboUseApp = v);
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Section 2: egress country (v45). '' = all regions (default);
+          // a code makes Psiphon only try servers in that country.
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    s.t('psi_country'),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButton<String>(
+                    value:
+                        (country.isEmpty || psiCountries.containsKey(country))
+                        ? country
+                        : '',
+                    isExpanded: true,
+                    items: [
+                      DropdownMenuItem(
+                        value: '',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.public, size: 20),
+                            const SizedBox(width: 10),
+                            Text(s.t('all_regions')),
+                          ],
+                        ),
+                      ),
+                      for (final code
+                          in (livePsiRegions.isEmpty
+                              ? psiCountries.keys.toList()
+                              : livePsiRegions
+                                    .where(psiCountries.containsKey)
+                                    .toList()))
+                        DropdownMenuItem(
+                          value: code,
+                          child: Row(
+                            children: [
+                              FlagChip(code),
+                              const SizedBox(width: 10),
+                              Text(psiCountries[code]!),
+                            ],
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => country = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    s.t('psi_country_h'),
+                    style: const TextStyle(color: Colors.grey, fontSize: 12),
                   ),
                 ],
-              ],
-              if (mode == 'combo') ...[
-                const Divider(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                  child: TextField(
-                    controller: comboLinks,
-                    decoration: d(s.t('psi_combo_links')),
-                    minLines: 4,
-                    maxLines: 10,
-                    enabled: !comboUseApp,
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                  child: Text(s.t('psi_combo_links_h'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                ),
-                CheckboxListTile(
-                  title: Text(s.t('psi_combo_useapp')),
-                  subtitle: Text(s.t('psi_combo_useapp_h')),
-                  value: comboUseApp,
-                  onChanged: (v) {
-                    if (v != null) setState(() => comboUseApp = v);
-                  },
-                ),
-              ],
-            ]),
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: 14),
-        // Section 2: egress country (v45). '' = all regions (default);
-        // a code makes Psiphon only try servers in that country.
-        Card(
-          child: Padding(
+          const SizedBox(height: 14),
+          // Wild mode: systematic protocol-family x region sweep.
+          Container(
+            decoration: glassDecoration(context),
             padding: const EdgeInsets.all(16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(s.t('psi_country'), style: const TextStyle(fontWeight: FontWeight.w800)),
-              const SizedBox(height: 8),
-              DropdownButton<String>(
-                value: (country.isEmpty || psiCountries.containsKey(country)) ? country : '',
-                isExpanded: true,
-                items: [
-                  DropdownMenuItem(value: '', child: Row(children: [const Icon(Icons.public, size: 20), const SizedBox(width: 10), Text(s.t('all_regions'))])),
-                  for (final code in (livePsiRegions.isEmpty ? psiCountries.keys.toList() : livePsiRegions.where(psiCountries.containsKey).toList()))
-                    DropdownMenuItem(value: code, child: Row(children: [FlagChip(code), const SizedBox(width: 10), Text(psiCountries[code]!)])),
+            child: ListenableBuilder(
+              listenable: s,
+              builder: (ctx, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.pets_outlined),
+                      const SizedBox(width: 10),
+                      Text(
+                        _tr2(s, 'Wild mode', 'حالت وحشی'),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _tr2(
+                      s,
+                      'Sweeps protocol families (direct, volunteer relay, fronted, all) across egress regions, one combination at a time, up to 60 seconds each. The first combination that carries real traffic wins and is remembered for next time. Your country pick above is honoured first.',
+                      'خانواده‌های پروتکل (مستقیم، رله داوطلبانه، فرانت‌شده، همه) را روی منطقه‌های خروجی یکی‌یکی امتحان می‌کند، هر ترکیب تا ۶۰ ثانیه. اولین ترکیبی که واقعاً ترافیک بدهد برنده است و برای دفعه بعد یادش می‌ماند. کشوری که بالا انتخاب کردی اول رعایت می‌شود.',
+                    ),
+                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                  if (s.psiWildFamily.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '${_tr2(s, 'Last winner', 'برنده قبلی')}: ${_familyLabel(s, s.psiWildFamily)} · ${s.psiWildRegion.isEmpty ? _tr2(s, 'all regions', 'همه منطقه‌ها') : s.psiWildRegion}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                  if (s.wildRunning || s.wildStatus.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        if (s.wildRunning)
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        if (s.wildRunning) const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            s.wildStatus,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  for (final r in s.wildResults)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        children: [
+                          Icon(
+                            r.ok ? Icons.check_circle : Icons.cancel_outlined,
+                            size: 16,
+                            color: r.ok
+                                ? const Color(0xFF2BD67B)
+                                : Colors.redAccent,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${_familyLabel(s, r.familyId)} · ${r.region.isEmpty ? _tr2(s, 'all regions', 'همه منطقه‌ها') : r.region}${r.note.isEmpty ? '' : ' · ${r.note}'}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          Text(
+                            '${(r.ms / 1000).toStringAsFixed(0)}s',
+                            style: const TextStyle(
+                              color: Colors.grey,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        icon: const Icon(Icons.pets, size: 18),
+                        label: Text(_tr2(s, 'Start Wild', 'شروع وحشی')),
+                        onPressed: s.wildRunning
+                            ? null
+                            : () {
+                                _applyForm(s);
+                                s.mode = 'psiphon';
+                                s.single = null;
+                                s.save();
+                                unawaited(s.connectWild());
+                              },
+                      ),
+                      if (s.wildRunning)
+                        OutlinedButton.icon(
+                          icon: const Icon(
+                            Icons.stop_circle_outlined,
+                            size: 18,
+                          ),
+                          label: Text(s.t('stop')),
+                          onPressed: s.stopWild,
+                        ),
+                    ],
+                  ),
                 ],
-                onChanged: (v) {
-                  if (v != null) setState(() => country = v);
-                },
               ),
-              const SizedBox(height: 8),
-              Text(s.t('psi_country_h'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-            ]),
+            ),
           ),
-        ),
-        // v46: the email/GitHub support buttons are gone with the ID fields.
-      ]),
+          const SizedBox(height: 14),
+          // Volunteer inproxy relay (Conduit-style), off by default.
+          Container(
+            decoration: glassDecoration(context),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.volunteer_activism_outlined),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _tr2(
+                          s,
+                          'Volunteer relay (help others connect)',
+                          'رله داوطلبانه (کمک به وصل شدن بقیه)',
+                        ),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _tr2(
+                    s,
+                    'While Psiphon runs, this phone also relays traffic for censored users elsewhere, using your bandwidth and IP, within the caps below. Identity is ephemeral (new each start). Whether the network accepts this phone as a relay depends on the broker; the activity line below is the real proof, never the toggle alone. Takes effect on the next connect.',
+                    'وقتی سایفون روشن است، این گوشی با پهنای باند و آی‌پی تو و در سقف‌های پایین، ترافیک کاربرهای سانسورشده جاهای دیگر را هم رد می‌کند. هویت موقتی است (هر شروع تازه). اینکه شبکه این گوشی را به‌عنوان رله قبول کند دست بروکر است؛ خط فعالیت پایین مدرک واقعی است، نه خود کلید. از اتصال بعدی اعمال می‌شود.',
+                  ),
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_tr2(s, 'Relay for others', 'رله برای بقیه')),
+                  value: inproxy,
+                  onChanged: (v) => setState(() => inproxy = v),
+                ),
+                if (inproxy) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(_tr2(s, 'Max clients', 'حداکثر کاربر')),
+                      ),
+                      DropdownButton<int>(
+                        value: inproxyClients,
+                        items: [
+                          for (final n in [5, 10, 20, 50])
+                            DropdownMenuItem(value: n, child: Text('$n')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => inproxyClients = v);
+                        },
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(_tr2(s, 'Bandwidth cap', 'سقف پهنای باند')),
+                      ),
+                      DropdownButton<int>(
+                        value: inproxyMbps,
+                        items: [
+                          for (final n in [1, 2, 5, 10, 20])
+                            DropdownMenuItem(value: n, child: Text('$n Mbps')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => inproxyMbps = v);
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+                ListenableBuilder(
+                  listenable: s,
+                  builder: (ctx, _) {
+                    final st = s.psiphon.state;
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        st.inproxyAnnouncing
+                            ? '${_tr2(s, 'Relay activity: announcing', 'فعالیت رله: در حال اعلام')} · ${st.inproxyClients} ${_tr2(s, 'client(s)', 'کاربر')}'
+                            : _tr2(
+                                s,
+                                'Relay activity: not announcing',
+                                'فعالیت رله: اعلام نمی‌کند',
+                              ),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Share link: exports what is on screen now; importing
+          // fills the form, and Save below still decides.
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _tr2(s, 'Psiphon setup link', 'لینک تنظیمات سایفون'),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.upload_outlined, size: 18),
+                        label: Text(_tr2(s, 'Export link', 'خروجی لینک')),
+                        onPressed: () => showShareLinkSheet(
+                          context,
+                          s,
+                          title: _tr2(s, 'Psiphon setup', 'تنظیمات سایفون'),
+                          link: encodePsiphonLink(
+                            PsiphonShare(
+                              mode: mode,
+                              country: country,
+                              comboUseApp: comboUseApp,
+                              comboLinks: comboLinks.text,
+                              proxyCustom: proxyCustom,
+                              proxyIp: proxyIp.text.trim(),
+                              proxyPort: proxyPort.text.trim(),
+                            ),
+                          ),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.content_paste, size: 18),
+                        label: Text(
+                          _tr2(
+                            s,
+                            'Import from clipboard',
+                            'وارد کردن از کلیپ‌بورد',
+                          ),
+                        ),
+                        onPressed: () async {
+                          final text = await clip();
+                          PsiphonShare? share;
+                          for (final link in extractShareLinks(text)) {
+                            share = decodePsiphonLink(link);
+                            if (share != null) break;
+                          }
+                          if (!context.mounted) return;
+                          if (share == null) {
+                            toast(
+                              context,
+                              _tr2(
+                                s,
+                                'No Psiphon link in the clipboard',
+                                'لینک سایفون در کلیپ‌بورد نیست',
+                              ),
+                            );
+                            return;
+                          }
+                          setState(() {
+                            mode = share!.mode;
+                            country = share.country;
+                            comboUseApp = share.comboUseApp;
+                            comboLinks.text = share.comboLinks;
+                            proxyCustom = share.proxyCustom;
+                            proxyIp.text = share.proxyIp;
+                            proxyPort.text = share.proxyPort;
+                          });
+                          toast(
+                            context,
+                            _tr2(
+                              s,
+                              'Filled from link — tap Save to apply',
+                              'از لینک پر شد — برای اعمال ذخیره را بزن',
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: FilledButton(
             onPressed: () {
-              s.psiMode = mode;
-              s.psiCountry = country;
-              s.psiComboLinks = comboLinks.text;
-              s.psiComboUseApp = comboUseApp;
-              s.psiProxyCustom = proxyCustom;
-              s.psiProxyIp = proxyIp.text.trim();
-              s.psiProxyPort = proxyPort.text.trim();
-              s.save();
+              _applyForm(s);
               s.mode = 'psiphon';
               s.single = null;
               s.save();
               Navigator.pop(context);
               s.connect();
             },
-            child: Padding(padding: const EdgeInsets.all(14), child: Text(s.t('save'))),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(s.t('save')),
+            ),
           ),
         ),
       ),
@@ -1377,13 +2857,26 @@ class _TryNextState extends State<TryNextSubButton> {
   Widget build(BuildContext context) {
     final s = widget.s;
     if (_none) {
-      return Padding(padding: const EdgeInsets.only(top: 10), child: Text(s.t('nomoresubs'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.orangeAccent, fontSize: 13)));
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Text(
+          s.t('nomoresubs'),
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.orangeAccent, fontSize: 13),
+        ),
+      );
     }
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Center(
         child: FilledButton.tonalIcon(
-          icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.skip_next),
+          icon: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.skip_next),
           label: Text(s.t('trynext')),
           onPressed: _busy
               ? null
@@ -1409,18 +2902,53 @@ class SubCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!i.known) return Card(child: Padding(padding: const EdgeInsets.all(16), child: Text(s.t('nousage'))));
+    if (!i.known)
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(s.t('nousage')),
+        ),
+      );
     final left = i.timeLeft;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(children: [
-          infoRow(s.t('total'), i.total == 0 ? s.t('unl') : fmtBytes(i.total)),
-          infoRow(s.t('remain'), i.remaining == null ? s.t('unl') : fmtBytes(i.remaining!)),
-          if (i.total != 0) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: LinearProgressIndicator(value: (i.used / i.total).clamp(0.0, 1.0), minHeight: 6)),
-          infoRow(s.t('expires'), i.expire == 0 ? s.t('never') : DateTime.fromMillisecondsSinceEpoch(i.expire * 1000).toLocal().toString().split(' ').first),
-          infoRow(s.t('left'), left == null ? s.t('unl') : '${left.inDays} d ${left.inHours % 24} h'),
-        ]),
+        child: Column(
+          children: [
+            infoRow(
+              s.t('total'),
+              i.total == 0 ? s.t('unl') : fmtBytes(i.total),
+            ),
+            infoRow(
+              s.t('remain'),
+              i.remaining == null ? s.t('unl') : fmtBytes(i.remaining!),
+            ),
+            if (i.total != 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: LinearProgressIndicator(
+                  value: (i.used / i.total).clamp(0.0, 1.0),
+                  minHeight: 6,
+                ),
+              ),
+            infoRow(
+              s.t('expires'),
+              i.expire == 0
+                  ? s.t('never')
+                  : DateTime.fromMillisecondsSinceEpoch(i.expire * 1000)
+                        .toLocal()
+                        .toString()
+                        .split(' ')
+                        .first,
+            ),
+            infoRow(
+              s.t('left'),
+              left == null
+                  ? s.t('unl')
+                  : '${left.inDays} d ${left.inHours % 24} h',
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1428,7 +2956,15 @@ class SubCard extends StatelessWidget {
 
 /// state: 0 disconnected, 1 connecting, 2 connected
 class PowerButton extends StatefulWidget {
-  const PowerButton({super.key, required this.color, required this.state, required this.onTap, this.countryCode, this.active = true, this.label = ''});
+  const PowerButton({
+    super.key,
+    required this.color,
+    required this.state,
+    required this.onTap,
+    this.countryCode,
+    this.active = true,
+    this.label = '',
+  });
   final Color color;
   final int state;
   final VoidCallback onTap;
@@ -1445,12 +2981,19 @@ class PowerButton extends StatefulWidget {
   State<PowerButton> createState() => _PBState();
 }
 
-class _PBState extends State<PowerButton> with TickerProviderStateMixin, WidgetsBindingObserver {
-  late final AnimationController c = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400))..repeat();
+class _PBState extends State<PowerButton>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  late final AnimationController c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2400),
+  )..repeat();
   // v10.1.1: the flag wash — one quick left-to-right sweep when
   // the location is first known, then the flag stays. States 0
   // (disconnect) and 1 (connecting) never touch this.
-  late final AnimationController _wash = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+  late final AnimationController _wash = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
   String? _washedCc;
 
   // v10.1.3: continuous solar time — c.value wraps 0..1 every
@@ -1474,7 +3017,8 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin, Widgets
   void _syncTicker() {
     if (widget.active && !_backgrounded) {
       if (!c.isAnimating) c.repeat();
-      if (_wash.value > 0 && _wash.value < 1 && !_wash.isAnimating) _wash.forward();
+      if (_wash.value > 0 && _wash.value < 1 && !_wash.isAnimating)
+        _wash.forward();
     } else {
       c.stop();
       _wash.stop();
@@ -1527,13 +3071,23 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin, Widgets
   Widget _icon() {
     switch (widget.state) {
       case 2:
-        return const Icon(Icons.verified_user_rounded, key: ValueKey(2), size: 84, color: Colors.white);
+        return const Icon(
+          Icons.verified_user_rounded,
+          key: ValueKey(2),
+          size: 84,
+          color: Colors.white,
+        );
       case 1:
         // v10.1.3 (model 53): while connecting the button IS the
         // sun — no icon on it, just the warm sun disc.
         return const SizedBox.shrink(key: ValueKey(1));
       default:
-        return const Icon(Icons.power_settings_new_rounded, key: ValueKey(0), size: 80, color: Colors.white70);
+        return const Icon(
+          Icons.power_settings_new_rounded,
+          key: ValueKey(0),
+          size: 80,
+          color: Colors.white70,
+        );
     }
   }
 
@@ -1544,83 +3098,145 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin, Widgets
     // RepaintBoundary: the per-frame solar/rings repaint stays in
     // its own layer and never repaints the Home list around it.
     final core = RepaintBoundary(
-        child: ExcludeSemantics(
-            child: GestureDetector(
-      onTap: widget.onTap,
-      child: SizedBox(
-        width: 320,
-        height: 320,
-        child: AnimatedBuilder(
-          animation: c,
-          builder: (_, __) => CustomPaint(
-            painter: _Rings(_cycles + c.value, col, st),
-            child: Center(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 350),
-                // v10.1.4: while connecting the sun is smaller and
-                // dimmer — it must sit INSIDE the planet orbits
-                // (Mercury orbits at 98, so a 60-radius sun leaves
-                // real clearance) instead of glaring over them, so
-                // the planets stay visible. Other states keep the
-                // 176 disc exactly as before.
-                width: st == 1 ? 72 : 176,
-                height: st == 1 ? 72 : 176,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: st == 2
-                      ? const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF3BE88C), Color(0xFF0E9F5F)])
-                      : (st == 1
-                          // v10.1.4: dimmer sun — softer edge and a
-                          // weaker, tighter glow so it no longer
-                          // washes out the inner orbits.
-                          ? const RadialGradient(center: Alignment(-0.25, -0.3), colors: [Color(0xFFFFF7ED), Color(0xFFFED7AA), Color(0xFFF59E0B), Color(0xFFB45309)], stops: [0, .5, .8, 1])
-                          : RadialGradient(colors: [col.withOpacity(.24), col.withOpacity(.06)])),
-                  border: Border.all(color: st == 2 ? col.withOpacity(0) : (st == 1 ? Colors.white.withOpacity(.25) : col.withOpacity(.8)), width: 3),
-                  boxShadow: [BoxShadow(color: st == 1 ? const Color(0xFFF59E0B).withOpacity(.3) : col.withOpacity(st == 0 ? .25 : .5), blurRadius: st == 1 ? 24 : (st == 0 ? 24 : 48), spreadRadius: st == 2 ? 6 : 0)],
-                ),
-                child: st == 2 && _cc != null
-                    ? Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          // Flag wash: sweeps in once when the
-                          // location is known, then stays. The
-                          // green gradient shows underneath
-                          // during the sweep, like the demo.
-                          AnimatedBuilder(
-                            animation: _wash,
-                            builder: (_, __) => ClipOval(
-                              child: SizedBox(
-                                width: 176,
-                                height: 176,
-                                child: Stack(children: [
-                                  ClipRect(
-                                    clipper: RevealClipper(_wash.value),
-                                    child: FlagSprite(code: _cc!),
-                                  ),
-                                  if (_wash.value > 0 && _wash.value < 1)
-                                    Positioned.fill(
-                                      child: CustomPaint(painter: _ShinePainter(_wash.value)),
-                                    ),
-                                ]),
-                              ),
-                            ),
-                          ),
-                          // The shield stays on top of the flag,
-                          // exactly as in the approved design.
-                          const Icon(Icons.verified_user_rounded, size: 84, color: Colors.white),
-                        ],
-                      )
-                    : AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 350),
-                        transitionBuilder: (w, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: w)),
-                        child: _icon(),
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: SizedBox(
+            width: 320,
+            height: 320,
+            child: AnimatedBuilder(
+              animation: c,
+              builder: (_, __) => CustomPaint(
+                painter: _Rings(_cycles + c.value, col, st),
+                child: Center(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 350),
+                    // v10.1.4: while connecting the sun is smaller and
+                    // dimmer — it must sit INSIDE the planet orbits
+                    // (Mercury orbits at 98, so a 60-radius sun leaves
+                    // real clearance) instead of glaring over them, so
+                    // the planets stay visible. Other states keep the
+                    // 176 disc exactly as before.
+                    width: st == 1 ? 72 : 176,
+                    height: st == 1 ? 72 : 176,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: st == 2
+                          ? const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xFF3BE88C), Color(0xFF0E9F5F)],
+                            )
+                          : (st == 1
+                                // Connecting sun, brighter: white-hot core,
+                                // saturated amber body, hot rim. The halo
+                                // and corona are painted in _paintSolar
+                                // behind it, so the disc stays small
+                                // enough to clear Mercury's orbit.
+                                ? const RadialGradient(
+                                    center: Alignment(-0.25, -0.3),
+                                    colors: [
+                                      Color(0xFFFFFFFF),
+                                      Color(0xFFFFF3C4),
+                                      Color(0xFFFBBF24),
+                                      Color(0xFFF97316),
+                                      Color(0xFFC2410C),
+                                    ],
+                                    stops: [0, .32, .62, .86, 1],
+                                  )
+                                : RadialGradient(
+                                    colors: [
+                                      col.withOpacity(.24),
+                                      col.withOpacity(.06),
+                                    ],
+                                  )),
+                      border: Border.all(
+                        color: st == 2
+                            ? col.withOpacity(0)
+                            : (st == 1
+                                  ? const Color(0xFFFFE9B0).withOpacity(.85)
+                                  : col.withOpacity(.8)),
+                        width: 3,
                       ),
+                      boxShadow: st == 1
+                          ? [
+                              BoxShadow(
+                                color: const Color(0xFFFBBF24).withOpacity(.75),
+                                blurRadius: 34,
+                                spreadRadius: 4,
+                              ),
+                              BoxShadow(
+                                color: const Color(0xFFF97316).withOpacity(.45),
+                                blurRadius: 64,
+                                spreadRadius: 10,
+                              ),
+                            ]
+                          : [
+                              BoxShadow(
+                                color: col.withOpacity(st == 0 ? .25 : .5),
+                                blurRadius: st == 0 ? 24 : 48,
+                                spreadRadius: st == 2 ? 6 : 0,
+                              ),
+                            ],
+                    ),
+                    child: st == 2 && _cc != null
+                        ? Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              // Flag wash: sweeps in once when the
+                              // location is known, then stays. The
+                              // green gradient shows underneath
+                              // during the sweep, like the demo.
+                              AnimatedBuilder(
+                                animation: _wash,
+                                builder: (_, __) => ClipOval(
+                                  child: SizedBox(
+                                    width: 176,
+                                    height: 176,
+                                    child: Stack(
+                                      children: [
+                                        ClipRect(
+                                          clipper: RevealClipper(_wash.value),
+                                          child: FlagSprite(code: _cc!),
+                                        ),
+                                        if (_wash.value > 0 && _wash.value < 1)
+                                          Positioned.fill(
+                                            child: CustomPaint(
+                                              painter: _ShinePainter(
+                                                _wash.value,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // The shield stays on top of the flag,
+                              // exactly as in the approved design.
+                              const Icon(
+                                Icons.verified_user_rounded,
+                                size: 84,
+                                color: Colors.white,
+                              ),
+                            ],
+                          )
+                        : AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 350),
+                            transitionBuilder: (w, a) => ScaleTransition(
+                              scale: a,
+                              child: FadeTransition(opacity: a, child: w),
+                            ),
+                            child: _icon(),
+                          ),
+                  ),
+                ),
               ),
             ),
           ),
         ),
       ),
-    )));
+    );
     if (widget.label.isEmpty) return core;
     return Semantics(
       button: true,
@@ -1641,11 +3257,17 @@ class _ShinePainter extends CustomPainter {
     final x = -w + v * (size.width + w);
     final paint = Paint()
       ..shader = LinearGradient(
-        colors: [Colors.white.withOpacity(0), Colors.white.withOpacity(.35), Colors.white.withOpacity(0)],
+        colors: [
+          Colors.white.withOpacity(0),
+          Colors.white.withOpacity(.35),
+          Colors.white.withOpacity(0),
+        ],
         stops: const [0, .5, 1],
       ).createShader(Rect.fromLTWH(x, 0, w, size.height));
     canvas.save();
-    canvas.clipPath(Path()..addOval(Rect.fromLTWH(0, 0, size.width, size.height)));
+    canvas.clipPath(
+      Path()..addOval(Rect.fromLTWH(0, 0, size.width, size.height)),
+    );
     canvas.drawRect(Rect.fromLTWH(x, 0, w, size.height), paint);
     canvas.restore();
   }
@@ -1662,21 +3284,99 @@ class _ShinePainter extends CustomPainter {
 /// the system instead of starting in one row or moving in
 /// parallel lines. Sizes are scaled to the 320 px stage.
 class _SolarPlanet {
-  const _SolarPlanet(this.r, this.sp, this.phase, this.incl, this.sz, this.col, this.dcol, {this.bands = false, this.ring = false, this.moon = false});
+  const _SolarPlanet(
+    this.r,
+    this.sp,
+    this.phase,
+    this.incl,
+    this.sz,
+    this.col,
+    this.dcol, {
+    this.bands = false,
+    this.ring = false,
+    this.moon = false,
+  });
   final double r, sp, phase, incl, sz;
   final Color col, dcol;
   final bool bands, ring, moon;
 }
 
 const _solarPlanets = [
-  _SolarPlanet(58, 0.0105, 0.4, 0.10, 3.0, Color(0xFFA89F91), Color(0xFF57534E)),
-  _SolarPlanet(70, 0.0066, 2.4, -0.08, 4.2, Color(0xFFE8D5A3), Color(0xFF92400E)),
-  _SolarPlanet(82, 0.0052, 4.4, 0.02, 4.8, Color(0xFF3B82F6), Color(0xFF172554), moon: true),
-  _SolarPlanet(94, 0.0038, 1.2, 0.14, 3.8, Color(0xFFF97316), Color(0xFF7C2D12)),
-  _SolarPlanet(112, 0.0015, 3.3, -0.05, 8.5, Color(0xFFE8A87C), Color(0xFF78350F), bands: true),
-  _SolarPlanet(126, 0.00095, 5.3, 0.09, 7.0, Color(0xFFE7C987), Color(0xFF78350F), ring: true),
-  _SolarPlanet(140, 0.00056, 2.0, -0.12, 5.8, Color(0xFFA5F3FC), Color(0xFF155E75)),
-  _SolarPlanet(152, 0.00040, 4.9, 0.06, 5.2, Color(0xFF60A5FA), Color(0xFF1E3A8A)),
+  _SolarPlanet(
+    58,
+    0.0105,
+    0.4,
+    0.10,
+    3.0,
+    Color(0xFFA89F91),
+    Color(0xFF57534E),
+  ),
+  _SolarPlanet(
+    70,
+    0.0066,
+    2.4,
+    -0.08,
+    4.2,
+    Color(0xFFE8D5A3),
+    Color(0xFF92400E),
+  ),
+  _SolarPlanet(
+    82,
+    0.0052,
+    4.4,
+    0.02,
+    4.8,
+    Color(0xFF3B82F6),
+    Color(0xFF172554),
+    moon: true,
+  ),
+  _SolarPlanet(
+    94,
+    0.0038,
+    1.2,
+    0.14,
+    3.8,
+    Color(0xFFF97316),
+    Color(0xFF7C2D12),
+  ),
+  _SolarPlanet(
+    112,
+    0.0015,
+    3.3,
+    -0.05,
+    8.5,
+    Color(0xFFE8A87C),
+    Color(0xFF78350F),
+    bands: true,
+  ),
+  _SolarPlanet(
+    126,
+    0.00095,
+    5.3,
+    0.09,
+    7.0,
+    Color(0xFFE7C987),
+    Color(0xFF78350F),
+    ring: true,
+  ),
+  _SolarPlanet(
+    140,
+    0.00056,
+    2.0,
+    -0.12,
+    5.8,
+    Color(0xFFA5F3FC),
+    Color(0xFF155E75),
+  ),
+  _SolarPlanet(
+    152,
+    0.00040,
+    4.9,
+    0.06,
+    5.2,
+    Color(0xFF60A5FA),
+    Color(0xFF1E3A8A),
+  ),
 ];
 
 class _Rings extends CustomPainter {
@@ -1704,7 +3404,8 @@ class _Rings extends CustomPainter {
     return Offset(ctr.dx + x1 * s, ctr.dy + y1 * s);
   }
 
-  Offset _solarPoint(Offset ctr, _SolarPlanet p, double a) => _project(ctr, p.r, p.incl, a);
+  Offset _solarPoint(Offset ctr, _SolarPlanet p, double a) =>
+      _project(ctr, p.r, p.incl, a);
 
   void _drawSolarPlanet(Canvas canvas, Offset ctr, Offset q, _SolarPlanet p) {
     final r = p.sz;
@@ -1712,33 +3413,74 @@ class _Rings extends CustomPainter {
     final len = d.distance == 0 ? 1 : d.distance;
     final ux = d.dx / len, uy = d.dy / len;
     // Spherical shading: bright on the sun-facing side, dark limb.
-    final shader = RadialGradient(
-      colors: [Colors.white.withOpacity(.85), p.col, p.dcol],
-      stops: const [0, .3, 1],
-    ).createShader(Rect.fromCircle(center: Offset(q.dx + ux * r * 0.45, q.dy + uy * r * 0.45), radius: r));
+    final shader =
+        RadialGradient(
+          colors: [Colors.white.withOpacity(.85), p.col, p.dcol],
+          stops: const [0, .3, 1],
+        ).createShader(
+          Rect.fromCircle(
+            center: Offset(q.dx + ux * r * 0.45, q.dy + uy * r * 0.45),
+            radius: r,
+          ),
+        );
     canvas.drawCircle(q, r, Paint()..shader = shader);
     if (p.bands) {
       canvas.save();
       canvas.clipPath(Path()..addOval(Rect.fromCircle(center: q, radius: r)));
-      canvas.drawRect(Rect.fromLTWH(q.dx - r, q.dy - r * .55, r * 2, r * .35), Paint()..color = const Color(0xFF78350F).withOpacity(.4));
-      canvas.drawRect(Rect.fromLTWH(q.dx - r, q.dy - r * .1, r * 2, r * .3), Paint()..color = const Color(0xFFFFEDD5).withOpacity(.45));
-      canvas.drawRect(Rect.fromLTWH(q.dx - r, q.dy + r * .3, r * 2, r * .35), Paint()..color = const Color(0xFF78350F).withOpacity(.4));
+      canvas.drawRect(
+        Rect.fromLTWH(q.dx - r, q.dy - r * .55, r * 2, r * .35),
+        Paint()..color = const Color(0xFF78350F).withOpacity(.4),
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(q.dx - r, q.dy - r * .1, r * 2, r * .3),
+        Paint()..color = const Color(0xFFFFEDD5).withOpacity(.45),
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(q.dx - r, q.dy + r * .3, r * 2, r * .35),
+        Paint()..color = const Color(0xFF78350F).withOpacity(.4),
+      );
       canvas.restore();
     }
     if (p.moon) {
       // Earth only: green/brown continents.
       canvas.save();
       canvas.clipPath(Path()..addOval(Rect.fromCircle(center: q, radius: r)));
-      canvas.drawOval(Rect.fromCenter(center: Offset(q.dx - r * .3, q.dy - r * .2), width: r * .7, height: r * .5), Paint()..color = const Color(0xFF22C55E).withOpacity(.75));
-      canvas.drawOval(Rect.fromCenter(center: Offset(q.dx + r * .35, q.dy + r * .3), width: r * .6, height: r * .44), Paint()..color = const Color(0xFFA16207).withOpacity(.55));
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(q.dx - r * .3, q.dy - r * .2),
+          width: r * .7,
+          height: r * .5,
+        ),
+        Paint()..color = const Color(0xFF22C55E).withOpacity(.75),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(q.dx + r * .35, q.dy + r * .3),
+          width: r * .6,
+          height: r * .44,
+        ),
+        Paint()..color = const Color(0xFFA16207).withOpacity(.55),
+      );
       canvas.restore();
     }
     if (p.ring) {
       canvas.save();
       canvas.translate(q.dx, q.dy);
       canvas.rotate(-0.35);
-      canvas.drawOval(Rect.fromCenter(center: Offset.zero, width: r * 3.8, height: r * 1.1), Paint()..style = PaintingStyle.stroke..strokeWidth = 1.5..color = const Color(0xFFFDE68A).withOpacity(.85));
-      canvas.drawOval(Rect.fromCenter(center: Offset.zero, width: r * 2.9, height: r * 0.84), Paint()..style = PaintingStyle.stroke..strokeWidth = 1..color = const Color(0xFFFDE68A).withOpacity(.45));
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset.zero, width: r * 3.8, height: r * 1.1),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = const Color(0xFFFDE68A).withOpacity(.85),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset.zero, width: r * 2.9, height: r * 0.84),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = const Color(0xFFFDE68A).withOpacity(.45),
+      );
       canvas.restore();
     }
   }
@@ -1751,18 +3493,69 @@ class _Rings extends CustomPainter {
   /// connected. Nothing here paints a background — the painter
   /// sits behind the button, so the scene floats on the app.
   void _paintSolar(Canvas canvas, Offset ctr, double cycles) {
-    final sec = cycles * 2.4;
+    // 1.45x time while connecting: planets, reticle and corona
+    // all move with real urgency. Only this painter's clock is
+    // scaled — the shared controller keeps its 2.4 s period, so
+    // the disconnected ring and connected ripples are unchanged.
+    final sec = cycles * 2.4 * 1.45;
+    // Layered sun halo + rotating corona rays, painted behind
+    // the sun disc. Radial gradients, no blur filters: cheap
+    // enough to repaint every frame on a 4 GB phone.
+    final pulse = .5 + .5 * math.sin(sec * 2.6);
+    for (final (r, a) in [
+      (118.0, .16 + .07 * pulse),
+      (82.0, .30 + .10 * pulse),
+      (54.0, .48 + .14 * pulse),
+    ]) {
+      canvas.drawCircle(
+        ctr,
+        r,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              const Color(0xFFFBBF24).withOpacity(a),
+              const Color(0xFFF97316).withOpacity(a * .45),
+              Colors.transparent,
+            ],
+            stops: const [0, .55, 1],
+          ).createShader(Rect.fromCircle(center: ctr, radius: r)),
+      );
+    }
+    final rayPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 16; i++) {
+      final a = sec * .55 + i * math.pi / 8;
+      final long = i.isEven;
+      final r0 = 40.0 + 3 * math.sin(sec * 3.1 + i * 1.7);
+      final r1 = r0 + (long ? 26 : 15) + 6 * pulse;
+      rayPaint
+        ..strokeWidth = long ? 2.6 : 1.6
+        ..color = const Color(0xFFFCD34D).withOpacity(long ? .55 : .34);
+      canvas.drawLine(
+        Offset(ctr.dx + math.cos(a) * r0, ctr.dy + math.sin(a) * r0),
+        Offset(ctr.dx + math.cos(a) * r1, ctr.dy + math.sin(a) * r1),
+        rayPaint,
+      );
+    }
     // v10.1.7: back to the fixed-angle v10.1.5 display (the
     // v10.1.6 camera orbit was reverted by user request).
     // Twinkling starfield (deterministic positions, no flicker).
-    for (var i = 0; i < 60; i++) {
+    for (var i = 0; i < 84; i++) {
       final sx = (i * 137.508) % 320;
       final sy = (i * 197.3) % 320;
-      final tw = 0.25 + 0.3 * (0.5 + 0.5 * math.sin(sec * 1.2 + i));
-      canvas.drawCircle(Offset(sx, sy), 0.5 + (i % 3) * 0.5, Paint()..color = Colors.white.withOpacity(tw));
+      final tw = 0.38 + 0.45 * (0.5 + 0.5 * math.sin(sec * 1.9 + i));
+      canvas.drawCircle(
+        Offset(sx, sy),
+        0.6 + (i % 3) * 0.55,
+        Paint()..color = Colors.white.withOpacity(tw),
+      );
     }
     // Faint orbit paths (each tilted differently).
-    final orbitPaint = Paint()..style = PaintingStyle.stroke..strokeWidth = 1..color = Colors.white.withOpacity(.22);
+    final orbitPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1
+      ..color = const Color(0xFFFDE68A).withOpacity(.34);
     for (final p in _solarPlanets) {
       final path = Path();
       for (var k = 0; k <= 72; k++) {
@@ -1778,23 +3571,82 @@ class _Rings extends CustomPainter {
     // Asteroid belt between Mars and Jupiter.
     for (var i = 0; i < 60; i++) {
       final q = _project(ctr, 101 + (i % 5), 0.04, i * 2.39996 + sec * 0.15);
-      canvas.drawCircle(q, 0.8 + (i % 3) * 0.4, Paint()..color = const Color(0xFFCBD5E1).withOpacity(.55));
+      canvas.drawCircle(
+        q,
+        0.8 + (i % 3) * 0.4,
+        Paint()..color = const Color(0xFFCBD5E1).withOpacity(.55),
+      );
     }
-    // Planets.
+    // Planets, each with a fading motion trail along its own
+    // orbit and a soft glow, so the speed reads at a glance.
     final pos = <Offset>[];
     for (final p in _solarPlanets) {
-      final q = _solarPoint(ctr, p, p.phase + sec * p.sp * 60);
+      final ang = p.phase + sec * p.sp * 60;
+      final q = _solarPoint(ctr, p, ang);
       pos.add(q);
+      for (var k = 5; k >= 1; k--) {
+        final tq = _solarPoint(ctr, p, ang - k * .045);
+        canvas.drawCircle(
+          tq,
+          p.sz * (1 - k * .13),
+          Paint()..color = p.col.withOpacity(.20 - k * .032),
+        );
+      }
+      canvas.drawCircle(q, p.sz * 2.1, Paint()..color = p.col.withOpacity(.22));
       _drawSolarPlanet(canvas, ctr, q, p);
       if (p.moon) {
         final ma = sec * 0.9;
-        canvas.drawCircle(Offset(q.dx + math.cos(ma) * 10, q.dy + math.sin(ma) * 10 * 0.6), 1.8, Paint()..color = const Color(0xFFE2E8F0));
+        canvas.drawCircle(
+          Offset(q.dx + math.cos(ma) * 10, q.dy + math.sin(ma) * 10 * 0.6),
+          1.8,
+          Paint()..color = const Color(0xFFE2E8F0),
+        );
       }
     }
     // Targeting reticle: cycles all 8 planets, then pulses.
     const per = 1.6;
     const total = 8 * per + 1.2;
     final ct = sec % total;
+    // Progress ring just inside the stage edge: fills with the
+    // reticle cycle (one segment per planet lock, complete at
+    // the gold pulse), so connecting visibly advances instead
+    // of merely spinning. Segment ticks mark the 8 locks.
+    final progRect = Rect.fromCircle(center: ctr, radius: 156);
+    canvas.drawArc(
+      progRect,
+      -math.pi / 2,
+      math.pi * 2,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = Colors.white.withOpacity(.14),
+    );
+    canvas.drawArc(
+      progRect,
+      -math.pi / 2,
+      math.pi * 2 * (ct / total),
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.4
+        ..strokeCap = StrokeCap.round
+        ..shader = const SweepGradient(
+          colors: [Color(0xFFF59E0B), Color(0xFFFCD34D), Color(0xFF4ADE80)],
+        ).createShader(progRect),
+    );
+    for (var i = 0; i < 8; i++) {
+      final a = -math.pi / 2 + i * math.pi / 4;
+      final done = ct >= (i + 1) * per;
+      canvas.drawCircle(
+        Offset(ctr.dx + math.cos(a) * 156, ctr.dy + math.sin(a) * 156),
+        done ? 3.2 : 2.2,
+        Paint()
+          ..color = done
+              ? const Color(0xFF4ADE80)
+              : Colors.white.withOpacity(.35),
+      );
+    }
     if (ct < 8 * per) {
       final idx = ct ~/ per;
       final local = ct % per;
@@ -1806,7 +3658,19 @@ class _Rings extends CustomPainter {
       final rx = prev.dx + (cur.dx - prev.dx) * ease;
       final ry = prev.dy + (cur.dy - prev.dy) * ease;
       final col = locked ? const Color(0xFF4ADE80) : const Color(0xFFFBBF24);
-      canvas.drawCircle(Offset(rx, ry), 11, Paint()..style = PaintingStyle.stroke..strokeWidth = 1.6..color = col);
+      canvas.drawCircle(
+        Offset(rx, ry),
+        13,
+        Paint()..color = col.withOpacity(.20),
+      );
+      canvas.drawCircle(
+        Offset(rx, ry),
+        11,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2
+          ..color = col,
+      );
       const b = 6.0, l = 5.0;
       final corners = Path()
         ..moveTo(rx - b - l, ry - b)
@@ -1821,14 +3685,34 @@ class _Rings extends CustomPainter {
         ..moveTo(rx + b + l, ry + b)
         ..lineTo(rx + b, ry + b)
         ..lineTo(rx + b, ry + b + l);
-      canvas.drawPath(corners, Paint()..style = PaintingStyle.stroke..strokeWidth = 2..color = col);
+      canvas.drawPath(
+        corners,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = col,
+      );
       if (locked) {
         final lp = (local - 0.9) / 0.7;
-        canvas.drawCircle(cur, 12 + lp * 12, Paint()..style = PaintingStyle.stroke..strokeWidth = 2..color = const Color(0xFF4ADE80).withOpacity((1 - lp) * .8));
+        canvas.drawCircle(
+          cur,
+          12 + lp * 12,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = const Color(0xFF4ADE80).withOpacity((1 - lp) * .8),
+        );
       }
     } else {
       final p = (ct - 8 * per) / 1.2;
-      canvas.drawCircle(ctr, 88 + p * 72, Paint()..style = PaintingStyle.stroke..strokeWidth = 2..color = const Color(0xFFFDE68A).withOpacity(1 - p));
+      canvas.drawCircle(
+        ctr,
+        88 + p * 72,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = const Color(0xFFFDE68A).withOpacity(1 - p),
+      );
     }
   }
 
@@ -1837,7 +3721,13 @@ class _Rings extends CustomPainter {
     final ctr = size.center(Offset.zero);
     final line = Paint()..style = PaintingStyle.stroke;
     if (state == 0) {
-      canvas.drawCircle(ctr, 104 + 4 * math.sin(v * 6.2832), line..strokeWidth = 1.5..color = color.withOpacity(.35));
+      canvas.drawCircle(
+        ctr,
+        104 + 4 * math.sin(v * 6.2832),
+        line
+          ..strokeWidth = 1.5
+          ..color = color.withOpacity(.35),
+      );
     } else if (state == 1) {
       // v10.1.3 (model 53): the realistic solar system replaces
       // the old sweep arc + orbiting dots. The button itself is
@@ -1847,7 +3737,14 @@ class _Rings extends CustomPainter {
     } else {
       for (var i = 0; i < 3; i++) {
         final t = (v + i / 3) % 1;
-        canvas.drawCircle(ctr, 92 + t * 46, Paint()..style = PaintingStyle.stroke..strokeWidth = 2..color = color.withOpacity((1 - t) * .45));
+        canvas.drawCircle(
+          ctr,
+          92 + t * 46,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = color.withOpacity((1 - t) * .45),
+        );
       }
     }
   }
@@ -1861,8 +3758,20 @@ class _Rings extends CustomPainter {
 Widget selectable(Store s, BuildContext ctx, bool selected, Widget child) {
   final accent = Theme.of(ctx).colorScheme.primary;
   final connected = s.phase == Phase.connected;
-  final busy = s.phase == Phase.searching || s.phase == Phase.testing || s.phase == Phase.connecting || s.phase == Phase.switching;
-  final c = !selected ? Theme.of(ctx).colorScheme.onSurface.withOpacity(.12) : (connected ? const Color(0xFF2BD67B) : (busy ? (s.pulse ? const Color(0xFF4DA3FF) : const Color(0x664DA3FF)) : accent));
+  final busy =
+      s.phase == Phase.searching ||
+      s.phase == Phase.testing ||
+      s.phase == Phase.connecting ||
+      s.phase == Phase.switching;
+  final c = !selected
+      ? Theme.of(ctx).colorScheme.onSurface.withOpacity(.12)
+      : (connected
+            ? const Color(0xFF2BD67B)
+            : (busy
+                  ? (s.pulse
+                        ? const Color(0xFF4DA3FF)
+                        : const Color(0x664DA3FF))
+                  : accent));
   return AnimatedContainer(
     duration: const Duration(milliseconds: 450),
     margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -1870,23 +3779,41 @@ Widget selectable(Store s, BuildContext ctx, bool selected, Widget child) {
       color: Theme.of(ctx).cardColor,
       borderRadius: BorderRadius.circular(14),
       border: Border.all(color: c, width: selected ? 2 : 1),
-      boxShadow: selected && (connected || busy) ? [BoxShadow(color: c.withOpacity(.4), blurRadius: 14)] : null,
+      boxShadow: selected && (connected || busy)
+          ? [BoxShadow(color: c.withOpacity(.4), blurRadius: 14)]
+          : null,
     ),
     child: child,
   );
 }
 
 Widget pingText(int? p) => Text(
-      p == null ? '' : (p < 0 ? 'timeout' : (p == 9000 ? 'UDP' : '$p ms')),
-      style: TextStyle(fontWeight: FontWeight.w700, color: p == null ? null : (p < 0 ? Colors.redAccent : (p < 300 ? const Color(0xFF2BD67B) : (p < 800 ? Colors.amber : Colors.orange)))),
-    );
+  p == null ? '' : (p < 0 ? 'timeout' : (p == 9000 ? 'UDP' : '$p ms')),
+  style: TextStyle(
+    fontWeight: FontWeight.w700,
+    color: p == null
+        ? null
+        : (p < 0
+              ? Colors.redAccent
+              : (p < 300
+                    ? const Color(0xFF2BD67B)
+                    : (p < 800 ? Colors.amber : Colors.orange))),
+  ),
+);
 
 // A ping only proves the endpoint answers TCP/TLS; it never proves the
 // account still works. A config that failed a real connect (core
 // rejected it, or it carried no traffic) shows that failure instead of
 // a green ping, so an expired config can never look healthy again.
 Widget pingOrFailed(Store s, String l) => s.trafficFailed.contains(l)
-    ? Text(s.t('trafficfailed'), style: const TextStyle(fontWeight: FontWeight.w700, color: Colors.redAccent, fontSize: 12))
+    ? Text(
+        s.t('trafficfailed'),
+        style: const TextStyle(
+          fontWeight: FontWeight.w700,
+          color: Colors.redAccent,
+          fontSize: 12,
+        ),
+      )
     : pingText(s.pings[l]);
 
 Future<bool> confirm(BuildContext c, Store s, String title) async =>
@@ -1895,14 +3822,26 @@ Future<bool> confirm(BuildContext c, Store s, String title) async =>
       builder: (_) => AlertDialog(
         title: Text(title),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: Text(s.t('cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(s.t('ok'))),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(s.t('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(s.t('ok')),
+          ),
         ],
       ),
     )) ??
     false;
 
-Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
+Widget cfgTile(
+  BuildContext ctx,
+  Store s,
+  String l, {
+  String? sub,
+  int? dragIndex,
+}) {
   final inf = linkInfo(l);
   final cc = claimedCcOf(inf['n'] ?? '');
   final title = (inf['n']!.isEmpty ? inf['h']! : inf['n']!)
@@ -1920,89 +3859,162 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
       child: ListTile(
-      key: ValueKey('${sub ?? ''}|$l'),
-      dense: true,
-      // Stage 5: tapping the row connects, same as the play icon.
-      // Checkbox, star, ping, play and the menu keep their own
-      // taps (inner buttons win the gesture arena).
-      onTap: () => s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub),
-      leading: cc != null
-          ? Row(mainAxisSize: MainAxisSize.min, children: [
-              if (sub == null)
-                Checkbox(
-                  value: s.sel.contains(l),
-                  onChanged: (v) {
-                    v == true ? s.sel.add(l) : s.sel.remove(l);
-                    s.refresh();
-                  },
-                ),
-              FlagChip(cc, width: 26),
-            ])
-          : sub == null
-              ? Checkbox(
-                  value: s.sel.contains(l),
-                  onChanged: (v) {
-                    v == true ? s.sel.add(l) : s.sel.remove(l);
-                    s.refresh();
-                  },
-                )
-              : null,
-      title: Text(title.isEmpty ? inf['h']! : title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text('${inf['p']}   ${inf['h']}${used ? '   •   ${s.t('inuse')}' : ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        pingOrFailed(s, l),
-        IconButton(
-          icon: Icon(s.isFavorite(l) ? Icons.star : Icons.star_border, size: 20),
-          tooltip: s.isFavorite(l) ? _tr2(s, 'Remove from favourites', 'حذف از علاقه‌مندی‌ها') : s.t('addfav'),
-          onPressed: () => s.toggleFavorite(l),
-        ),
-        IconButton(
-          icon: const Icon(Icons.speed, size: 20),
-          tooltip: _tr2(s, 'Ping test', 'تست پینگ'),
-          onPressed: () => s.testPings([l]),
-        ),
-        IconButton(icon: const Icon(Icons.play_circle_outline), tooltip: s.t('connect'), onPressed: () => s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub)),
-        PopupMenuButton<String>(
-          tooltip: s.t('more'),
-          onSelected: (v) async {
-            if (v == 'copy') copyText(ctx, s, l);
-            if (v == 'speed') {
-              await s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub);
-              if (ctx.mounted && s.engine.state.phase == Phase.connected) {
-                Navigator.push(ctx, MaterialPageRoute(builder: (_) => SpeedTestPage(s, autoStart: true)));
-              }
-            }
-            if (v == 'qr') {
-              showDialog(
-                context: ctx,
-                builder: (_) => AlertDialog(
-                  title: Text(s.t('qr_share')),
-                  content: SizedBox(
-                    width: 260,
-                    height: 260,
-                    child: Container(
-                      color: Colors.white,
-                      padding: const EdgeInsets.all(12),
-                      child: QrImageView(data: l, version: QrVersions.auto),
+        key: ValueKey('${sub ?? ''}|$l'),
+        dense: true,
+        // Stage 5: tapping the row connects, same as the play icon.
+        // Checkbox, star, ping, play and the menu keep their own
+        // taps (inner buttons win the gesture arena).
+        onTap: () => s.connectLink(l, viaTab: 1, subUrl: sub),
+        leading: cc != null
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (sub == null)
+                    Checkbox(
+                      value: s.sel.contains(l),
+                      onChanged: (v) {
+                        v == true ? s.sel.add(l) : s.sel.remove(l);
+                        s.refresh();
+                      },
                     ),
-                  ),
-                ),
-              );
-            }
-            if (v == 'del') {
-              if (s.deleteConfirm && !await confirm(ctx, s, s.t('delete'))) return;
-              if (sub == null) {
-                s.myLinks.remove(l);
-                s.sel.remove(l);
-                s.save();
-              } else {
-                s.removeFromSub(sub, [l]);
-              }
-            }
-          },
-          itemBuilder: (_) => [PopupMenuItem(value: 'copy', child: Text(s.t('copy'))), PopupMenuItem(value: 'qr', child: Text(s.t('qr_share'))), PopupMenuItem(value: 'speed', child: Text(s.t('speed_link'))), PopupMenuItem(value: 'del', child: Text(s.t('delete')))],
+                  FlagChip(cc, width: 26),
+                ],
+              )
+            : sub == null
+            ? Checkbox(
+                value: s.sel.contains(l),
+                onChanged: (v) {
+                  v == true ? s.sel.add(l) : s.sel.remove(l);
+                  s.refresh();
+                },
+              )
+            : null,
+        title: Text(
+          title.isEmpty ? inf['h']! : title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
-      ]),
+        subtitle: Text(
+          '${inf['p']}   ${inf['h']}${used ? '   •   ${s.t('inuse')}' : ''}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            pingOrFailed(s, l),
+            IconButton(
+              icon: Icon(
+                s.isFavorite(l) ? Icons.star : Icons.star_border,
+                size: 20,
+              ),
+              tooltip: s.isFavorite(l)
+                  ? _tr2(s, 'Remove from favourites', 'حذف از علاقه‌مندی‌ها')
+                  : s.t('addfav'),
+              onPressed: () => s.toggleFavorite(l),
+            ),
+            IconButton(
+              icon: const Icon(Icons.speed, size: 20),
+              tooltip: _tr2(s, 'Ping test', 'تست پینگ'),
+              onPressed: () => s.testPings([l]),
+            ),
+            IconButton(
+              icon: const Icon(Icons.play_circle_outline),
+              tooltip: s.t('connect'),
+              onPressed: () => s.connectLink(l, viaTab: 1, subUrl: sub),
+            ),
+            PopupMenuButton<String>(
+              tooltip: s.t('more'),
+              onSelected: (v) async {
+                if (v == 'copy') copyText(ctx, s, l);
+                if (v == 'move')
+                  await showMoveConfigSheet(ctx, s, links: [l], fromSub: sub);
+                if (v == 'jsonlink') {
+                  final link = s.jsonShareLink(l, name: title);
+                  if (link == null) {
+                    if (ctx.mounted)
+                      toast(
+                        ctx,
+                        _tr2(
+                          s,
+                          'This config cannot be exported as JSON',
+                          'این کانفیگ به‌صورت JSON خروجی نمی‌گیرد',
+                        ),
+                      );
+                  } else if (ctx.mounted) {
+                    await showShareLinkSheet(
+                      ctx,
+                      s,
+                      title: _tr2(s, 'JSON config link', 'لینک کانفیگ JSON'),
+                      link: link,
+                    );
+                  }
+                }
+                if (v == 'speed') {
+                  await s.connectLink(l, viaTab: 1, subUrl: sub);
+                  if (ctx.mounted && s.engine.state.phase == Phase.connected) {
+                    Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (_) => SpeedTestPage(s, autoStart: true),
+                      ),
+                    );
+                  }
+                }
+                if (v == 'qr') {
+                  showDialog(
+                    context: ctx,
+                    builder: (_) => AlertDialog(
+                      title: Text(s.t('qr_share')),
+                      content: SizedBox(
+                        width: 260,
+                        height: 260,
+                        child: Container(
+                          color: Colors.white,
+                          padding: const EdgeInsets.all(12),
+                          child: QrImageView(data: l, version: QrVersions.auto),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                if (v == 'del') {
+                  if (s.deleteConfirm && !await confirm(ctx, s, s.t('delete')))
+                    return;
+                  if (sub == null) {
+                    s.myLinks.remove(l);
+                    s.sel.remove(l);
+                    s.save();
+                  } else {
+                    s.removeFromSub(sub, [l]);
+                  }
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'copy', child: Text(s.t('copy'))),
+                PopupMenuItem(
+                  value: 'move',
+                  child: Text(_tr2(s, 'Move to…', 'انتقال به…')),
+                ),
+                PopupMenuItem(
+                  value: 'jsonlink',
+                  child: Text(_tr2(s, 'JSON share link', 'لینک اشتراک JSON')),
+                ),
+                PopupMenuItem(value: 'qr', child: Text(s.t('qr_share'))),
+                PopupMenuItem(value: 'speed', child: Text(s.t('speed_link'))),
+                PopupMenuItem(value: 'del', child: Text(s.t('delete'))),
+              ],
+            ),
+            if (dragIndex != null)
+              ReorderableDragStartListener(
+                index: dragIndex,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 2),
+                  child: Icon(Icons.drag_handle, size: 20, color: Colors.grey),
+                ),
+              ),
+          ],
+        ),
       ),
     ),
   );
@@ -2021,69 +4033,290 @@ class _FavoritesState extends State<FavoritesPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: s,
-        builder: (ctx, _) {
-          final q = query.trim().toLowerCase();
-          final list = [...s.favorites].where((l) {
-            if (q.isEmpty) return true;
-            final inf = linkInfo(l);
-            return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q) || (inf['p'] ?? '').toLowerCase().contains(q);
-          }).toList();
-          return Scaffold(
-            appBar: AppBar(
-              title: Text(s.t('favorites')),
+    listenable: s,
+    builder: (ctx, _) {
+      final q = query.trim().toLowerCase();
+      final list = [...s.favorites].where((l) {
+        if (q.isEmpty) return true;
+        final inf = linkInfo(l);
+        return (inf['n'] ?? '').toLowerCase().contains(q) ||
+            (inf['h'] ?? '').toLowerCase().contains(q) ||
+            (inf['p'] ?? '').toLowerCase().contains(q);
+      }).toList();
+      Widget favTile(int i) {
+        final l = list[i];
+        final inf = linkInfo(l);
+        return ListTile(
+          key: ValueKey('fav|$l'),
+          dense: true,
+          onTap: () {
+            s.connectFavorite(l);
+            s.go(0);
+            Navigator.popUntil(ctx, (r) => r.isFirst);
+          },
+          title: Text(
+            inf['n']!.isEmpty ? inf['h']! : inf['n']!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            '${inf['p']}   ${inf['h']}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              pingOrFailed(s, l),
+              IconButton(
+                icon: const Icon(Icons.star, size: 20),
+                tooltip: _tr2(
+                  s,
+                  'Remove from favourites',
+                  'حذف از علاقه‌مندی‌ها',
+                ),
+                onPressed: () => s.removeFavorite(l),
+              ),
+              IconButton(
+                icon: const Icon(Icons.speed, size: 20),
+                tooltip: _tr2(s, 'Ping test', 'تست پینگ'),
+                onPressed: () => s.testPings([l]),
+              ),
+              IconButton(
+                icon: const Icon(Icons.play_circle_outline),
+                tooltip: s.t('connect'),
+                onPressed: () {
+                  s.connectFavorite(l);
+                  s.go(0);
+                  Navigator.popUntil(ctx, (r) => r.isFirst);
+                },
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline, size: 20),
+                tooltip: s.t('delete'),
+                onPressed: () => s.removeFavorite(l),
+              ),
+              if (q.isEmpty)
+                ReorderableDragStartListener(
+                  index: i,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(
+                      Icons.drag_handle,
+                      size: 20,
+                      color: Colors.grey,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      }
+
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(s.t('favorites')),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.inventory_2_outlined),
+              tooltip: _tr2(s, 'Export link', 'خروجی لینک'),
+              onPressed: list.isEmpty
+                  ? null
+                  : () => showShareLinkSheet(
+                      ctx,
+                      s,
+                      title: s.t('favorites'),
+                      link: encodeBundleLink(list, name: 'favorites'),
+                    ),
             ),
-            body: Column(children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                      child: TextField(
-                        decoration: InputDecoration(hintText: '${s.t('searchfav')} (${list.length})', prefixIcon: const Icon(Icons.search, size: 18), isDense: true, border: const OutlineInputBorder()),
-                        onChanged: (v) => setState(() => query = v),
+          ],
+        ),
+        body: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: TextField(
+                decoration: InputDecoration(
+                  hintText: '${s.t('searchfav')} (${list.length})',
+                  prefixIcon: const Icon(Icons.search, size: 18),
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                ),
+                onChanged: (v) => setState(() => query = v),
+              ),
+            ),
+            if (list.isEmpty)
+              Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Text(
+                      s.t('nofav'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                ),
+              ),
+            if (list.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.speed, size: 18),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(s.t('pingall')),
+                        ),
+                        onPressed: () => s.testFavorites(),
                       ),
                     ),
-                    if (list.isEmpty)
-                      Expanded(child: Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(s.t('nofav'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))))),
-                    if (list.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                      child: Row(children: [
-                        Expanded(child: OutlinedButton.icon(icon: const Icon(Icons.speed, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('pingall'))), onPressed: () => s.testFavorites())),
-                        const SizedBox(width: 6),
-                        Expanded(child: OutlinedButton.icon(icon: const Icon(Icons.sort, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('sortall'))), onPressed: () { s.sortFavorites(); toast(ctx, s.t('sortedall')); })),
-                        const SizedBox(width: 6),
-                        Expanded(child: OutlinedButton.icon(icon: const Icon(Icons.delete_sweep_outlined, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('deleteall'))), onPressed: () async { if (await confirm(ctx, s, s.t('favdelall'))) s.clearFavorites(); })),
-                        const SizedBox(width: 6),
-                        Expanded(child: OutlinedButton.icon(icon: const Icon(Icons.cleaning_services_outlined, size: 18), label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('deleteinvalid'))), onPressed: () { if (!s.tested(list)) { toast(ctx, s.t('testfirst')); return; } s.deleteInvalidFavorites(); })),
-                      ]),
-                    ),
+                    const SizedBox(width: 6),
                     Expanded(
-                      child: ListView.builder(
-                        itemCount: list.length,
-                        itemBuilder: (_, i) {
-                          final l = list[i];
-                          final inf = linkInfo(l);
-                          return ListTile(
-                            key: ValueKey(l),
-                            dense: true,
-                            onTap: () { s.connectFavorite(l); s.go(0); Navigator.popUntil(ctx, (r) => r.isFirst); },
-                            title: Text(inf['n']!.isEmpty ? inf['h']! : inf['n']!, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text('${inf['p']}   ${inf['h']}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                              pingOrFailed(s, l),
-                              IconButton(icon: const Icon(Icons.star, size: 20), tooltip: _tr2(s, 'Remove from favourites', 'حذف از علاقه‌مندی‌ها'), onPressed: () => s.removeFavorite(l)),
-                              IconButton(icon: const Icon(Icons.speed, size: 20), tooltip: _tr2(s, 'Ping test', 'تست پینگ'), onPressed: () => s.testPings([l])),
-                              IconButton(icon: const Icon(Icons.play_circle_outline), tooltip: s.t('connect'), onPressed: () { s.connectFavorite(l); s.go(0); Navigator.popUntil(ctx, (r) => r.isFirst); }),
-                              IconButton(icon: const Icon(Icons.delete_outline, size: 20), tooltip: s.t('delete'), onPressed: () => s.removeFavorite(l)),
-                            ]),
-                          );
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.sort, size: 18),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(s.t('sortall')),
+                        ),
+                        onPressed: () {
+                          s.sortFavorites();
+                          toast(ctx, s.t('sortedall'));
                         },
                       ),
                     ),
-                    ],
-                  ]),
-          );
-        },
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(s.t('deleteall')),
+                        ),
+                        onPressed: () async {
+                          if (await confirm(ctx, s, s.t('favdelall')))
+                            s.clearFavorites();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 18,
+                        ),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(s.t('deleteinvalid')),
+                        ),
+                        onPressed: () {
+                          if (!s.tested(list)) {
+                            toast(ctx, s.t('testfirst'));
+                            return;
+                          }
+                          s.deleteInvalidFavorites();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                // Drag reorder only unfiltered, same rule
+                // as the Servers list.
+                child: q.isEmpty
+                    ? ReorderableListView.builder(
+                        buildDefaultDragHandles: false,
+                        itemCount: list.length,
+                        onReorderItem: s.reorderFavorites,
+                        itemBuilder: (_, i) => favTile(i),
+                      )
+                    : ListView.builder(
+                        itemCount: list.length,
+                        itemBuilder: (_, i) => favTile(i),
+                      ),
+              ),
+            ],
+          ],
+        ),
       );
+    },
+  );
+}
+
+/// Merged Servers tab: glass Configs | Subscriptions segments.
+/// IndexedStack preserves each section's search/scroll/state.
+class ServersHubPage extends StatefulWidget {
+  const ServersHubPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<ServersHubPage> createState() => _ServersHubState();
+}
+
+class _ServersHubState extends State<ServersHubPage> {
+  Store get s => widget.s;
+  @override
+  Widget build(BuildContext context) {
+    final seg = s.serversSegment;
+    final accent = Theme.of(context).colorScheme.primary;
+    Widget segment(int i, String label, IconData icon) => Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => s.serversSegment = i),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            color: seg == i ? accent.withOpacity(.22) : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: seg == i ? accent.withOpacity(.7) : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 17, color: seg == i ? accent : Colors.grey),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: seg == i ? accent : Colors.grey,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+          child: GlassCard(
+            radius: 16,
+            padding: const EdgeInsets.all(4),
+            child: Row(
+              children: [
+                segment(0, s.t('configs'), Icons.dns_outlined),
+                segment(1, s.t('subs'), Icons.link),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: IndexedStack(
+            index: seg,
+            children: [ServersPage(s), SubsPage(s)],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class ServersPage extends StatefulWidget {
@@ -2099,99 +4332,148 @@ class _ServersState extends State<ServersPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        // Hidden tab: unsubscribed from the store entirely; the
-        // _Gated transition rebuild re-subscribes on return.
-        listenable: s.tab == 1 ? s : _neverNotify,
-        builder: (ctx, _) {
-          final all = [...s.myLinks];
-          final q = query.trim().toLowerCase();
-          final list = q.isEmpty
-              ? all
-              : all.where((l) {
-                  final inf = linkInfo(l);
-                  return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q);
-                }).toList();
-          final chosen = list.where(s.sel.contains).toList();
-          // v10.1.9: two rows of four equal buttons instead of a
-          // wrapping pile, so the toolbar stays compact.
-          Widget btn(IconData ic, String label, VoidCallback f) => Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: f,
-                  icon: Icon(ic, size: 16),
-                  label: FittedBox(fit: BoxFit.scaleDown, child: Text(label, style: const TextStyle(fontSize: 12))),
-                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10)),
+    // Hidden tab: unsubscribed from the store entirely; the
+    // _Gated transition rebuild re-subscribes on return.
+    listenable: s.tab == 1 ? s : _neverNotify,
+    builder: (ctx, _) {
+      final all = [...s.myLinks];
+      final q = query.trim().toLowerCase();
+      final list = q.isEmpty
+          ? all
+          : all.where((l) {
+              final inf = linkInfo(l);
+              return (inf['n'] ?? '').toLowerCase().contains(q) ||
+                  (inf['h'] ?? '').toLowerCase().contains(q);
+            }).toList();
+      final chosen = list.where(s.sel.contains).toList();
+      // v10.1.9: two rows of four equal buttons instead of a
+      // wrapping pile, so the toolbar stays compact.
+      Widget btn(IconData ic, String label, VoidCallback f) => Expanded(
+        child: OutlinedButton.icon(
+          onPressed: f,
+          icon: Icon(ic, size: 16),
+          label: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(label, style: const TextStyle(fontSize: 12)),
+          ),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+          ),
+        ),
+      );
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    btn(Icons.content_paste, s.t('paste'), () async {
+                      final r = await s.addText(await clip());
+                      if (ctx.mounted) toast(ctx, '${s.t('added')}: $r');
+                    }),
+                    btn(
+                      Icons.file_upload_outlined,
+                      s.t('importfile'),
+                      () async {
+                        try {
+                          final file = await FilePicker.pickFile();
+                          if (file == null) return;
+                          String content;
+                          try {
+                            final bytes = await file.readAsBytes();
+                            content = utf8.decode(bytes);
+                          } catch (_) {
+                            final path = file.path;
+                            if (path == null) return;
+                            content = await File(path).readAsString();
+                          }
+                          final r = await s.importFileText(content);
+                          if (ctx.mounted) toast(ctx, '${s.t('imported')}: $r');
+                        } catch (_) {
+                          if (ctx.mounted) toast(ctx, s.t('filereadfail'));
+                        }
+                      },
+                    ),
+                    btn(
+                      s.testing ? Icons.stop : Icons.speed,
+                      s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('test'),
+                      s.testing ? s.cancelPingTest : s.testMy,
+                    ),
+                    btn(
+                      Icons.copy,
+                      s.t('copy'),
+                      () => copyText(
+                        ctx,
+                        s,
+                        (chosen.isEmpty ? list : chosen).join('\n'),
+                      ),
+                    ),
+                  ],
                 ),
-              );
-          return Column(children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(children: [
-                Row(children: [
-                btn(Icons.content_paste, s.t('paste'), () async {
-                  final r = await s.addText(await clip());
-                  if (ctx.mounted) toast(ctx, '${s.t('added')}: $r');
-                }),
-                btn(Icons.file_upload_outlined, s.t('importfile'), () async {
-                  try {
-                    final file = await FilePicker.pickFile();
-                    if (file == null) return;
-                    String content;
-                    try {
-                      final bytes = await file.readAsBytes();
-                      content = utf8.decode(bytes);
-                    } catch (_) {
-                      final path = file.path;
-                      if (path == null) return;
-                      content = await File(path).readAsString();
-                    }
-                    final r = await s.importFileText(content);
-                    if (ctx.mounted) toast(ctx, '${s.t('imported')}: $r');
-                  } catch (_) {
-                    if (ctx.mounted) toast(ctx, s.t('filereadfail'));
-                  }
-                }),
-                btn(s.testing ? Icons.stop : Icons.speed, s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('test'), s.testing ? s.cancelPingTest : s.testMy),
-                btn(Icons.copy, s.t('copy'), () => copyText(ctx, s, (chosen.isEmpty ? list : chosen).join('\n'))),
-                ]),
                 const SizedBox(height: 8),
-                Row(children: [
-                btn(Icons.link, s.t('subtext'), () => copyText(ctx, s, s.subText(chosen.isEmpty ? list : chosen))),
-                btn(Icons.delete_outline, s.t('delete'), () async {
-                  if (s.sel.isEmpty) {
-                    toast(ctx, s.t('empty'));
-                    return;
-                  }
-                  if (s.deleteConfirm && !await confirm(ctx, s, s.t('delete'))) return;
-                  for (final l in s.sel.toList()) {
-                    s.forgetLink(l);
-                  }
-                  s.myLinks.removeWhere(s.sel.contains);
-                  s.sel.clear();
-                  s.save();
-                }),
-                btn(Icons.cleaning_services_outlined, s.t('deleteinvalid'), () {
-                  if (!s.tested(s.myLinks)) {
-                    toast(ctx, s.t('testfirst'));
-                    return;
-                  }
-                  s.deleteInvalidMy();
-                }),
-                btn(Icons.delete_sweep_outlined, s.t('deleteall'), () async {
-                  if (all.isNotEmpty && await confirm(ctx, s, s.t('deleteall'))) {
-                    for (final l in all) {
-                      s.forgetLink(l);
-                    }
-                    s.myLinks.clear();
-                    s.sel.clear();
-                    s.save();
-                  }
-                }),
-                ]),
-                ]),
+                Row(
+                  children: [
+                    btn(
+                      Icons.link,
+                      s.t('subtext'),
+                      () => copyText(
+                        ctx,
+                        s,
+                        s.subText(chosen.isEmpty ? list : chosen),
+                      ),
+                    ),
+                    btn(Icons.delete_outline, s.t('delete'), () async {
+                      if (s.sel.isEmpty) {
+                        toast(ctx, s.t('empty'));
+                        return;
+                      }
+                      if (s.deleteConfirm &&
+                          !await confirm(ctx, s, s.t('delete')))
+                        return;
+                      for (final l in s.sel.toList()) {
+                        s.forgetLink(l);
+                      }
+                      s.myLinks.removeWhere(s.sel.contains);
+                      s.sel.clear();
+                      s.save();
+                    }),
+                    btn(
+                      Icons.cleaning_services_outlined,
+                      s.t('deleteinvalid'),
+                      () {
+                        if (!s.tested(s.myLinks)) {
+                          toast(ctx, s.t('testfirst'));
+                          return;
+                        }
+                        s.deleteInvalidMy();
+                      },
+                    ),
+                    btn(
+                      Icons.delete_sweep_outlined,
+                      s.t('deleteall'),
+                      () async {
+                        if (all.isNotEmpty &&
+                            await confirm(ctx, s, s.t('deleteall'))) {
+                          for (final l in all) {
+                            s.forgetLink(l);
+                          }
+                          s.myLinks.clear();
+                          s.sel.clear();
+                          s.save();
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Row(children: [
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Row(
+              children: [
                 Expanded(
                   child: TextField(
                     decoration: InputDecoration(
@@ -2205,50 +4487,135 @@ class _ServersState extends State<ServersPage> {
                 ),
                 const SizedBox(width: 8),
                 PopupMenuButton<String>(
-                  onSelected: (v) => v == 'speed' ? s.sortBySpeed(s.myLinks) : s.sortMy(),
+                  onSelected: (v) =>
+                      v == 'speed' ? s.sortBySpeed(s.myLinks) : s.sortMy(),
                   itemBuilder: (_) => [
                     PopupMenuItem(value: 'ping', child: Text(s.t('sort'))),
-                    PopupMenuItem(value: 'speed', child: Text(s.t('sortspeed'))),
+                    PopupMenuItem(
+                      value: 'speed',
+                      child: Text(s.t('sortspeed')),
+                    ),
                   ],
-                  child: IgnorePointer(child: OutlinedButton.icon(
-                    onPressed: () {},
-                    icon: const Icon(Icons.sort, size: 16),
-                    label: Text(s.t('sort'), style: const TextStyle(fontSize: 12)),
-                  )),
+                  child: IgnorePointer(
+                    child: OutlinedButton.icon(
+                      onPressed: () {},
+                      icon: const Icon(Icons.sort, size: 16),
+                      label: Text(
+                        s.t('sort'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
                 ),
-              ]),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Row(children: [
-                TextButton.icon(
-                  onPressed: list.isEmpty ? null : () { s.sel.addAll(list); s.save(); },
-                  icon: const Icon(Icons.select_all, size: 16),
-                  label: Text(s.t('selectall')),
-                ),
-                TextButton.icon(
-                  onPressed: s.sel.isEmpty ? null : () { s.sel.clear(); s.save(); },
-                  icon: const Icon(Icons.deselect, size: 16),
-                  label: Text(s.t('selectnone')),
-                ),
-                const Spacer(),
-                Text('${chosen.length} ${s.t('selectedcount')} / ${list.length}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
-              ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: list.isEmpty
+                        ? null
+                        : () {
+                            s.sel.addAll(list);
+                            s.save();
+                          },
+                    icon: const Icon(Icons.select_all, size: 16),
+                    label: Text(s.t('selectall')),
+                  ),
+                  TextButton.icon(
+                    onPressed: s.sel.isEmpty
+                        ? null
+                        : () {
+                            s.sel.clear();
+                            s.save();
+                          },
+                    icon: const Icon(Icons.deselect, size: 16),
+                    label: Text(s.t('selectnone')),
+                  ),
+                  TextButton.icon(
+                    onPressed: list.isEmpty
+                        ? null
+                        : () => showShareLinkSheet(
+                            ctx,
+                            s,
+                            title: _tr2(
+                              s,
+                              'Configs bundle link',
+                              'لینک بسته کانفیگ‌ها',
+                            ),
+                            link: encodeBundleLink(
+                              chosen.isEmpty ? list : chosen,
+                              name: 'configs',
+                            ),
+                          ),
+                    icon: const Icon(Icons.inventory_2_outlined, size: 16),
+                    label: Text(_tr2(s, 'Export link', 'خروجی لینک')),
+                  ),
+                  TextButton.icon(
+                    onPressed: chosen.isEmpty
+                        ? null
+                        : () => showMoveConfigSheet(ctx, s, links: chosen),
+                    icon: const Icon(Icons.drive_file_move_outline, size: 16),
+                    label: Text(_tr2(s, 'Move', 'انتقال')),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    '${chosen.length} ${s.t('selectedcount')} / ${list.length}',
+                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                ],
+              ),
             ),
-            if (s.testing) LinearProgressIndicator(value: s.pingTotal == 0 ? null : s.pingDone / s.pingTotal),
-            Expanded(
-              child: list.isEmpty
-                  ? Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(s.t('empty'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))))
-                  : ListView.builder(itemCount: list.length, itemBuilder: (_, i) => cfgTile(ctx, s, list[i])),
+          ),
+          if (s.testing)
+            LinearProgressIndicator(
+              value: s.pingTotal == 0 ? null : s.pingDone / s.pingTotal,
             ),
-          ]);
-        },
+          Expanded(
+            child: list.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Text(
+                        s.t('empty'),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.grey),
+                      ),
+                    ),
+                  )
+                // Drag reorder only on the unfiltered list, where
+                // row indices are the stored order itself; a
+                // search result must never rewrite that order.
+                : q.isEmpty
+                ? ReorderableListView.builder(
+                    buildDefaultDragHandles: false,
+                    itemCount: list.length,
+                    onReorderItem: s.reorderMyLinks,
+                    itemBuilder: (_, i) => KeyedSubtree(
+                      key: ValueKey('cfg|${list[i]}'),
+                      child: cfgTile(ctx, s, list[i], dragIndex: i),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: list.length,
+                    itemBuilder: (_, i) => cfgTile(ctx, s, list[i]),
+                  ),
+          ),
+        ],
       );
+    },
+  );
 }
 
 // ---------------------------------------------------------------- subscriptions
 
-Color barColor(double left) => left > .5 ? const Color(0xFF2BD67B) : (left > .2 ? Colors.amber : Colors.redAccent);
+Color barColor(double left) => left > .5
+    ? const Color(0xFF2BD67B)
+    : (left > .2 ? Colors.amber : Colors.redAccent);
 
 class SubsPage extends StatefulWidget {
   const SubsPage(this.s, {super.key});
@@ -2267,15 +4634,22 @@ class _SubsState extends State<SubsPage> {
     if (host.contains(q)) return true;
     return (s.subLinks[u] ?? []).any((l) {
       final inf = linkInfo(l);
-      return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q);
+      return (inf['n'] ?? '').toLowerCase().contains(q) ||
+          (inf['h'] ?? '').toLowerCase().contains(q);
     });
   }
 
   Widget _bars(SubInfo? i, String u) {
-    if (i == null) return const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator());
+    if (i == null)
+      return const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: LinearProgressIndicator(),
+      );
     if (!i.known) return Text(s.t('nousage'));
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final leftVol = i.total == 0 ? 1.0 : ((i.total - i.used) / i.total).clamp(0.0, 1.0);
+    final leftVol = i.total == 0
+        ? 1.0
+        : ((i.total - i.used) / i.total).clamp(0.0, 1.0);
     var leftTime = 1.0;
     if (i.expire != 0) {
       final first = s.subFirst[u] ?? now;
@@ -2284,56 +4658,125 @@ class _SubsState extends State<SubsPage> {
     }
     final tl = i.timeLeft;
     Widget bar(String label, String value, double v) => Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)), Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700))]),
-            const SizedBox(height: 3),
-            ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: v, minHeight: 7, color: barColor(v), backgroundColor: Colors.white12)),
-          ]),
-        );
-    return Column(children: [
-      bar(s.t('volume'), i.total == 0 ? s.t('unl') : '${fmtBytes(i.remaining ?? 0)} / ${fmtBytes(i.total)}', leftVol),
-      bar(s.t('left'), tl == null ? s.t('unl') : '${tl.inDays} d ${tl.inHours % 24} h', leftTime),
-    ]);
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: v,
+              minHeight: 7,
+              color: barColor(v),
+              backgroundColor: Colors.white12,
+            ),
+          ),
+        ],
+      ),
+    );
+    return Column(
+      children: [
+        bar(
+          s.t('volume'),
+          i.total == 0
+              ? s.t('unl')
+              : '${fmtBytes(i.remaining ?? 0)} / ${fmtBytes(i.total)}',
+          leftVol,
+        ),
+        bar(
+          s.t('left'),
+          tl == null ? s.t('unl') : '${tl.inDays} d ${tl.inHours % 24} h',
+          leftTime,
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: s.tab == 2 ? s : _neverNotify,
-        builder: (ctx, _) => ListView(padding: const EdgeInsets.only(top: 8, bottom: 24), children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Wrap(spacing: 8, children: [
+    listenable: s.tab == 1 ? s : _neverNotify,
+    builder: (ctx, _) => ListView(
+      padding: const EdgeInsets.only(top: 8, bottom: 24),
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Wrap(
+            spacing: 8,
+            children: [
               FilledButton.icon(
                 icon: const Icon(Icons.add_link),
                 label: Text(s.t('addsub')),
                 onPressed: () => _addSubsDialog(ctx),
               ),
-              OutlinedButton.icon(icon: const Icon(Icons.refresh), label: Text(s.t('refresh')), onPressed: s.refreshSubs),
-              OutlinedButton.icon(icon: const Icon(Icons.playlist_add), label: Text(s.t('createprofile')), onPressed: () => _createProfileDialog(ctx)),
-            ]),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: Text(s.t('refresh')),
+                onPressed: s.refreshSubs,
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.playlist_add),
+                label: Text(s.t('createprofile')),
+                onPressed: () => _createProfileDialog(ctx),
+              ),
+            ],
           ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: TextField(
+            decoration: InputDecoration(
+              hintText: s.t('searchsubs'),
+              prefixIcon: const Icon(Icons.search, size: 18),
+              isDense: true,
+              border: const OutlineInputBorder(),
+            ),
+            onChanged: (v) => setState(() => query = v),
+          ),
+        ),
+        // v10.1.9: bulk actions over every subscription, shown
+        // only once at least one sub exists.
+        if (s.mySubs.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: TextField(
-              decoration: InputDecoration(hintText: s.t('searchsubs'), prefixIcon: const Icon(Icons.search, size: 18), isDense: true, border: const OutlineInputBorder()),
-              onChanged: (v) => setState(() => query = v),
-            ),
-          ),
-          // v10.1.9: bulk actions over every subscription, shown
-          // only once at least one sub exists.
-          if (s.mySubs.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Row(children: [
+            child: Row(
+              children: [
                 Expanded(
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.speed, size: 16),
-                    label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('pingall'), style: const TextStyle(fontSize: 12))),
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10)),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        s.t('pingall'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 10,
+                      ),
+                    ),
                     onPressed: () async {
                       for (final u in List<String>.from(s.mySubs)) {
-                        if ((s.subLinks[u] ?? []).isEmpty) await s.refreshOneSub(u);
+                        if ((s.subLinks[u] ?? []).isEmpty)
+                          await s.refreshOneSub(u);
                         await s.testSub(u);
                       }
                     },
@@ -2343,8 +4786,19 @@ class _SubsState extends State<SubsPage> {
                 Expanded(
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.sort, size: 16),
-                    label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('sortall'), style: const TextStyle(fontSize: 12))),
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10)),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        s.t('sortall'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 10,
+                      ),
+                    ),
                     onPressed: () {
                       for (final u in s.mySubs) {
                         s.sortSub(u);
@@ -2357,8 +4811,19 @@ class _SubsState extends State<SubsPage> {
                 Expanded(
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.delete_sweep_outlined, size: 16),
-                    label: FittedBox(fit: BoxFit.scaleDown, child: Text(s.t('deleteall'), style: const TextStyle(fontSize: 12))),
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10)),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        s.t('deleteall'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 10,
+                      ),
+                    ),
                     onPressed: () async {
                       if (await confirm(ctx, s, s.t('deleteall'))) {
                         for (final u in List<String>.from(s.mySubs)) {
@@ -2368,28 +4833,57 @@ class _SubsState extends State<SubsPage> {
                     },
                   ),
                 ),
-              ]),
+              ],
             ),
-          if (s.mySubs.isEmpty) Padding(padding: const EdgeInsets.all(32), child: Text(s.t('empty'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))),
-          for (final u in s.mySubs.where((u) => _subMatches(u, query.trim().toLowerCase()))) _sub(ctx, u),
-          // v10.1.9: the "create profile from selected servers"
-          // flow is removed (it never worked well). Existing
-          // profiles stay usable and deletable; the section
-          // hides entirely when none exist.
-          if (s.profiles.isNotEmpty) ...[
-            const Divider(height: 32),
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Text(s.t('profiles'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16))),
-            for (final n in s.profiles.keys)
-              ListTile(
-                leading: Icon(s.activeProfile == n ? Icons.radio_button_checked : Icons.radio_button_off),
-                title: Text(n),
-                subtitle: Text('${s.profiles[n]!.length}'),
-                onTap: () {
-                  s.activeProfile = s.activeProfile == n ? '' : n;
-                  s.save();
-                },
-                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(icon: const Icon(Icons.copy), tooltip: s.t('copy'), onPressed: () => copyText(ctx, s, s.subText(s.profiles[n]!))),
+          ),
+        if (s.mySubs.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(32),
+            child: Text(
+              s.t('empty'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.grey),
+            ),
+          ),
+        for (final u in s.mySubs.where(
+          (u) => _subMatches(u, query.trim().toLowerCase()),
+        ))
+          _sub(ctx, u),
+        // v10.1.9: the "create profile from selected servers"
+        // flow is removed (it never worked well). Existing
+        // profiles stay usable and deletable; the section
+        // hides entirely when none exist.
+        if (s.profiles.isNotEmpty) ...[
+          const Divider(height: 32),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              s.t('profiles'),
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+            ),
+          ),
+          for (final n in s.profiles.keys)
+            ListTile(
+              leading: Icon(
+                s.activeProfile == n
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_off,
+              ),
+              title: Text(n),
+              subtitle: Text('${s.profiles[n]!.length}'),
+              onTap: () {
+                s.activeProfile = s.activeProfile == n ? '' : n;
+                s.save();
+              },
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.copy),
+                    tooltip: s.t('copy'),
+                    onPressed: () =>
+                        copyText(ctx, s, s.subText(s.profiles[n]!)),
+                  ),
                   IconButton(
                     icon: const Icon(Icons.delete_outline),
                     tooltip: s.t('delete'),
@@ -2399,11 +4893,13 @@ class _SubsState extends State<SubsPage> {
                       s.save();
                     },
                   ),
-                ]),
+                ],
               ),
-          ],
-        ]),
-      );
+            ),
+        ],
+      ],
+    ),
+  );
 
   /// v10.1.9: Add subscription now takes a whole pasted block:
   /// every sub URL in it is added (prose, commas, quotes and
@@ -2416,10 +4912,21 @@ class _SubsState extends State<SubsPage> {
       context: ctx,
       builder: (_) => AlertDialog(
         title: Text(s.t('addsub')),
-        content: TextField(controller: ctl, autofocus: true, minLines: 3, maxLines: 8),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          minLines: 3,
+          maxLines: 8,
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.t('cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text.trim()), child: Text(s.t('ok'))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(s.t('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
+            child: Text(s.t('ok')),
+          ),
         ],
       ),
     );
@@ -2440,14 +4947,36 @@ class _SubsState extends State<SubsPage> {
       context: ctx,
       builder: (_) => AlertDialog(
         title: Text(s.t('createprofile')),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: nameCtl, autofocus: true, decoration: InputDecoration(labelText: s.t('subname'), border: const OutlineInputBorder())),
-          const SizedBox(height: 12),
-          TextField(controller: urlCtl, decoration: InputDecoration(labelText: s.t('suburl'), border: const OutlineInputBorder())),
-        ]),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameCtl,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: s.t('subname'),
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: urlCtl,
+              decoration: InputDecoration(
+                labelText: s.t('suburl'),
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(s.t('cancel'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(s.t('ok'))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.t('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.t('ok')),
+          ),
         ],
       ),
     );
@@ -2480,19 +5009,26 @@ class _SubsState extends State<SubsPage> {
         ? allLinks
         : allLinks.where((l) {
             final inf = linkInfo(l);
-            return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q) || (s.subNames[u] ?? '').toLowerCase().contains(q);
+            return (inf['n'] ?? '').toLowerCase().contains(q) ||
+                (inf['h'] ?? '').toLowerCase().contains(q) ||
+                (s.subNames[u] ?? '').toLowerCase().contains(q);
           }).toList();
     final host = s.subNames[u] ?? Uri.tryParse(u)?.host ?? u;
     final used = s.activeSub == u && s.mode == 'personal';
     // v10.1.9: two compact rows instead of a wrapping pile.
     Widget act(IconData ic, String t, VoidCallback? f) => Expanded(
-          child: OutlinedButton.icon(
-            onPressed: f,
-            icon: Icon(ic, size: 16),
-            label: FittedBox(fit: BoxFit.scaleDown, child: Text(t, style: const TextStyle(fontSize: 12))),
-            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10)),
-          ),
-        );
+      child: OutlinedButton.icon(
+        onPressed: f,
+        icon: Icon(ic, size: 16),
+        label: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(t, style: const TextStyle(fontSize: 12)),
+        ),
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+        ),
+      ),
+    );
     Widget gap() => const SizedBox(width: 6);
     return selectable(
       s,
@@ -2502,46 +5038,106 @@ class _SubsState extends State<SubsPage> {
         data: Theme.of(ctx).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
           tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          leading: Icon(i != null && !i.usable ? Icons.error_outline : Icons.cloud_done_outlined, color: i != null && !i.usable ? Colors.redAccent : null),
-          title: Text('$host • ${links.length}${used ? '   •   ${s.t('inuse')}' : ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
+          leading: Icon(
+            i != null && !i.usable
+                ? Icons.error_outline
+                : Icons.cloud_done_outlined,
+            color: i != null && !i.usable ? Colors.redAccent : null,
+          ),
+          title: Text(
+            '$host • ${links.length}${used ? '   •   ${s.t('inuse')}' : ''}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           subtitle: _bars(i, u),
           childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
           children: [
-            Column(children: [
-              Row(children: [
-                // v10.1.9: Connect tries this sub's configs in
-                // their current list order (best-ping-first
-                // after Ping all + Sort all), one at a time.
-                act(Icons.play_arrow, s.t('connect'), () => s.connectSubOrdered(u)),
-                gap(),
-                act(Icons.speed, s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('testsub'), s.testing ? null : () => s.testSub(u)),
-                gap(),
-                act(Icons.copy, s.t('copyall'), () => copyText(ctx, s, links.join('\n'))),
-                gap(),
-                act(Icons.cleaning_services_outlined, s.t('deleteinvalid'), () {
-                  if (!s.tested(links)) {
-                    toast(ctx, s.t('testfirst'));
-                    return;
-                  }
-                  s.removeFromSub(u, links.where((l) => s.pings[l] == -1).toList());
-                }),
-              ]),
-              const SizedBox(height: 6),
-              Row(children: [
-                act(Icons.download, s.t('import'), () async {
-                  final n = await s.importSub(u);
-                  if (ctx.mounted) toast(ctx, '${s.t('added')}: $n');
-                }),
-                gap(),
-                act(Icons.refresh, s.t('refresh'), () => s.refreshOneSub(u)),
-                gap(),
-                act(Icons.delete_outline, s.t('delsub'), () async {
-                  if (await confirm(ctx, s, s.t('delsub'))) s.removeSub(u);
-                }),
-              ]),
-            ]),
+            Column(
+              children: [
+                Row(
+                  children: [
+                    // v10.1.9: Connect tries this sub's configs in
+                    // their current list order (best-ping-first
+                    // after Ping all + Sort all), one at a time.
+                    act(
+                      Icons.play_arrow,
+                      s.t('connect'),
+                      () => s.connectSubOrdered(u),
+                    ),
+                    gap(),
+                    act(
+                      Icons.speed,
+                      s.testing
+                          ? '${s.pingDone}/${s.pingTotal}'
+                          : s.t('testsub'),
+                      s.testing ? null : () => s.testSub(u),
+                    ),
+                    gap(),
+                    act(
+                      Icons.copy,
+                      s.t('copyall'),
+                      () => copyText(ctx, s, links.join('\n')),
+                    ),
+                    gap(),
+                    act(
+                      Icons.cleaning_services_outlined,
+                      s.t('deleteinvalid'),
+                      () {
+                        if (!s.tested(links)) {
+                          toast(ctx, s.t('testfirst'));
+                          return;
+                        }
+                        s.removeFromSub(
+                          u,
+                          links.where((l) => s.pings[l] == -1).toList(),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    act(Icons.download, s.t('import'), () async {
+                      final n = await s.importSub(u);
+                      if (ctx.mounted) toast(ctx, '${s.t('added')}: $n');
+                    }),
+                    gap(),
+                    act(
+                      Icons.refresh,
+                      s.t('refresh'),
+                      () => s.refreshOneSub(u),
+                    ),
+                    gap(),
+                    act(
+                      Icons.inventory_2_outlined,
+                      _tr2(s, 'Export link', 'خروجی لینک'),
+                      links.isEmpty
+                          ? null
+                          : () => showShareLinkSheet(
+                              ctx,
+                              s,
+                              title: host,
+                              link: encodeBundleLink(links, name: host),
+                            ),
+                    ),
+                    gap(),
+                    act(Icons.delete_outline, s.t('delsub'), () async {
+                      if (await confirm(ctx, s, s.t('delsub'))) s.removeSub(u);
+                    }),
+                  ],
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
-            if (links.isEmpty) Padding(padding: const EdgeInsets.all(12), child: Text(s.t('nocfg'), style: const TextStyle(color: Colors.grey))),
+            if (links.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  s.t('nocfg'),
+                  style: const TextStyle(color: Colors.grey),
+                ),
+              ),
             // A large subscription (1000+ configs) must never be built all at once: past a
             // small count this switches to a bounded, truly lazy list instead of ExpansionTile's
             // plain children (which lays out every item as soon as it is expanded).
@@ -2550,7 +5146,10 @@ class _SubsState extends State<SubsPage> {
             else if (links.isNotEmpty)
               SizedBox(
                 height: 420,
-                child: ListView.builder(itemCount: links.length, itemBuilder: (_, i) => cfgTile(ctx, s, links[i], sub: u)),
+                child: ListView.builder(
+                  itemCount: links.length,
+                  itemBuilder: (_, i) => cfgTile(ctx, s, links[i], sub: u),
+                ),
               ),
           ],
         ),
@@ -2592,28 +5191,71 @@ class _CdnState extends State<CdnPage> {
   @override
   Widget build(BuildContext context) {
     final s = widget.s;
-    InputDecoration d(String l, [String? h]) => InputDecoration(labelText: l, helperText: h, helperMaxLines: 3, border: const OutlineInputBorder());
+    InputDecoration d(String l, [String? h]) => InputDecoration(
+      labelText: l,
+      helperText: h,
+      helperMaxLines: 3,
+      border: const OutlineInputBorder(),
+    );
     return Scaffold(
       appBar: AppBar(title: Text(s.t('cdnsetup'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        TextField(controller: cfg, minLines: 2, maxLines: 5, decoration: d(s.t('cdncfg'), s.t('cdncfg_h'))),
-        const SizedBox(height: 14),
-        TextField(controller: ip, decoration: d(s.t('cleanip'), s.t('clean_h'))),
-        const SizedBox(height: 14),
-        TextField(controller: host, decoration: d(s.t('fronthost'), s.t('clean_h'))),
-        const SizedBox(height: 8),
-        SwitchListTile(contentPadding: EdgeInsets.zero, title: Text(s.t('fragment')), subtitle: Text(s.t('fragment_h')), value: frag, onChanged: (v) => setState(() => frag = v)),
-        if (frag)
-          Row(children: [
-            Expanded(child: TextField(controller: len, decoration: d(s.t('fraglen')))),
-            const SizedBox(width: 12),
-            Expanded(child: TextField(controller: itv, decoration: d(s.t('fragint')))),
-          ]),
-      ]),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            controller: cfg,
+            minLines: 2,
+            maxLines: 5,
+            decoration: d(s.t('cdncfg'), s.t('cdncfg_h')),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: ip,
+            decoration: d(s.t('cleanip'), s.t('clean_h')),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: host,
+            decoration: d(s.t('fronthost'), s.t('clean_h')),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(s.t('fragment')),
+            subtitle: Text(s.t('fragment_h')),
+            value: frag,
+            onChanged: (v) => setState(() => frag = v),
+          ),
+          if (frag)
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: len,
+                    decoration: d(s.t('fraglen')),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: itv,
+                    decoration: d(s.t('fragint')),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(12),
-          child: FilledButton(onPressed: _save, child: Padding(padding: const EdgeInsets.all(14), child: Text(s.t('save')))),
+          child: FilledButton(
+            onPressed: _save,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(s.t('save')),
+            ),
+          ),
         ),
       ),
     );
@@ -2699,7 +5341,9 @@ class _ToolsState extends State<ToolsPage> {
       testingImported = true;
       importedIpMs.clear();
     });
-    final sni = hostCtl.text.trim().isEmpty ? 'speed.cloudflare.com' : hostCtl.text.trim();
+    final sni = hostCtl.text.trim().isEmpty
+        ? 'speed.cloudflare.com'
+        : hostCtl.text.trim();
     final queue = [...importedIps];
     var i = 0;
     Future<void> worker() async {
@@ -2715,263 +5359,836 @@ class _ToolsState extends State<ToolsPage> {
   }
 
   Future<void> _myIp() async {
-    final c = HttpClient();
-    try {
-      final r = await (await c.getUrl(Uri.parse('https://ipwho.is/'))).close().timeout(const Duration(seconds: 8));
-      final j = jsonDecode(await r.transform(utf8.decoder).join());
-      if (mounted) setState(() => myIp = '${j['ip']}  ${j['city'] ?? ''} ${j['country'] ?? ''}');
-    } catch (_) {
-      if (mounted) setState(() => myIp = 'failed');
-    } finally {
-      c.close(force: true);
+    var out = '';
+    for (final url in [
+      'https://ipwho.is/',
+      'https://api.ipify.org?format=json',
+    ]) {
+      final c = HttpClient();
+      try {
+        final r = await (await c.getUrl(Uri.parse(url)))
+            .close()
+            .timeout(const Duration(seconds: 8));
+        final j = jsonDecode(await r.transform(utf8.decoder).join());
+        if (r.statusCode == 200 &&
+            j is Map &&
+            j['success'] != false &&
+            '${j['ip'] ?? ''}'.isNotEmpty) {
+          out =
+              '${j['ip']}${j['city'] == null ? '' : '  ${j['city']} ${j['country'] ?? ''}'}';
+          break;
+        }
+      } catch (_) {
+        // try the next endpoint
+      } finally {
+        c.close(force: true);
+      }
     }
+    if (mounted)
+      setState(() => myIp = out.isEmpty ? widget.s.t('checkfailed') : out);
+  }
+
+  @override
+  void dispose() {
+    ipCtl.dispose();
+    hostCtl.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final s = widget.s;
     final hosts = s.allHosts;
-    final healthyHosts = hosts.where((h) => (s.hostMs[h] ?? -1) > 0).toList()..sort((a, b) => s.hostMs[a]!.compareTo(s.hostMs[b]!));
-    final healthyImported = importedIps.where((ip) => (importedIpMs[ip] ?? -1) > 0).toList()..sort((a, b) => importedIpMs[a]!.compareTo(importedIpMs[b]!));
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      _section(context, s, Icons.cloud_outlined, s.t('cat_fronting'), s.t('cat_fronting_d'), [
-        TextField(
-          controller: ipCtl,
-        decoration: InputDecoration(labelText: s.t('cleanip'), border: const OutlineInputBorder()),
-        onChanged: (v) {
-          s.cleanIp = v.trim();
-          s.save();
-        },
-      ),
-      const SizedBox(height: 10),
-      TextField(
-        controller: hostCtl,
-        decoration: InputDecoration(labelText: s.t('fronthost'), border: const OutlineInputBorder()),
-        onChanged: (v) {
-          s.frontHost = v.trim();
-          s.save();
-        },
-        ),
-      ]),
-      _section(context, s, Icons.radar, s.t('cat_scan'), s.t('cat_scan_d'), [
-        Wrap(spacing: 8, children: [
-        for (final c in ['Cloudflare', 'Fastly'])
-          ChoiceChip(
-            label: Text(c),
-            selected: s.scanCdn == c,
-            onSelected: s.scanning
-                ? null
-                : (_) {
-                    s.scanCdn = c;
-                    s.refresh();
-                  },
-          ),
-      ]),
-      Row(children: [
-        DropdownButton<int>(
-          value: s.scanCount,
-          items: [for (final n in [100, 300, 600, 1000]) DropdownMenuItem(value: n, child: Text('$n IP'))],
-          onChanged: s.scanning
-              ? null
-              : (v) {
-                  s.scanCount = v!;
-                  s.refresh();
-                },
-        ),
-        const SizedBox(width: 6),
-        TextButton.icon(onPressed: s.scanning ? null : s.updateRanges, icon: const Icon(Icons.cloud_download_outlined, size: 18), label: Text(s.t('updateranges'))),
-        const Spacer(),
-        FilledButton(onPressed: s.scanning ? s.stopScan : s.runScan, child: Text(s.scanning ? s.t('stop') : s.t('start'))),
-      ]),
-      Text(s.rangesInfo(s.scanCdn), style: const TextStyle(color: Colors.grey, fontSize: 11)),
-      if (s.scanning) ...[
-        const SizedBox(height: 6),
-        Text(s.t('stage${s.scanStageNo}'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 4),
-        LinearProgressIndicator(value: s.scanTotal == 0 ? null : s.scanDone / s.scanTotal),
-      ],
-      if (s.scanHits.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Wrap(spacing: 8, children: [
-            FilledButton.tonalIcon(
-              icon: const Icon(Icons.check_circle_outline, size: 18),
-              label: Text(s.t('usebest')),
-              onPressed: () {
-                ipCtl.text = s.scanHits.first.ip;
-                s.cleanIp = s.scanHits.first.ip;
-                s.save();
-              },
-            ),
-            OutlinedButton.icon(icon: const Icon(Icons.copy, size: 18), label: Text(s.t('copytop')), onPressed: () => copyText(context, s, s.scanHits.take(20).map((h) => h.ip).join('\n'))),
-            OutlinedButton.icon(icon: const Icon(Icons.verified_outlined, size: 18), label: Text(s.validatingScan ? '...' : s.t('validate')), onPressed: s.validatingScan ? null : s.validateScanHits),
-          ]),
-        ),
-      for (final h in s.scanHits.take(30))
-        ListTile(
-          dense: true,
-          title: Text(h.ip, style: const TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: Text('${h.cdn}${h.colo.isEmpty ? '' : ' ${h.colo}'}    ${h.ok}/${h.tries}${h.mbps == null ? '' : '    ${h.mbps!.toStringAsFixed(1)} Mbps'}${h.realMs == null ? '' : (h.realMs! > 0 ? '    real ${h.realMs} ms' : '    real: no traffic')}'),
-          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            Text('${h.ms} ms'),
-            IconButton(
-              tooltip: _tr2(s, 'Use this IP', 'استفاده از این آی‌پی'),
-              icon: Icon(s.cleanIp == h.ip ? Icons.check_circle : Icons.check_circle_outline),
-              onPressed: () {
-                ipCtl.text = h.ip;
-                s.cleanIp = h.ip;
-                s.save();
-              },
-            ),
-          ]),
-          onTap: () => copyText(context, s, h.ip),
-        ),
-        const Divider(height: 24),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          OutlinedButton.icon(icon: const Icon(Icons.file_upload_outlined, size: 18), label: Text(s.t('importips')), onPressed: _importIps),
-          if (importedIps.isNotEmpty)
-            OutlinedButton.icon(icon: const Icon(Icons.speed, size: 18), label: Text(testingImported ? '...' : s.t('testimported')), onPressed: testingImported ? null : _testImportedIps),
-          if (healthyImported.isNotEmpty) OutlinedButton.icon(icon: const Icon(Icons.copy, size: 18), label: Text(s.t('copyhealthy')), onPressed: () => copyText(context, s, healthyImported.join('\n'))),
-        ]),
-        for (final ip in importedIps)
-          ListTile(
-            dense: true,
-            title: Text(ip, style: const TextStyle(fontWeight: FontWeight.w700)),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(importedIpMs[ip] == null ? '' : (importedIpMs[ip]! < 0 ? 'no reply' : '${importedIpMs[ip]} ms'), style: TextStyle(color: importedIpMs[ip] != null && importedIpMs[ip]! < 0 ? Colors.redAccent : null)),
-              IconButton(
-                tooltip: _tr2(s, 'Use this IP', 'استفاده از این آی‌پی'),
-                icon: Icon(s.cleanIp == ip ? Icons.check_circle : Icons.check_circle_outline),
-                onPressed: () {
-                  ipCtl.text = ip;
-                  s.cleanIp = ip;
-                  s.save();
-                },
+    final healthyHosts = hosts.where((h) => (s.hostMs[h] ?? -1) > 0).toList()
+      ..sort((a, b) => s.hostMs[a]!.compareTo(s.hostMs[b]!));
+    final healthyImported =
+        importedIps.where((ip) => (importedIpMs[ip] ?? -1) > 0).toList()
+          ..sort((a, b) => importedIpMs[a]!.compareTo(importedIpMs[b]!));
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // 1) Connect / chain / share
+        _group(
+          context,
+          s,
+          Icons.power_settings_new,
+          s.t('tools_g_connect'),
+          s.t('tools_g_connect_d'),
+          [
+            _subHead(s.t('cat_fronting'), s.t('cat_fronting_d')),
+            TextField(
+              controller: ipCtl,
+              decoration: InputDecoration(
+                labelText: s.t('cleanip'),
+                border: const OutlineInputBorder(),
               ),
-            ]),
-            onTap: () => copyText(context, s, ip),
-          ),
-      ]),
-      Card(
-        margin: const EdgeInsets.only(bottom: 16),
-        child: ExpansionTile(
-          leading: const Icon(Icons.dns_outlined),
-          title: Text('${s.t('cat_hosts')} (${hosts.length})', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-          subtitle: Text(s.t('cat_hosts_d'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-          initiallyExpanded: hostsExpanded,
-          onExpansionChanged: (v) => hostsExpanded = v,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(s.t('hostgrid_d'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                const SizedBox(height: 8),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  FilledButton.icon(
-                    icon: const Icon(Icons.travel_explore),
-                    label: Text(s.hostTesting ? '...' : s.t('hosttest')),
-                    onPressed: s.hostTesting
-                        ? null
-                        : () async {
-                            await s.testHosts();
-                            hostCtl.text = s.frontHost;
-                          },
-                  ),
-                  OutlinedButton.icon(icon: const Icon(Icons.file_upload_outlined, size: 18), label: Text(s.t('importfile')), onPressed: _importHosts),
-                  if (healthyHosts.isNotEmpty) OutlinedButton.icon(icon: const Icon(Icons.copy, size: 18), label: Text(s.t('copyhealthy')), onPressed: () => copyText(context, s, healthyHosts.join('\n'))),
-                ]),
-                const SizedBox(height: 12),
-                GridView.count(
-                  crossAxisCount: 5,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  mainAxisSpacing: 6,
-                  crossAxisSpacing: 6,
-                  childAspectRatio: 0.9,
-                  children: [
-                    for (final h in hosts)
-                      InkWell(
-                        onTap: () {
-                          hostCtl.text = h;
-                          s.frontHost = h;
-                          s.save();
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: s.frontHost == h ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.onSurface.withOpacity(.15)),
-                            color: s.frontHost == h ? Theme.of(context).colorScheme.primary.withOpacity(.12) : null,
-                          ),
-                          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            Icon(
-                              s.hostMs[h] == null ? Icons.circle_outlined : (s.hostMs[h]! < 0 ? Icons.cancel : Icons.check_circle),
-                              size: 14,
-                              color: s.hostMs[h] == null ? Colors.grey : (s.hostMs[h]! < 0 ? Colors.redAccent : const Color(0xFF2BD67B)),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(h, textAlign: TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 9)),
-                          ]),
-                        ),
-                      ),
-                  ],
-                ),
-              ]),
+              onChanged: (v) {
+                s.cleanIp = v.trim();
+                s.save();
+              },
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: hostCtl,
+              decoration: InputDecoration(
+                labelText: s.t('fronthost'),
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (v) {
+                s.frontHost = v.trim();
+                s.save();
+              },
+            ),
+            const Divider(height: 28),
+            _toolTile(
+              context,
+              Icons.link_outlined,
+              s.t('chain'),
+              s.t('tools_chain_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => ChainPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.share_outlined,
+              s.t('sharevpn'),
+              s.t('tools_share_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => ShareVpnPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.inventory_2_outlined,
+              _tr2(s, 'Share links', 'لینک‌های اشتراک'),
+              _tr2(
+                s,
+                'Export/import chain, JSON, bundle and Psiphon links.',
+                'خروجی/ورودی لینک زنجیره، JSON، بسته و سایفون.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => ShareLinksPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.auto_awesome_outlined,
+              _tr2(s, 'Smart group & routing', 'گروه هوشمند و مسیریابی'),
+              _tr2(
+                s,
+                'Connect the fastest config of a group; export/import a routing profile link.',
+                'سریع‌ترین کانفیگ یک گروه را وصل کن؛ لینک پروفایل مسیریابی خروجی/ورودی بگیر.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => SmartToolsPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.send_outlined,
+              _tr2(s, 'Telegram proxy', 'پروکسی تلگرام'),
+              _tr2(
+                s,
+                'Your own MTProto proxies: add, TCP-test, copy t.me/tg links.',
+                'پروکسی‌های MTProto خودت: اضافه کن، تست TCP بگیر، لینک t.me/tg کپی کن.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => TelegramProxyPage(s)),
+              ),
             ),
           ],
         ),
-      ),
-      _section(context, s, Icons.bug_report_outlined, s.t('cat_checks'), s.t('cat_checks_d'), [
-        OutlinedButton.icon(
-          icon: const Icon(Icons.bug_report_outlined),
-          label: Text(s.t('selftest')),
-          onPressed: () async {
-            final r = await s.selfTest();
-            if (context.mounted) toast(context, r);
-          },
+        // 2) Scan / find
+        _group(
+          context,
+          s,
+          Icons.radar,
+          s.t('tools_g_scan'),
+          s.t('tools_g_scan_d'),
+          [
+            _subHead(s.t('cat_scan'), s.t('cat_scan_d')),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final c in ['Cloudflare', 'Fastly', 'Akamai'])
+                  ChoiceChip(
+                    label: Text(c),
+                    selected: s.scanCdn == c,
+                    onSelected: s.scanning
+                        ? null
+                        : (_) {
+                            s.scanCdn = c;
+                            s.refresh();
+                          },
+                  ),
+              ],
+            ),
+            Row(
+              children: [
+                DropdownButton<int>(
+                  value: s.scanCount,
+                  items: [
+                    for (final n in [100, 300, 600, 1000])
+                      DropdownMenuItem(value: n, child: Text('$n IP')),
+                  ],
+                  onChanged: s.scanning
+                      ? null
+                      : (v) {
+                          s.scanCount = v!;
+                          s.refresh();
+                        },
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: s.scanning ? null : s.updateRanges,
+                    icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                    label: Text(
+                      s.t('updateranges'),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                FilledButton(
+                  onPressed: s.scanning ? s.stopScan : s.runScan,
+                  child: Text(s.scanning ? s.t('stop') : s.t('start')),
+                ),
+              ],
+            ),
+            Text(
+              s.rangesInfo(s.scanCdn),
+              style: const TextStyle(color: Colors.grey, fontSize: 11),
+            ),
+            if (s.scanCdn != 'Cloudflare')
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  _tr2(
+                    s,
+                    'Edge scan: resolves real edge hostnames on your network, probes their neighbourhood plus the published ranges, and keeps only IPs whose TLS certificate validates and that answer repeatedly. Use a found IP only with a config whose host is on the same CDN.',
+                    'اسکن لبه: هاست‌های واقعی لبه را روی شبکه تو resolve می‌کند، همسایگی‌شان و رنج‌های منتشرشده را تست می‌کند و فقط آی‌پی‌هایی را نگه می‌دارد که گواهی TLSشان معتبر است و مکرر جواب می‌دهند. آی‌پی پیدا‌شده را فقط با کانفیگی استفاده کن که هاستش روی همان CDN است.',
+                  ),
+                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ),
+            if (s.scanning) ...[
+              const SizedBox(height: 6),
+              Text(
+                s.t('stage${s.scanStageNo}'),
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              LinearProgressIndicator(
+                value: s.scanTotal == 0 ? null : s.scanDone / s.scanTotal,
+              ),
+            ],
+            if (s.scanHits.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: Text(s.t('usebest')),
+                    onPressed: () {
+                      ipCtl.text = s.scanHits.first.ip;
+                      s.cleanIp = s.scanHits.first.ip;
+                      s.save();
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy, size: 18),
+                    label: Text(s.t('copytop')),
+                    onPressed: () => copyText(
+                      context,
+                      s,
+                      s.scanHits.take(20).map((h) => h.ip).join('\n'),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.verified_outlined, size: 18),
+                    label: Text(s.validatingScan ? '...' : s.t('validate')),
+                    onPressed: s.validatingScan ? null : s.validateScanHits,
+                  ),
+                ],
+              ),
+              // Long result list: collapsed until a scan actually
+              // produces hits, then it opens once (key flip) and the
+              // user can fold it away again.
+              ExpansionTile(
+                key: ValueKey('scan-hits-${s.scanHits.isNotEmpty}'),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                initiallyExpanded: true,
+                title: Text(
+                  '${s.t('scanresults')} (${s.scanHits.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+                children: [
+                  for (final h in s.scanHits.take(30))
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        h.ip,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        '${h.cdn}${h.colo.isEmpty ? '' : ' ${h.colo}'}    ${h.ok}/${h.tries}${h.mbps == null ? '' : '    ${h.mbps!.toStringAsFixed(1)} Mbps'}${h.realMs == null ? '' : (h.realMs! > 0 ? '    ${s.t('realms')} ${h.realMs} ms' : '    ${s.t('realnotraffic')}')}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('${h.ms} ms'),
+                          IconButton(
+                            tooltip: s.t('useip'),
+                            icon: Icon(
+                              s.cleanIp == h.ip
+                                  ? Icons.check_circle
+                                  : Icons.check_circle_outline,
+                            ),
+                            onPressed: () {
+                              ipCtl.text = h.ip;
+                              s.cleanIp = h.ip;
+                              s.save();
+                            },
+                          ),
+                        ],
+                      ),
+                      onTap: () => copyText(context, s, h.ip),
+                    ),
+                ],
+              ),
+            ],
+            const Divider(height: 28),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.file_upload_outlined, size: 18),
+                  label: Text(s.t('importips')),
+                  onPressed: _importIps,
+                ),
+                if (importedIps.isNotEmpty)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.speed, size: 18),
+                    label: Text(testingImported ? '...' : s.t('testimported')),
+                    onPressed: testingImported ? null : _testImportedIps,
+                  ),
+                if (healthyImported.isNotEmpty)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy, size: 18),
+                    label: Text(s.t('copyhealthy')),
+                    onPressed: () =>
+                        copyText(context, s, healthyImported.join('\n')),
+                  ),
+              ],
+            ),
+            if (importedIps.isNotEmpty)
+              ExpansionTile(
+                key: ValueKey('imported-ips-${importedIps.isNotEmpty}'),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                initiallyExpanded: true,
+                title: Text(
+                  '${s.t('importedips')} (${importedIps.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+                children: [
+                  for (final ip in importedIps)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        ip,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            importedIpMs[ip] == null
+                                ? ''
+                                : (importedIpMs[ip]! < 0
+                                      ? s.t('noreply')
+                                      : '${importedIpMs[ip]} ms'),
+                            style: TextStyle(
+                              color:
+                                  importedIpMs[ip] != null &&
+                                      importedIpMs[ip]! < 0
+                                  ? Colors.redAccent
+                                  : null,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: s.t('useip'),
+                            icon: Icon(
+                              s.cleanIp == ip
+                                  ? Icons.check_circle
+                                  : Icons.check_circle_outline,
+                            ),
+                            onPressed: () {
+                              ipCtl.text = ip;
+                              s.cleanIp = ip;
+                              s.save();
+                            },
+                          ),
+                        ],
+                      ),
+                      onTap: () => copyText(context, s, ip),
+                    ),
+                ],
+              ),
+            const Divider(height: 28),
+            // Host / SNI finder: the grid is the longest block on the
+            // tab, so it stays folded until asked for.
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(Icons.dns_outlined),
+              title: Text(
+                '${s.t('cat_hosts')} (${hosts.length})',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15,
+                ),
+              ),
+              subtitle: Text(
+                s.t('cat_hosts_d'),
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+              initiallyExpanded: hostsExpanded,
+              onExpansionChanged: (v) => hostsExpanded = v,
+              children: [
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.t('hostgrid_d'),
+                        style: const TextStyle(
+                          color: Colors.grey,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            icon: const Icon(Icons.travel_explore),
+                            label: Text(
+                              s.hostTesting ? '...' : s.t('hosttest'),
+                            ),
+                            onPressed: s.hostTesting
+                                ? null
+                                : () async {
+                                    await s.testHosts();
+                                    hostCtl.text = s.frontHost;
+                                  },
+                          ),
+                          OutlinedButton.icon(
+                            icon: const Icon(
+                              Icons.file_upload_outlined,
+                              size: 18,
+                            ),
+                            label: Text(s.t('importfile')),
+                            onPressed: _importHosts,
+                          ),
+                          if (healthyHosts.isNotEmpty)
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.copy, size: 18),
+                              label: Text(s.t('copyhealthy')),
+                              onPressed: () =>
+                                  copyText(context, s, healthyHosts.join('\n')),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      GridView.count(
+                        crossAxisCount: 5,
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        mainAxisSpacing: 6,
+                        crossAxisSpacing: 6,
+                        childAspectRatio: 0.9,
+                        children: [
+                          for (final h in hosts)
+                            InkWell(
+                              onTap: () {
+                                hostCtl.text = h;
+                                s.frontHost = h;
+                                s.save();
+                              },
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 2,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: s.frontHost == h
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Theme.of(context)
+                                              .colorScheme
+                                              .onSurface
+                                              .withValues(alpha: .15),
+                                  ),
+                                  color: s.frontHost == h
+                                      ? Theme.of(context).colorScheme.primary
+                                            .withValues(alpha: .12)
+                                      : null,
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      s.hostMs[h] == null
+                                          ? Icons.circle_outlined
+                                          : (s.hostMs[h]! < 0
+                                                ? Icons.cancel
+                                                : Icons.check_circle),
+                                      size: 14,
+                                      color: s.hostMs[h] == null
+                                          ? Colors.grey
+                                          : (s.hostMs[h]! < 0
+                                                ? Colors.redAccent
+                                                : const Color(0xFF2BD67B)),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      h,
+                                      textAlign: TextAlign.center,
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 9),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(icon: const Icon(Icons.public), label: Text(s.t('myip')), onPressed: _myIp),
-        if (myIp.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(myIp)),
-      ]),
-      _section(context, s, Icons.build_outlined, s.t('cat_net'), s.t('cat_net_d'), [
-        OutlinedButton.icon(icon: const Icon(Icons.dns_outlined), label: Text(s.t('dnstest')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DnsTestPage(s)))),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(icon: const Icon(Icons.language_outlined), label: Text(s.t('domaincheck')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DomainCheckPage(s)))),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(icon: const Icon(Icons.swap_horiz_outlined), label: Text(s.t('vlessmod')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => VlessModifierPage(s)))),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(icon: const Icon(Icons.radar_outlined), label: Text(s.t('portcheck')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PortCheckPage(s)))),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(icon: const Icon(Icons.share_outlined), label: Text(s.t('share')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ShareVpnPage(s)))),
-      ]),
-      _section(context, s, Icons.link_outlined, s.t('chain'), s.t('chain_d'), [
-        OutlinedButton.icon(icon: const Icon(Icons.link_outlined), label: Text(s.t('chain')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChainPage(s)))),
-      ]),
-      _section(context, s, Icons.code_outlined, s.t('cat_codec'), s.t('cat_codec_d'), [
-        OutlinedButton.icon(icon: const Icon(Icons.code_outlined), label: Text(s.t('cat_codec')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CodecPage(s)))),
-      ]),
-      _section(context, s, Icons.shield_outlined, s.t('cat_leak'), s.t('cat_leak_d'), [
-        OutlinedButton.icon(icon: const Icon(Icons.shield_outlined), label: Text(s.t('cat_leak')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LeakTestPage(s)))),
-      ]),
-    ]);
+        // 3) Test / check
+        _group(
+          context,
+          s,
+          Icons.fact_check_outlined,
+          s.t('tools_g_test'),
+          s.t('tools_g_test_d'),
+          [
+            _subHead(s.t('cat_checks'), s.t('cat_checks_d')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.bug_report_outlined),
+                  label: Text(s.t('selftest')),
+                  onPressed: () async {
+                    final r = await s.selfTest();
+                    if (context.mounted) toast(context, r);
+                  },
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.public),
+                  label: Text(s.t('myip')),
+                  onPressed: _myIp,
+                ),
+              ],
+            ),
+            if (myIp.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  myIp,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            const Divider(height: 28),
+            _toolTile(
+              context,
+              Icons.dns_outlined,
+              s.t('dnstest'),
+              s.t('dnstest_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => DnsTestPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.language_outlined,
+              s.t('domaincheck'),
+              s.t('domaincheck_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => DomainCheckPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.radar_outlined,
+              s.t('portcheck'),
+              s.t('portcheck_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => PortCheckPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.shield_outlined,
+              s.t('cat_leak'),
+              s.t('cat_leak_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => LeakTestPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.dns_outlined,
+              _tr2(s, 'DNS Scanner', 'اسکنر DNS'),
+              _tr2(
+                s,
+                'Scan DNS servers by IP/CIDR, validated answers, use the best.',
+                'اسکن سرورهای DNS با آی‌پی/رنج، پاسخ بررسی‌شده، استفاده از بهترین.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => DnsScannerPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.travel_explore_outlined,
+              _tr2(s, 'IP Scanner', 'اسکنر آی‌پی'),
+              _tr2(
+                s,
+                'Akamai/Fastly/Bunny/Cloudflare/Masque/WARP/Custom clean-IP scan with certificate check.',
+                'اسکن آی‌پی تمیز Akamai/Fastly/Bunny/Cloudflare/Masque/WARP/سفارشی با بررسی گواهی.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => IpScannerPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.auto_fix_high_outlined,
+              _tr2(s, 'Extra tools', 'ابزارهای اضافه'),
+              _tr2(
+                s,
+                'Ads/malicious blocking, geo files, anti-censorship update, free configs, WARP/MASQUE/YouTube entries.',
+                'مسدودسازی تبلیغ/مخرب، فایل‌های ژئو، به‌روزرسانی ضد فیلتر، کانفیگ رایگان، ورودی WARP/MASQUE/یوتیوب.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => ExtraToolsPage(s)),
+              ),
+            ),
+          ],
+        ),
+        // 4) Convert
+        _group(
+          context,
+          s,
+          Icons.swap_horiz_outlined,
+          s.t('tools_g_convert'),
+          s.t('tools_g_convert_d'),
+          [
+            _toolTile(
+              context,
+              Icons.swap_horiz_outlined,
+              s.t('vlessmod'),
+              s.t('vlessmod_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => VlessModifierPage(s)),
+              ),
+            ),
+            _toolTile(
+              context,
+              Icons.code_outlined,
+              s.t('cat_codec'),
+              s.t('cat_codec_d'),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => CodecPage(s)),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
-  Widget _section(BuildContext context, Store s, IconData icon, String title, String desc, List<Widget> children) => Container(
-        margin: const EdgeInsets.only(bottom: 16),
-        decoration: glassDecoration(context),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [Icon(icon, size: 20), const SizedBox(width: 8), Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)))]),
-            const SizedBox(height: 4),
-            Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-            const SizedBox(height: 12),
-            ...children,
-          ]),
+  /// One Tools group: a glass card with a header and its tools.
+  Widget _group(
+    BuildContext context,
+    Store s,
+    IconData icon,
+    String title,
+    String desc,
+    List<Widget> children,
+  ) => Container(
+    margin: const EdgeInsets.only(bottom: 16),
+    decoration: glassDecoration(context),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: .14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  icon,
+                  size: 20,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                      ),
+                    ),
+                    Text(
+                      desc,
+                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          ...children,
+        ],
+      ),
+    ),
+  );
+
+  Widget _subHead(String title, String desc) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
         ),
-      );
+        const SizedBox(height: 2),
+        Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+      ],
+    ),
+  );
+
+  /// A tool that opens its own page: icon, name, what it does.
+  Widget _toolTile(
+    BuildContext context,
+    IconData icon,
+    String title,
+    String desc,
+    VoidCallback onTap,
+  ) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(14),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.onSurface
+                  .withValues(alpha: .07),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  desc,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Icon(
+            Icons.chevron_right,
+            color: Theme.of(context).colorScheme.onSurface
+                .withValues(alpha: .45),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------- apps
@@ -3005,110 +6222,207 @@ class _AppsState extends State<AppsPage> {
           if (filter == 'system' && !a.system) return false;
           if (filter == 'sel' && !s.appSet.contains(a.pkg)) return false;
           final k = q.toLowerCase();
-          return k.isEmpty || a.name.toLowerCase().contains(k) || a.pkg.toLowerCase().contains(k);
+          return k.isEmpty ||
+              a.name.toLowerCase().contains(k) ||
+              a.pkg.toLowerCase().contains(k);
         }).toList();
         Widget mode(String m, String label, IconData ic) => Expanded(
-              child: GestureDetector(
-                onTap: () {
-                  s.appMode = m;
-                  s.save();
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    color: s.appMode == m ? accent.withOpacity(.2) : Colors.transparent,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: s.appMode == m ? accent : Colors.transparent),
+          child: GestureDetector(
+            onTap: () {
+              s.appMode = m;
+              s.save();
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 250),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: BoxDecoration(
+                color: s.appMode == m
+                    ? accent.withOpacity(.2)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: s.appMode == m ? accent : Colors.transparent,
+                ),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    ic,
+                    size: 20,
+                    color: s.appMode == m ? accent : Colors.grey,
                   ),
-                  child: Column(children: [
-                    Icon(ic, size: 20, color: s.appMode == m ? accent : Colors.grey),
-                    const SizedBox(height: 2),
-                    Text(label, textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: s.appMode == m ? accent : Colors.grey)),
-                  ]),
-                ),
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: s.appMode == m ? accent : Colors.grey,
+                    ),
+                  ),
+                ],
               ),
-            );
+            ),
+          ),
+        );
         return Scaffold(
-          appBar: AppBar(title: Text(s.t('apps')), actions: [IconButton(icon: const Icon(Icons.refresh), tooltip: s.t('refresh'), onPressed: () => s.loadApps(force: true))]),
-          body: Column(children: [
-            Container(
-              margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(color: Theme.of(ctx).cardColor, borderRadius: BorderRadius.circular(18), border: Border.all(color: Theme.of(ctx).colorScheme.onSurface.withOpacity(.12))),
-              child: Row(children: [
-                mode('all', s.t('apps_all'), Icons.public),
-                mode('only', s.t('apps_only'), Icons.filter_alt_outlined),
-                mode('except', s.t('apps_except'), Icons.block),
-              ]),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: TextField(
-                decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: s.t('search'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)), isDense: true),
-                onChanged: (v) => setState(() => q = v),
+          appBar: AppBar(
+            title: Text(s.t('apps')),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                tooltip: s.t('refresh'),
+                onPressed: () => s.loadApps(force: true),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Row(children: [
-                for (final f in [['user', s.t('userapps')], ['system', s.t('sysapps')], ['sel', '${s.t('chosen')} (${s.appSet.length})']])
-                  Padding(padding: const EdgeInsetsDirectional.only(end: 8), child: ChoiceChip(label: Text(f[1]), selected: filter == f[0], onSelected: (_) => setState(() => filter = f[0]))),
-                const Spacer(),
-                TextButton(
-                  onPressed: () {
-                    s.appSet.addAll(shown.map((a) => a.pkg));
-                    s.save();
-                  },
-                  child: Text(s.t('selectall')),
+            ],
+          ),
+          body: Column(
+            children: [
+              Container(
+                margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Theme.of(ctx).cardColor,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Theme.of(ctx).colorScheme.onSurface.withOpacity(.12),
+                  ),
                 ),
-                TextButton(
-                  onPressed: () {
-                    s.appSet.clear();
-                    s.save();
-                  },
-                  child: Text(s.t('clearsel')),
+                child: Row(
+                  children: [
+                    mode('all', s.t('apps_all'), Icons.public),
+                    mode('only', s.t('apps_only'), Icons.filter_alt_outlined),
+                    mode('except', s.t('apps_except'), Icons.block),
+                  ],
                 ),
-              ]),
-            ),
-            if (s.appsLoading) const LinearProgressIndicator(),
-            Expanded(
-              child: shown.isEmpty && !s.appsLoading
-                  ? Center(child: Text(s.t('empty'), style: const TextStyle(color: Colors.grey)))
-                  : ListView.builder(
-                      itemCount: shown.length,
-                      itemBuilder: (_, i) {
-                        final a = shown[i];
-                        final on = s.appSet.contains(a.pkg);
-                        return Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Theme.of(ctx).cardColor,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: on ? accent : Theme.of(ctx).colorScheme.onSurface.withOpacity(.12), width: on ? 2 : 1),
-                          ),
-                          child: ListTile(
-                            dense: true,
-                            leading: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(a.icon, width: 40, height: 40, gaplessPlayback: true)),
-                            title: Text(a.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-                            subtitle: Text(a.pkg, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
-                            trailing: Switch(
-                              value: on,
-                              onChanged: (v) {
-                                v ? s.appSet.add(a.pkg) : s.appSet.remove(a.pkg);
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: TextField(
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: s.t('search'),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => q = v),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Row(
+                  children: [
+                    for (final f in [
+                      ['user', s.t('userapps')],
+                      ['system', s.t('sysapps')],
+                      ['sel', '${s.t('chosen')} (${s.appSet.length})'],
+                    ])
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 8),
+                        child: ChoiceChip(
+                          label: Text(f[1]),
+                          selected: filter == f[0],
+                          onSelected: (_) => setState(() => filter = f[0]),
+                        ),
+                      ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () {
+                        s.appSet.addAll(shown.map((a) => a.pkg));
+                        s.save();
+                      },
+                      child: Text(s.t('selectall')),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        s.appSet.clear();
+                        s.save();
+                      },
+                      child: Text(s.t('clearsel')),
+                    ),
+                  ],
+                ),
+              ),
+              if (s.appsLoading) const LinearProgressIndicator(),
+              Expanded(
+                child: shown.isEmpty && !s.appsLoading
+                    ? Center(
+                        child: Text(
+                          s.t('empty'),
+                          style: const TextStyle(color: Colors.grey),
+                        ),
+                      )
+                    : ListView.builder(
+                        itemCount: shown.length,
+                        itemBuilder: (_, i) {
+                          final a = shown[i];
+                          final on = s.appSet.contains(a.pkg);
+                          return Container(
+                            margin: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Theme.of(ctx).cardColor,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: on
+                                    ? accent
+                                    : Theme.of(ctx).colorScheme.onSurface
+                                          .withOpacity(.12),
+                                width: on ? 2 : 1,
+                              ),
+                            ),
+                            child: ListTile(
+                              dense: true,
+                              leading: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Image.memory(
+                                  a.icon,
+                                  width: 40,
+                                  height: 40,
+                                  gaplessPlayback: true,
+                                ),
+                              ),
+                              title: Text(
+                                a.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: Text(
+                                a.pkg,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              trailing: Switch(
+                                value: on,
+                                onChanged: (v) {
+                                  v
+                                      ? s.appSet.add(a.pkg)
+                                      : s.appSet.remove(a.pkg);
+                                  s.save();
+                                },
+                              ),
+                              onTap: () {
+                                on
+                                    ? s.appSet.remove(a.pkg)
+                                    : s.appSet.add(a.pkg);
                                 s.save();
                               },
                             ),
-                            onTap: () {
-                              on ? s.appSet.remove(a.pkg) : s.appSet.add(a.pkg);
-                              s.save();
-                            },
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ]),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -3149,7 +6463,20 @@ class _SettingsState extends State<SettingsPage> {
 
   @override
   void dispose() {
-    for (final c in [_search, _testUrl, _bypass, _cleanIp, _frontHost, _fragLen, _fragInt, _aiRemote, _cfAccount, _cfKey, _ech, _ciphers]) {
+    for (final c in [
+      _search,
+      _testUrl,
+      _bypass,
+      _cleanIp,
+      _frontHost,
+      _fragLen,
+      _fragInt,
+      _aiRemote,
+      _cfAccount,
+      _cfKey,
+      _ech,
+      _ciphers,
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -3202,11 +6529,24 @@ class _SettingsState extends State<SettingsPage> {
         leading: Container(
           width: 42,
           height: 42,
-          decoration: BoxDecoration(color: color.withOpacity(.16), borderRadius: BorderRadius.circular(13)),
+          decoration: BoxDecoration(
+            color: color.withOpacity(.16),
+            borderRadius: BorderRadius.circular(13),
+          ),
           child: Icon(icon, color: color),
         ),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
-        subtitle: Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+        title: Text(
+          title,
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+        ),
+        subtitle: Text(
+          desc,
+          style: const TextStyle(
+            color: Colors.grey,
+            fontSize: 12,
+            height: 1.35,
+          ),
+        ),
         children: children,
       ),
     );
@@ -3219,20 +6559,22 @@ class _SettingsState extends State<SettingsPage> {
     required bool value,
     required ValueChanged<bool> onChanged,
     bool connection = false,
-  }) =>
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        secondary: Icon(icon),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
-        value: value,
-        onChanged: _busy && connection
-            ? null
-            : (v) {
-                onChanged(v);
-                _changed(connection: connection);
-              },
-      );
+  }) => SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    secondary: Icon(icon),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+    subtitle: Text(
+      desc,
+      style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35),
+    ),
+    value: value,
+    onChanged: _busy && connection
+        ? null
+        : (v) {
+            onChanged(v);
+            _changed(connection: connection);
+          },
+  );
 
   Widget _nav({
     required IconData icon,
@@ -3240,15 +6582,17 @@ class _SettingsState extends State<SettingsPage> {
     required String subtitle,
     required VoidCallback onTap,
     Widget? trailing,
-  }) =>
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
-        trailing: trailing ?? const Icon(Icons.chevron_right),
-        onTap: onTap,
-      );
+  }) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(icon),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+    subtitle: Text(
+      subtitle,
+      style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35),
+    ),
+    trailing: trailing ?? const Icon(Icons.chevron_right),
+    onTap: onTap,
+  );
 
   Widget _field({
     required TextEditingController controller,
@@ -3259,60 +6603,79 @@ class _SettingsState extends State<SettingsPage> {
     TextInputType? keyboardType,
     int maxLines = 1,
     Widget? suffix,
-  }) =>
-      Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-            child: TextField(
-              controller: controller,
-              obscureText: obscure,
-              keyboardType: keyboardType,
-              minLines: 1,
-              maxLines: maxLines,
-              textDirection: TextDirection.ltr,
-              decoration: InputDecoration(
-                labelText: label,
-                helperText: helper,
-                helperMaxLines: 3,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                suffixIcon: suffix,
+  }) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: TextField(
+            controller: controller,
+            obscureText: obscure,
+            keyboardType: keyboardType,
+            minLines: 1,
+            maxLines: maxLines,
+            textDirection: TextDirection.ltr,
+            decoration: InputDecoration(
+              labelText: label,
+              helperText: helper,
+              helperMaxLines: 3,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
               ),
-              onSubmitted: (_) => onApply(),
+              suffixIcon: suffix,
             ),
+            onSubmitted: (_) => onApply(),
           ),
-          const SizedBox(width: 8),
-          FilledButton.tonal(onPressed: onApply, child: Text(s.t('set_apply'))),
-        ]),
-      );
+        ),
+        const SizedBox(width: 8),
+        FilledButton.tonal(onPressed: onApply, child: Text(s.t('set_apply'))),
+      ],
+    ),
+  );
 
-  Widget _chips(List<({String value, String label, IconData? icon})> options, String selected, ValueChanged<String> onSelected, {bool connection = false}) =>
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final o in options)
-            ChoiceChip(
-              avatar: o.icon == null ? null : Icon(o.icon, size: 17),
-              label: Text(o.label),
-              selected: selected == o.value,
-              onSelected: _busy && connection
-                  ? null
-                  : (_) {
-                      onSelected(o.value);
-                      _changed(connection: connection);
-                    },
-            ),
-        ],
-      );
+  Widget _chips(
+    List<({String value, String label, IconData? icon})> options,
+    String selected,
+    ValueChanged<String> onSelected, {
+    bool connection = false,
+  }) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    children: [
+      for (final o in options)
+        ChoiceChip(
+          avatar: o.icon == null ? null : Icon(o.icon, size: 17),
+          label: Text(o.label),
+          selected: selected == o.value,
+          onSelected: _busy && connection
+              ? null
+              : (_) {
+                  onSelected(o.value);
+                  _changed(connection: connection);
+                },
+        ),
+    ],
+  );
 
   Widget _label(String text, [String? desc]) => Padding(
-        padding: const EdgeInsets.only(top: 12, bottom: 8),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(text, style: const TextStyle(fontWeight: FontWeight.w800)),
-          if (desc != null) Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
-        ]),
-      );
+    padding: const EdgeInsets.only(top: 12, bottom: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(text, style: const TextStyle(fontWeight: FontWeight.w800)),
+        if (desc != null)
+          Text(
+            desc,
+            style: const TextStyle(
+              color: Colors.grey,
+              fontSize: 12,
+              height: 1.35,
+            ),
+          ),
+      ],
+    ),
+  );
 
   void _toast(String text) {
     if (mounted) toast(context, text);
@@ -3373,7 +6736,7 @@ class _SettingsState extends State<SettingsPage> {
         title: s.t('cat_appearance'),
         desc: s.t('cat_appearance_d'),
         keywords: 'language theme accent color appearance زبان پوسته رنگ',
-        
+
         children: [
           _label(s.t('language')),
           _chips(
@@ -3391,7 +6754,12 @@ class _SettingsState extends State<SettingsPage> {
             children: [
               for (final theme in Store.themes)
                 ChoiceChip(
-                  avatar: Icon(theme == 'light' ? Icons.light_mode_outlined : Icons.dark_mode_outlined, size: 17),
+                  avatar: Icon(
+                    theme == 'light'
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    size: 17,
+                  ),
                   label: Text(s.t('theme_$theme')),
                   selected: s.theme == theme,
                   onSelected: (_) {
@@ -3420,11 +6788,15 @@ class _SettingsState extends State<SettingsPage> {
                       color: Color(c),
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: s.accent == c ? Theme.of(context).colorScheme.onSurface : Colors.transparent,
+                        color: s.accent == c
+                            ? Theme.of(context).colorScheme.onSurface
+                            : Colors.transparent,
                         width: 3,
                       ),
                     ),
-                    child: s.accent == c ? const Icon(Icons.check, color: Colors.black) : null,
+                    child: s.accent == c
+                        ? const Icon(Icons.check, color: Colors.black)
+                        : null,
                   ),
                 ),
             ],
@@ -3437,8 +6809,9 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF2BD67B),
         title: s.t('cat_connection'),
         desc: s.t('cat_connection_d'),
-        keywords: 'mode vpn proxy apps bypass strict failover حالت پروکسی برنامه',
-        
+        keywords:
+            'mode vpn proxy apps bypass strict failover حالت پروکسی برنامه',
+
         children: [
           _label(s.t('defaultmode'), s.t('defaultmode_d')),
           _chips(
@@ -3446,8 +6819,16 @@ class _SettingsState extends State<SettingsPage> {
               (value: 'smart', label: s.t('smart'), icon: Icons.auto_awesome),
               (value: 'auto', label: s.t('auto'), icon: Icons.bolt),
               (value: 'cdn', label: s.t('cdn'), icon: Icons.cloud_outlined),
-              (value: 'psiphon', label: s.t('psiphon'), icon: Icons.shield_moon_outlined),
-              (value: 'warp', label: s.t('warp'), icon: Icons.cloud_done_outlined),
+              (
+                value: 'psiphon',
+                label: s.t('psiphon'),
+                icon: Icons.shield_moon_outlined,
+              ),
+              (
+                value: 'warp',
+                label: s.t('warp'),
+                icon: Icons.cloud_done_outlined,
+              ),
             ],
             s.mode,
             (v) {
@@ -3460,7 +6841,11 @@ class _SettingsState extends State<SettingsPage> {
           _chips(
             [
               (value: 'vpn', label: s.t('vpnmode'), icon: Icons.vpn_lock),
-              (value: 'proxy', label: s.t('proxymode'), icon: Icons.dns_outlined),
+              (
+                value: 'proxy',
+                label: s.t('proxymode'),
+                icon: Icons.dns_outlined,
+              ),
             ],
             s.connType,
             (v) => s.connType = v,
@@ -3469,8 +6854,13 @@ class _SettingsState extends State<SettingsPage> {
           _nav(
             icon: Icons.apps,
             title: s.t('apps'),
-            subtitle: s.t('apps_${s.appMode}') + (s.appMode == 'all' ? '' : '  (${s.appSet.length})'),
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppsPage(s))),
+            subtitle:
+                s.t('apps_${s.appMode}') +
+                (s.appMode == 'all' ? '' : '  (${s.appSet.length})'),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => AppsPage(s)),
+            ),
           ),
           _field(
             controller: _bypass,
@@ -3478,8 +6868,13 @@ class _SettingsState extends State<SettingsPage> {
             helper: s.t('bypass_h'),
             maxLines: 3,
             onApply: () {
-              final tokens = _bypass.text.split(RegExp(r'[\s,]+')).where((e) => e.isNotEmpty).toList();
-              final valid = tokens.every((e) => RegExp(r'^[A-Za-z][\w]*(\.[\w]+)+$').hasMatch(e));
+              final tokens = _bypass.text
+                  .split(RegExp(r'[\s,]+'))
+                  .where((e) => e.isNotEmpty)
+                  .toList();
+              final valid = tokens.every(
+                (e) => RegExp(r'^[A-Za-z][\w]*(\.[\w]+)+$').hasMatch(e),
+              );
               if (!valid) {
                 _toast(s.t('set_invalid'));
                 return;
@@ -3519,11 +6914,30 @@ class _SettingsState extends State<SettingsPage> {
           _label(s.t('dnsmode'), s.t('dnsmode_d')),
           _chips(
             [
-              (value: 'auto', label: s.t('dns_auto'), icon: Icons.auto_fix_high_outlined),
-              (value: 'cloudflare', label: s.t('dns_cloudflare'), icon: Icons.cloud_outlined),
+              (
+                value: 'auto',
+                label: s.t('dns_auto'),
+                icon: Icons.auto_fix_high_outlined,
+              ),
+              (
+                value: 'cloudflare',
+                label: s.t('dns_cloudflare'),
+                icon: Icons.cloud_outlined,
+              ),
               (value: 'google', label: s.t('dns_google'), icon: Icons.public),
               (value: 'doh', label: s.t('dns_doh'), icon: Icons.lock_outline),
-              (value: 'system', label: s.t('dns_system'), icon: Icons.phone_android_outlined),
+              (
+                value: 'system',
+                label: s.t('dns_system'),
+                icon: Icons.phone_android_outlined,
+              ),
+              if (s.extra.customDns.isNotEmpty)
+                (
+                  value: 'custom',
+                  label:
+                      '${_tr2(s, 'Custom', 'سفارشی')} ${s.extra.customDns}',
+                  icon: Icons.dns_outlined,
+                ),
             ],
             s.dnsMode,
             (v) => s.dnsMode = v,
@@ -3553,11 +6967,51 @@ class _SettingsState extends State<SettingsPage> {
             connection: true,
             onChanged: (v) => s.blockQuic = v,
           ),
+          _switch(
+            icon: Icons.ad_units_outlined,
+            title: _tr2(s, 'Ads Block', 'مسدودسازی تبلیغات'),
+            desc: _tr2(
+              s,
+              'Real routing rules to blackhole; full list after geo update in Extra tools.',
+              'قانون مسیریابی واقعی به بلک‌هول؛ لیست کامل بعد از به‌روزرسانی ژئو در ابزارهای اضافه.',
+            ),
+            value: s.extra.blockAds,
+            connection: true,
+            onChanged: (v) => s.extra.blockAds = v,
+          ),
+          _switch(
+            icon: Icons.gpp_bad_outlined,
+            title: _tr2(s, 'Block malicious links', 'مسدودسازی لینک‌های مخرب'),
+            desc: _tr2(
+              s,
+              'Malware/phishing/miner domains to blackhole; full list after geo update.',
+              'دامنه‌های بدافزار/فیشینگ/ماینر به بلک‌هول؛ لیست کامل بعد از به‌روزرسانی ژئو.',
+            ),
+            value: s.extra.blockMalicious,
+            connection: true,
+            onChanged: (v) => s.extra.blockMalicious = v,
+          ),
+          _nav(
+            icon: Icons.auto_fix_high_outlined,
+            title: _tr2(s, 'Extra tools', 'ابزارهای اضافه'),
+            subtitle: _tr2(
+              s,
+              'Geo files, anti-censorship update, free configs, scanners.',
+              'فایل‌های ژئو، به‌روزرسانی ضد فیلتر، کانفیگ رایگان، اسکنرها.',
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => ExtraToolsPage(s)),
+            ),
+          ),
           _nav(
             icon: Icons.shield_outlined,
             title: s.t('cat_leak'),
             subtitle: s.t('cat_leak_d'),
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LeakTestPage(s))),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => LeakTestPage(s)),
+            ),
           ),
           _nav(
             icon: Icons.lock_outline,
@@ -3597,54 +7051,74 @@ class _SettingsState extends State<SettingsPage> {
           _label(s.t('fragpreset')),
           _chips(
             [
-              (value: 'balanced', label: s.t('frag_balanced'), icon: Icons.balance_outlined),
-              (value: 'strong', label: s.t('frag_strong'), icon: Icons.bolt_outlined),
-              (value: 'gentle', label: s.t('frag_gentle'), icon: Icons.spa_outlined),
+              (
+                value: 'balanced',
+                label: s.t('frag_balanced'),
+                icon: Icons.balance_outlined,
+              ),
+              (
+                value: 'strong',
+                label: s.t('frag_strong'),
+                icon: Icons.bolt_outlined,
+              ),
+              (
+                value: 'gentle',
+                label: s.t('frag_gentle'),
+                icon: Icons.spa_outlined,
+              ),
               (value: 'custom', label: s.t('frag_custom'), icon: Icons.tune),
             ],
             _fragPreset,
             (v) {
-              if (v != 'custom') _applyFragPreset(v); // custom = edit fields below; preset derives from values
+              if (v != 'custom')
+                _applyFragPreset(
+                  v,
+                ); // custom = edit fields below; preset derives from values
             },
             connection: true,
           ),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-              child: _field(
-                controller: _fragLen,
-                label: s.t('fraglen'),
-                keyboardType: TextInputType.text,
-                onApply: () {
-                  if (!_validRange(_fragLen.text, 1000) || !_validRange(_fragInt.text, 1000)) {
-                    _toast(s.t('frag_values_invalid'));
-                    return;
-                  }
-                  s.fragLen = _fragLen.text.trim();
-                  s.fragInt = _fragInt.text.trim();
-                  _changed(connection: true);
-                  _toast(s.t('set_saved'));
-                },
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _field(
+                  controller: _fragLen,
+                  label: s.t('fraglen'),
+                  keyboardType: TextInputType.text,
+                  onApply: () {
+                    if (!_validRange(_fragLen.text, 1000) ||
+                        !_validRange(_fragInt.text, 1000)) {
+                      _toast(s.t('frag_values_invalid'));
+                      return;
+                    }
+                    s.fragLen = _fragLen.text.trim();
+                    s.fragInt = _fragInt.text.trim();
+                    _changed(connection: true);
+                    _toast(s.t('set_saved'));
+                  },
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _field(
-                controller: _fragInt,
-                label: s.t('fragint'),
-                keyboardType: TextInputType.text,
-                onApply: () {
-                  if (!_validRange(_fragLen.text, 1000) || !_validRange(_fragInt.text, 1000)) {
-                    _toast(s.t('frag_values_invalid'));
-                    return;
-                  }
-                  s.fragLen = _fragLen.text.trim();
-                  s.fragInt = _fragInt.text.trim();
-                  _changed(connection: true);
-                  _toast(s.t('set_saved'));
-                },
+              const SizedBox(width: 10),
+              Expanded(
+                child: _field(
+                  controller: _fragInt,
+                  label: s.t('fragint'),
+                  keyboardType: TextInputType.text,
+                  onApply: () {
+                    if (!_validRange(_fragLen.text, 1000) ||
+                        !_validRange(_fragInt.text, 1000)) {
+                      _toast(s.t('frag_values_invalid'));
+                      return;
+                    }
+                    s.fragLen = _fragLen.text.trim();
+                    s.fragInt = _fragInt.text.trim();
+                    _changed(connection: true);
+                    _toast(s.t('set_saved'));
+                  },
+                ),
               ),
-            ),
-          ]),
+            ],
+          ),
           _field(
             controller: _cleanIp,
             label: s.t('cleanip'),
@@ -3668,7 +7142,8 @@ class _SettingsState extends State<SettingsPage> {
             keyboardType: TextInputType.url,
             onApply: () {
               final v = _frontHost.text.trim();
-              if (v.isNotEmpty && !RegExp(r'^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$').hasMatch(v)) {
+              if (v.isNotEmpty &&
+                  !RegExp(r'^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$').hasMatch(v)) {
                 _toast(s.t('set_invalid'));
                 return;
               }
@@ -3715,56 +7190,86 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF3CC4BA),
         title: s.t('cat_modes'),
         desc: s.t('cat_modes_d'),
-        keywords: 'psiphon warp masque cdn emergency key identity سایفون وارپ کلید',
+        keywords:
+            'psiphon warp masque cdn emergency key identity سایفون وارپ کلید',
         children: [
           _nav(
             icon: Icons.shield_moon_outlined,
             title: s.t('psisettings'),
-            subtitle: '${s.t(s.psiMode == 'proxy' ? 'psi_mode_proxy' : (s.psiMode == 'combo' ? 'psi_mode_combo' : 'psi_mode_vpn'))} · ${s.psiCountry.isEmpty ? s.t('all_regions') : '${flagOf(s.psiCountry)} ${psiCountries[s.psiCountry] ?? s.psiCountry}'}',
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PsiphonSetupPage(s))),
+            subtitle:
+                '${s.t(s.psiMode == 'proxy' ? 'psi_mode_proxy' : (s.psiMode == 'combo' ? 'psi_mode_combo' : 'psi_mode_vpn'))} · ${s.psiCountry.isEmpty ? s.t('all_regions') : '${flagOf(s.psiCountry)} ${psiCountries[s.psiCountry] ?? s.psiCountry}'}',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => PsiphonSettingsPage(s)),
+            ),
           ),
           _nav(
             icon: Icons.cloud_outlined,
             title: s.t('cdnsetup'),
-            subtitle: '${s.cdnLinks.length} ${s.t('configs')} · ${s.cleanIp.isEmpty ? s.t('cleanip') : s.cleanIp}',
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CdnPage(s))),
+            subtitle:
+                '${s.cdnLinks.length} ${s.t('configs')} · ${s.cleanIp.isEmpty ? s.t('cleanip') : s.cleanIp}',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => CdnPage(s)),
+            ),
           ),
           const Divider(height: 28),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.cloud_done_outlined),
-            title: Text(s.t('warpidentity'), style: const TextStyle(fontWeight: FontWeight.w800)),
+            title: Text(
+              s.t('warpidentity'),
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
             subtitle: Text(
               '${s.t('warp')}: ${s.warpAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}\nMASQUE: ${s.masqueAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}\n${s.t('warp_key_h')}',
-              style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4),
+              style: const TextStyle(
+                color: Colors.grey,
+                fontSize: 12,
+                height: 1.4,
+              ),
             ),
           ),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            FilledButton.tonalIcon(
-              icon: _warpBusy
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.key_outlined, size: 18),
-              label: Text(s.t('warp_refreshkey')),
-              onPressed: _connected || _busy || _warpBusy
-                  ? null
-                  : () async {
-                      setState(() => _warpBusy = true);
-                      final ok = await s.refreshWarpIdentity();
-                      if (mounted) setState(() => _warpBusy = false);
-                      _toast(s.t(ok ? 'warp_key_done' : 'warp_key_failed'));
-                    },
-            ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.delete_outline, size: 18),
-              label: Text(s.t('warp_resetkey')),
-              onPressed: _connected || _busy || _warpBusy || (s.warpAccount == null && s.masqueAccount == null)
-                  ? null
-                  : () async {
-                      if (!await confirm(context, s, s.t('warp_resetkey'))) return;
-                      if (s.clearWarpIdentity()) _toast(s.t('warp_key_removed'));
-                    },
-            ),
-          ]),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                icon: _warpBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.key_outlined, size: 18),
+                label: Text(s.t('warp_refreshkey')),
+                onPressed: _connected || _busy || _warpBusy
+                    ? null
+                    : () async {
+                        setState(() => _warpBusy = true);
+                        final ok = await s.refreshWarpIdentity();
+                        if (mounted) setState(() => _warpBusy = false);
+                        _toast(s.t(ok ? 'warp_key_done' : 'warp_key_failed'));
+                      },
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.delete_outline, size: 18),
+                label: Text(s.t('warp_resetkey')),
+                onPressed:
+                    _connected ||
+                        _busy ||
+                        _warpBusy ||
+                        (s.warpAccount == null && s.masqueAccount == null)
+                    ? null
+                    : () async {
+                        if (!await confirm(context, s, s.t('warp_resetkey')))
+                          return;
+                        if (s.clearWarpIdentity())
+                          _toast(s.t('warp_key_removed'));
+                      },
+              ),
+            ],
+          ),
         ],
       ),
       _section(
@@ -3773,10 +7278,9 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF5FD068),
         title: s.t('cat_providers'),
         desc: s.t('cat_providers_d'),
-        keywords: 'providers subscriptions update order پروایدر اشتراک به‌روزرسانی',
-        children: [
-          ProvidersPanel(s: s, locked: _connected || _busy),
-        ],
+        keywords:
+            'providers subscriptions update order پروایدر اشتراک به‌روزرسانی',
+        children: [ProvidersPanel(s: s, locked: _connected || _busy)],
       ),
       _section(
         id: 'testing',
@@ -3805,7 +7309,9 @@ class _SettingsState extends State<SettingsPage> {
             onApply: () {
               final v = _testUrl.text.trim();
               final uri = Uri.tryParse(v);
-              if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https') || uri.host.isEmpty) {
+              if (uri == null ||
+                  !(uri.scheme == 'http' || uri.scheme == 'https') ||
+                  uri.host.isEmpty) {
                 _toast(s.t('set_invalid'));
                 return;
               }
@@ -3841,8 +7347,12 @@ class _SettingsState extends State<SettingsPage> {
           _nav(
             icon: Icons.share_outlined,
             title: s.t('sharevpn'),
-            subtitle: '${s.t(s.sharing ? 'share_status_on' : 'share_status_off')} · ${s.t('shareport')} ${s.sharePort}',
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ShareVpnPage(s))),
+            subtitle:
+                '${s.t(s.sharing ? 'share_status_on' : 'share_status_off')} · ${s.t('shareport')} ${s.sharePort}',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => ShareVpnPage(s)),
+            ),
           ),
         ],
       ),
@@ -3857,8 +7367,15 @@ class _SettingsState extends State<SettingsPage> {
           _nav(
             icon: Icons.auto_awesome,
             title: s.t('ai_open'),
-            subtitle: s.t((s.cfReady || s.aiReady || s.gonkaReady || s.customReady) ? 'ai_status_ready' : 'ai_status_none'),
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AiChatPage(s))),
+            subtitle: s.t(
+              (s.cfReady || s.aiReady || s.gonkaReady || s.customReady)
+                  ? 'ai_status_ready'
+                  : 'ai_status_none',
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => AiChatPage(s)),
+            ),
           ),
           _switch(
             icon: Icons.shield_moon_outlined,
@@ -3875,7 +7392,10 @@ class _SettingsState extends State<SettingsPage> {
             onApply: () {
               final v = _aiRemote.text.trim();
               final uri = Uri.tryParse(v);
-              if (v.isNotEmpty && (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https') || uri.host.isEmpty)) {
+              if (v.isNotEmpty &&
+                  (uri == null ||
+                      !(uri.scheme == 'http' || uri.scheme == 'https') ||
+                      uri.host.isEmpty)) {
                 _toast(s.t('set_invalid'));
                 return;
               }
@@ -3911,8 +7431,14 @@ class _SettingsState extends State<SettingsPage> {
             label: s.t('cfapikey'),
             obscure: !_showCfKey,
             suffix: IconButton(
-              tooltip: _showCfKey ? _tr2(s, 'Hide key', 'پنهان کردن کلید') : _tr2(s, 'Show key', 'نمایش کلید'),
-              icon: Icon(_showCfKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+              tooltip: _showCfKey
+                  ? _tr2(s, 'Hide key', 'پنهان کردن کلید')
+                  : _tr2(s, 'Show key', 'نمایش کلید'),
+              icon: Icon(
+                _showCfKey
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+              ),
               onPressed: () => setState(() => _showCfKey = !_showCfKey),
             ),
             onApply: () {
@@ -3931,7 +7457,14 @@ class _SettingsState extends State<SettingsPage> {
         desc: s.t('cat_data_d'),
         keywords: 'backup restore export reset data پشتیبان بازیابی بازنشانی',
         children: [
-          Text(s.t('cat_backup_d'), style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4)),
+          Text(
+            s.t('cat_backup_d'),
+            style: const TextStyle(
+              color: Colors.grey,
+              fontSize: 12,
+              height: 1.4,
+            ),
+          ),
           const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.all(12),
@@ -3940,89 +7473,142 @@ class _SettingsState extends State<SettingsPage> {
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: Colors.orangeAccent.withOpacity(.45)),
             ),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.warning_amber_outlined, color: Colors.orangeAccent),
-              const SizedBox(width: 10),
-              Expanded(child: Text(s.t('backup_warn'), style: const TextStyle(fontSize: 12, height: 1.4))),
-            ]),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.warning_amber_outlined,
+                  color: Colors.orangeAccent,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    s.t('backup_warn'),
+                    style: const TextStyle(fontSize: 12, height: 1.4),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
-          Row(children: [
-            Expanded(
-              child: FilledButton.tonalIcon(
-                icon: const Icon(Icons.upload_outlined, size: 18),
-                label: Text(s.t('backup_export')),
-                onPressed: () async {
-                  final includeSecrets = await showDialog<bool>(
-                    context: context,
-                    builder: (c) => AlertDialog(
-                      title: Text(s.t('backup_export')),
-                      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(s.t('backup_nosecrets_d'), style: const TextStyle(fontSize: 12, height: 1.4)),
-                        const SizedBox(height: 8),
-                        Text(s.t('backup_withsecrets_d'), style: const TextStyle(fontSize: 12, height: 1.4)),
-                      ]),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(c), child: Text(s.t('cancel'))),
-                        TextButton(onPressed: () => Navigator.pop(c, true), child: Text(s.t('backup_withsecrets'))),
-                        FilledButton(onPressed: () => Navigator.pop(c, false), child: Text(s.t('backup_nosecrets'))),
-                      ],
-                    ),
-                  );
-                  if (includeSecrets == null) return;
-                  if (includeSecrets && !await confirm(context, s, s.t('backup_secrets_warn'))) return;
-                  final text = s.backupJson(includeSecrets: includeSecrets);
-                  if (parseBackup(text) == null) {
-                    _toast(s.t('backup_empty'));
-                    return;
-                  }
-                  final uri = await FilePicker.saveFile(
-                    dialogTitle: s.t('cat_backup'),
-                    fileName: 'v2rayag-backup.json',
-                    bytes: Uint8List.fromList(utf8.encode(text)),
-                  );
-                  if (uri != null) _toast(s.t('backup_exported'));
-                },
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  icon: const Icon(Icons.upload_outlined, size: 18),
+                  label: Text(s.t('backup_export')),
+                  onPressed: () async {
+                    final includeSecrets = await showDialog<bool>(
+                      context: context,
+                      builder: (c) => AlertDialog(
+                        title: Text(s.t('backup_export')),
+                        content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.t('backup_nosecrets_d'),
+                              style: const TextStyle(fontSize: 12, height: 1.4),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              s.t('backup_withsecrets_d'),
+                              style: const TextStyle(fontSize: 12, height: 1.4),
+                            ),
+                          ],
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(c),
+                            child: Text(s.t('cancel')),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(c, true),
+                            child: Text(s.t('backup_withsecrets')),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(c, false),
+                            child: Text(s.t('backup_nosecrets')),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (includeSecrets == null) return;
+                    if (includeSecrets &&
+                        !await confirm(context, s, s.t('backup_secrets_warn')))
+                      return;
+                    final text = s.backupJson(includeSecrets: includeSecrets);
+                    if (parseBackup(text) == null) {
+                      _toast(s.t('backup_empty'));
+                      return;
+                    }
+                    final uri = await FilePicker.saveFile(
+                      dialogTitle: s.t('cat_backup'),
+                      fileName: 'v2rayag-backup.json',
+                      bytes: Uint8List.fromList(utf8.encode(text)),
+                    );
+                    if (uri != null) _toast(s.t('backup_exported'));
+                  },
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.download_outlined, size: 18),
-                label: Text(s.t('backup_restore')),
-                onPressed: () async {
-                  if (!await confirm(context, s, s.t('backup_confirm'))) return;
-                  try {
-                    final file = await FilePicker.pickFile();
-                    if (file == null) return;
-                    String content;
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: Text(s.t('backup_restore')),
+                  onPressed: () async {
+                    if (!await confirm(context, s, s.t('backup_confirm')))
+                      return;
                     try {
-                      content = utf8.decode(await file.readAsBytes());
+                      final file = await FilePicker.pickFile();
+                      if (file == null) return;
+                      String content;
+                      try {
+                        content = utf8.decode(await file.readAsBytes());
+                      } catch (_) {
+                        final path = file.path;
+                        if (path == null) return;
+                        content = await File(path).readAsString();
+                      }
+                      final parsed = parseBackup(content);
+                      if (parsed != null && parsed['secretsIncluded'] != true) {
+                        if (!context.mounted) return;
+                        if (!await confirm(
+                          context,
+                          s,
+                          s.t('backup_restore_nosecrets'),
+                        ))
+                          return;
+                      }
+                      final r = await s.restoreBackup(content);
+                      _toast(s.t(r));
                     } catch (_) {
-                      final path = file.path;
-                      if (path == null) return;
-                      content = await File(path).readAsString();
+                      _toast(s.t('backup_invalid'));
                     }
-                    final parsed = parseBackup(content);
-                    if (parsed != null && parsed['secretsIncluded'] != true) {
-                      if (!context.mounted) return;
-                      if (!await confirm(context, s, s.t('backup_restore_nosecrets'))) return;
-                    }
-                    final r = await s.restoreBackup(content);
-                    _toast(s.t(r));
-                  } catch (_) {
-                    _toast(s.t('backup_invalid'));
-                  }
-                },
+                  },
+                ),
               ),
-            ),
-          ]),
+            ],
+          ),
           const Divider(height: 28),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.restart_alt, color: Colors.redAccent),
-            title: Text(s.t('reset'), style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w800)),
-            subtitle: Text(s.t('data_reset_d'), style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+            title: Text(
+              s.t('reset'),
+              style: const TextStyle(
+                color: Colors.redAccent,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            subtitle: Text(
+              s.t('data_reset_d'),
+              style: const TextStyle(
+                color: Colors.grey,
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
             onTap: () async {
               if (await confirm(context, s, s.t('reset'))) {
                 s.resetAll();
@@ -4043,10 +7629,22 @@ class _SettingsState extends State<SettingsPage> {
           _label(s.t('coreloglevel'), s.t('coreloglevel_d')),
           _chips(
             [
-              (value: 'error', label: s.t('log_error'), icon: Icons.error_outline),
-              (value: 'warning', label: s.t('log_warning'), icon: Icons.warning_amber_outlined),
+              (
+                value: 'error',
+                label: s.t('log_error'),
+                icon: Icons.error_outline,
+              ),
+              (
+                value: 'warning',
+                label: s.t('log_warning'),
+                icon: Icons.warning_amber_outlined,
+              ),
               (value: 'info', label: s.t('log_info'), icon: Icons.info_outline),
-              (value: 'debug', label: s.t('log_debug'), icon: Icons.bug_report_outlined),
+              (
+                value: 'debug',
+                label: s.t('log_debug'),
+                icon: Icons.bug_report_outlined,
+              ),
             ],
             s.coreLogLevel,
             (v) => s.coreLogLevel = v,
@@ -4056,20 +7654,37 @@ class _SettingsState extends State<SettingsPage> {
             icon: Icons.article_outlined,
             title: s.t('logs'),
             subtitle: '${s.logs.length} ${s.t('logs')}',
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LogsPage(s))),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => LogsPage(s)),
+            ),
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.system_update_outlined, color: s.updateAvailable ? Colors.redAccent : null),
-            title: Text(s.t('update'), style: const TextStyle(fontWeight: FontWeight.w700)),
+            leading: Icon(
+              Icons.system_update_outlined,
+              color: s.updateAvailable ? Colors.redAccent : null,
+            ),
+            title: Text(
+              s.t('update'),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
             subtitle: Text(
               '${s.t('version')} $kAppVersion${s.latestTag.isEmpty ? '' : ' · ${s.t('latestversion')} ${s.latestTag}'}',
               style: const TextStyle(color: Colors.grey, fontSize: 12),
             ),
             trailing: _updateBusy
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                : Icon(s.updateAvailable ? Icons.new_releases_outlined : Icons.chevron_right,
-                    color: s.updateAvailable ? Colors.redAccent : null),
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    s.updateAvailable
+                        ? Icons.new_releases_outlined
+                        : Icons.chevron_right,
+                    color: s.updateAvailable ? Colors.redAccent : null,
+                  ),
             onTap: _updateBusy
                 ? null
                 : () async {
@@ -4095,10 +7710,25 @@ class _SettingsState extends State<SettingsPage> {
           if (s.updateAvailable)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.download_outlined, color: Colors.redAccent),
-              title: Text(s.updateProgress >= 0 ? '${s.t('downloading')} ${(s.updateProgress * 100).round()}%' : s.t('dlupdate'), style: const TextStyle(fontWeight: FontWeight.w700)),
-              subtitle: s.updateProgress >= 0 ? LinearProgressIndicator(value: s.updateProgress) : Text(s.latestTag, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-              onTap: s.updateProgress >= 0 ? null : () async => _toast(await s.downloadUpdate()),
+              leading: const Icon(
+                Icons.download_outlined,
+                color: Colors.redAccent,
+              ),
+              title: Text(
+                s.updateProgress >= 0
+                    ? '${s.t('downloading')} ${(s.updateProgress * 100).round()}%'
+                    : s.t('dlupdate'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: s.updateProgress >= 0
+                  ? LinearProgressIndicator(value: s.updateProgress)
+                  : Text(
+                      s.latestTag,
+                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+              onTap: s.updateProgress >= 0
+                  ? null
+                  : () async => _toast(await s.downloadUpdate()),
             ),
           _nav(
             icon: Icons.send_outlined,
@@ -4132,37 +7762,82 @@ class _SettingsState extends State<SettingsPage> {
             ),
             border: Border.all(color: accent.withOpacity(.35)),
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(color: accent.withOpacity(.2), borderRadius: BorderRadius.circular(15)),
-                child: Icon(Icons.tune, color: accent, size: 27),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: accent.withOpacity(.2),
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    child: Icon(Icons.tune, color: accent, size: 27),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.t('settings'),
+                          style: const TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        Text(
+                          s.t('set_sub'),
+                          style: const TextStyle(
+                            color: Colors.grey,
+                            fontSize: 12,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.t('settings'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
-                  Text(s.t('set_sub'), style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4)),
-                ]),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  Chip(
+                    avatar: Icon(
+                      _connected
+                          ? Icons.verified_user_outlined
+                          : Icons.power_off_outlined,
+                      size: 16,
+                    ),
+                    label: Text(
+                      s.t(_connected ? 'set_connected' : 'set_disconnected'),
+                    ),
+                  ),
+                  Chip(
+                    avatar: const Icon(Icons.route_outlined, size: 16),
+                    label: Text(modeNames[s.mode] ?? s.mode),
+                  ),
+                  Chip(
+                    avatar: const Icon(Icons.info_outline, size: 16),
+                    label: Text('${s.t('version')} $kAppVersion'),
+                  ),
+                  if (s.updateAvailable)
+                    Chip(
+                      avatar: const Icon(
+                        Icons.new_releases_outlined,
+                        size: 16,
+                        color: Colors.redAccent,
+                      ),
+                      label: Text(s.latestTag),
+                    ),
+                ],
               ),
-            ]),
-            const SizedBox(height: 14),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              Chip(
-                avatar: Icon(_connected ? Icons.verified_user_outlined : Icons.power_off_outlined, size: 16),
-                label: Text(s.t(_connected ? 'set_connected' : 'set_disconnected')),
-              ),
-              Chip(avatar: const Icon(Icons.route_outlined, size: 16), label: Text(modeNames[s.mode] ?? s.mode)),
-              Chip(avatar: const Icon(Icons.info_outline, size: 16), label: Text('${s.t('version')} $kAppVersion')),
-              if (s.updateAvailable)
-                Chip(
-                  avatar: const Icon(Icons.new_releases_outlined, size: 16, color: Colors.redAccent),
-                  label: Text(s.latestTag),
-                ),
-            ]),
-          ]),
+            ],
+          ),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -4194,20 +7869,37 @@ class _SettingsState extends State<SettingsPage> {
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: Colors.orangeAccent.withOpacity(.5)),
             ),
-            child: Row(children: [
-              const Icon(Icons.sync_problem_outlined, color: Colors.orangeAccent),
-              const SizedBox(width: 10),
-              Expanded(child: Text(s.t('set_reconnect_needed'), style: const TextStyle(height: 1.4))),
-              const SizedBox(width: 8),
-              FilledButton(onPressed: _busy ? null : _reconnect, child: Text(s.t('set_reconnect'))),
-            ]),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.sync_problem_outlined,
+                  color: Colors.orangeAccent,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    s.t('set_reconnect_needed'),
+                    style: const TextStyle(height: 1.4),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _busy ? null : _reconnect,
+                  child: Text(s.t('set_reconnect')),
+                ),
+              ],
+            ),
           ),
         ],
         const SizedBox(height: 12),
         if (visible == 0)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 36),
-            child: Text(s.t('set_no_results'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
+            child: Text(
+              s.t('set_no_results'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.grey),
+            ),
           )
         else
           ...sections,
@@ -4227,7 +7919,8 @@ bool _isVitalLog(String line) {
   // then rejects as no-traffic): the real verdicts are the
   // "CONNECTED via ..." and disconnect lines. Keep DISCONNECTED:
   // it is the only signal the tunnel dropped.
-  if (low.contains('core state:') && !low.contains('disconnected')) return false;
+  if (low.contains('core state:') && !low.contains('disconnected'))
+    return false;
   const keys = [
     'connected',
     'disconnected',
@@ -4281,31 +7974,53 @@ class _LogsState extends State<LogsPage> {
       builder: (ctx, _) {
         final lines = detailed ? s.logs : s.logs.where(_isVitalLog).toList();
         return Scaffold(
-          appBar: AppBar(title: Text(s.t('logs')), actions: [
-            IconButton(
-              icon: const Icon(Icons.auto_awesome),
-              tooltip: s.t('aichat'),
-              onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => AiChatPage(s, attachment: s.logs.reversed.join('\n'), attachmentLabel: '${s.logs.length} ${s.t('logs')}'))),
-            ),
-            // Bug toggle: vital-only ⇄ full detailed log.
-            // Long-press still captures the system log, as before.
-            IconButton(
-              icon: Icon(detailed ? Icons.bug_report : Icons.bug_report_outlined),
-              tooltip: detailed ? s.t('logvital') : s.t('logdetail'),
-              onPressed: () => setState(() => detailed = !detailed),
-              onLongPress: s.captureSystemLog,
-            ),
-            IconButton(icon: const Icon(Icons.file_download_outlined), tooltip: s.t('logexport'), onPressed: () => _exportLogs(ctx)),
-            IconButton(icon: const Icon(Icons.copy), tooltip: s.t('copy'), onPressed: () => copyText(ctx, s, s.logs.reversed.join('\n'))),
-            IconButton(
-              icon: const Icon(Icons.delete_outline),
-              tooltip: s.t('delete'),
-              onPressed: () {
-                s.logs.clear();
-                s.refresh();
-              },
-            ),
-          ]),
+          appBar: AppBar(
+            title: Text(s.t('logs')),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.auto_awesome),
+                tooltip: s.t('aichat'),
+                onPressed: () => Navigator.push(
+                  ctx,
+                  MaterialPageRoute(
+                    builder: (_) => AiChatPage(
+                      s,
+                      attachment: s.logs.reversed.join('\n'),
+                      attachmentLabel: '${s.logs.length} ${s.t('logs')}',
+                    ),
+                  ),
+                ),
+              ),
+              // Bug toggle: vital-only ⇄ full detailed log.
+              // Long-press still captures the system log, as before.
+              IconButton(
+                icon: Icon(
+                  detailed ? Icons.bug_report : Icons.bug_report_outlined,
+                ),
+                tooltip: detailed ? s.t('logvital') : s.t('logdetail'),
+                onPressed: () => setState(() => detailed = !detailed),
+                onLongPress: s.captureSystemLog,
+              ),
+              IconButton(
+                icon: const Icon(Icons.file_download_outlined),
+                tooltip: s.t('logexport'),
+                onPressed: () => _exportLogs(ctx),
+              ),
+              IconButton(
+                icon: const Icon(Icons.copy),
+                tooltip: s.t('copy'),
+                onPressed: () => copyText(ctx, s, s.logs.reversed.join('\n')),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline),
+                tooltip: s.t('delete'),
+                onPressed: () {
+                  s.logs.clear();
+                  s.refresh();
+                },
+              ),
+            ],
+          ),
           // v45: tidy log table. Each log sits in its own grey-bordered
           // box with its time on one side and its text on the other.
           // Connected logs tint green, failed/error logs tint red, the
@@ -4313,41 +8028,89 @@ class _LogsState extends State<LogsPage> {
           // light on dark themes and dark on light themes; borders are
           // always grey.
           body: lines.isEmpty
-              ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(detailed ? s.t('nologs') : s.t('logvitalempty'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))))
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      detailed ? s.t('nologs') : s.t('logvitalempty'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                )
               : ListView.builder(
                   padding: const EdgeInsets.all(12),
                   itemCount: lines.length,
                   itemBuilder: (_, i) {
                     final line = lines[i];
                     // Log lines are "HH:MM:SS  message" (see Store.log).
-                    final m = RegExp(r'^(\d{2}:\d{2}:\d{2})\s+(.*)$').firstMatch(line);
+                    final m = RegExp(r'^(\d{2}:\d{2}:\d{2})\s+(.*)$')
+                        .firstMatch(line);
                     final time = m?.group(1) ?? '';
                     final msg = m?.group(2) ?? line;
                     final low = msg.toLowerCase();
-                    final isFail = low.contains('failed') || low.contains('error');
-                    final isConn = !isFail && low.contains('connected') && !low.contains('disconnected');
-                    final tint = isFail ? Colors.redAccent : (isConn ? Colors.greenAccent : null);
+                    final isFail =
+                        (low.contains('failed') || low.contains('error')) &&
+                        !low.contains('kept last known');
+                    final isConn =
+                        !isFail &&
+                        low.contains('connected') &&
+                        !low.contains('disconnected');
+                    final tint = isFail
+                        ? Colors.redAccent
+                        : (isConn ? Colors.greenAccent : null);
                     // v1.0.7: tapping a log box opens the AI chat with
                     // exactly that line attached, and the AI starts
                     // explaining it in plain language right away.
                     return InkWell(
                       borderRadius: BorderRadius.circular(8),
-                      onTap: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => AiChatPage(s, attachment: line, attachmentLabel: s.t('ailogline'), autoAsk: s.t('aiexplain_q')))),
+                      onTap: () => Navigator.push(
+                        ctx,
+                        MaterialPageRoute(
+                          builder: (_) => AiChatPage(
+                            s,
+                            attachment: line,
+                            attachmentLabel: s.t('ailogline'),
+                            autoAsk: s.t('aiexplain_q'),
+                          ),
+                        ),
+                      ),
                       child: Container(
                         margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
                         decoration: BoxDecoration(
                           border: Border.all(color: Colors.grey),
                           borderRadius: BorderRadius.circular(8),
                           color: tint?.withOpacity(0.10),
                         ),
-                        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          if (time.isNotEmpty) ...[
-                            Text(time, style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Colors.grey)),
-                            const SizedBox(width: 10),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (time.isNotEmpty) ...[
+                              Text(
+                                time,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 11,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: SelectableText(
+                                msg,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
                           ],
-                          Expanded(child: SelectableText(msg, style: const TextStyle(fontFamily: 'monospace', fontSize: 12))),
-                        ]),
+                        ),
                       ),
                     );
                   },
