@@ -3,12 +3,14 @@
 All notable changes to V2rayAG are recorded here. Release notes for each
 version also live in `docs/releases/`.
 
-## v10.1.14
+## v10.1.15
 
 - Fixed false `timeout` / `Traffic failed` verdicts on healthy configs: real-delay tests now run sequentially (the native delay executor is single-threaded), test the raw config without forced tunnel DNS, and treat timeouts as unknown instead of failure.
 - Cleared false failure marks left by v10.1.12 on first launch.
 - Home mode buttons: Automatic, Psiphon, WARP, More (Smart/CDN inside); Personal button removed, Servers/Subscriptions tab shows a blue check when it started the connection.
 - Connecting solar system: smaller sun, rounder clearer orbits, planets no longer hidden behind the sun.
+- Background prewarm on app open: update all providers/personal subs, test and remember the best server per provider/sub.
+- Psiphon region fallback, connected-event ports, diagnostic logs.
 - Connect now falls back to the raw config when the tuned variant is rejected, and a catch-all core rejection no longer excludes a config from later connects.
 
 ## v10.1.12 — Unreleased
