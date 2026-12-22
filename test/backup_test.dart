@@ -4,7 +4,7 @@ import 'package:v2rayag/app/store.dart';
 void main() {
   group('backup envelope', () {
     test('build then parse round-trips store and chats', () {
-      final store = {'myLinks': ['vless://a@h:443'], 'favorites': ['vless://a@h:443']};
+      final store = {'myLinks': ['vless://a@h:443'], 'favorites': ['vless://a@h:443'], 'mySubs': [], 'mode': 'smart', 'lang': 'en', 'theme': 'graphite'};
       final chats = [
         {'title': 'chat', 'msgs': []},
       ];
@@ -16,7 +16,7 @@ void main() {
       expect(doc['chats'], chats);
     });
     test('null chats survives the round-trip', () {
-      final doc = parseBackup(buildBackup({'a': 1}, null));
+      final doc = parseBackup(buildBackup({'myLinks': [], 'mySubs': [], 'mode': 'smart', 'lang': 'en', 'theme': 'graphite'}, null));
       expect(doc, isNotNull);
       expect(doc!['chats'], isNull);
     });
@@ -26,6 +26,8 @@ void main() {
       expect(parseBackup('{"app": "V2rayAG", "v": 2, "store": {}}'), isNull);
       expect(parseBackup('{"app": "V2rayAG", "v": 1, "store": []}'), isNull);
       expect(parseBackup('{"app": "V2rayAG", "v": 1, "store": {}, "chats": {}}'), isNull);
+      // Empty/keyless store must never restore over real data.
+      expect(parseBackup('{"app": "V2rayAG", "v": 1, "store": {}}'), isNull);
     });
   });
 }

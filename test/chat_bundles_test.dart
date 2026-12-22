@@ -57,4 +57,18 @@ void main() {
     final out = filterChatBundles([b('fast', [gb1])], 'us', false);
     expect(out, isEmpty);
   });
+
+  // v10.1.12: a kept link keeps its origin subscription so the
+  // connected info box can show that sub's live usage; filtered-out
+  // links drop their origin with them.
+  test('origin subscription survives country filtering', () {
+    const info = SubInfo(url: 'https://panel.example/sub/x', total: 2147483648, expire: 2000000000);
+    final out = filterChatBundles([
+      ProviderBundle('v2rayag', 'V2rayAG Exclusive', [us1, gb1], {us1: info, gb1: info}),
+    ], 'us', false);
+    expect(out.single.links, [us1]);
+    expect(out.single.origin[us1]?.url, info.url);
+    expect(out.single.origin[us1]?.total, info.total);
+    expect(out.single.origin.containsKey(gb1), isFalse);
+  });
 }
