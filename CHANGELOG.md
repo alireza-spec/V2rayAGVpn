@@ -1,0 +1,64 @@
+# Changelog
+
+All notable changes to V2rayAG are recorded here. Release notes for each
+version also live in `docs/releases/`.
+
+## v10.1.12 — Unreleased
+
+### Added
+
+- WARP MASQUE transport: HTTP/2 over TCP first, HTTP/3 over QUIC next, then
+  WireGuard as the fallback lane.
+- Separate MASQUE and WireGuard identities, with fresh-key registration and
+  identity removal in Settings.
+- Categorized, searchable Settings with DNS resolver choices, QUIC control,
+  automatic failover control, fragment presets, clean-IP/front-host fields,
+  WARP status, update/version information and reconnect-needed guidance.
+- Claimed-country versus measured-exit-country mismatch display.
+- Authenticated local-network sharing with per-session credentials.
+
+### Changed
+
+- Server selection and displayed ping use real delay through the tunnel.
+- Connected subscription usage is shown live when the panel reports it.
+- Exit IP/location provenance is explicit; server IP is never labelled as a
+  measured exit IP.
+- Persian AI command parsing handles negation, whole-word country tokens and
+  exact country verification; provider quota/auth failures fall through.
+- Psiphon checks fail closed without a known local proxy port, tunnel exit and
+  upstream-proxy errors surface in the app, and egress regions can refresh
+  from the live tunnel report.
+- DNS and domain tools reject spoofed, failed and block-page responses instead
+  of reporting them as healthy.
+- Speed-test path labels and cancellation reflect the actual measurement path.
+
+### Fixed
+
+- Atomic persistence with an internal backup; corrupt or empty responses no
+  longer wipe last-known-good provider/subscription data.
+- Empty or malformed backups cannot overwrite current data; restore keeps a
+  pre-restore snapshot.
+- Fast refresh sealing is keyed to its source set with a stable hash, so a new
+  Fast source is fetched once on existing installs and then follows the manual
+  refresh rule.
+- Provider refresh overlap, stuck loading states and one provider stopping the
+  rest of the refresh chain.
+- Startup hangs on blackholed network/core initialization.
+- Update-version comparison and stale update badges.
+- Dead provider sources removed and the Fast source replaced.
+
+### Release integrity
+
+- Official releases fail instead of debug-signing when signing secrets are
+  missing.
+- Every APK certificate is verified against the stable project certificate.
+- `SHA256SUMS.txt` is published with the APKs.
+- Release notes are read from `docs/releases/v10.1.12.md`.
+
+## v10.1.11
+
+- Baked-in V2rayAG AI provider with model fallback.
+- Update badge, favorites bulk actions and credits.
+- Smarter AI chat actions and country handling.
+- Psiphon fallback improvements.
+- Stable signing certificate verified for in-place updates.

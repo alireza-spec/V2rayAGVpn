@@ -46,3 +46,15 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Secrets and release material
+*.p12
+*.jks
+*.keystore
+key.pem
+cert.pem
+.env
+.env.*
+dist/
+v2rayag-backup.json
+android/local.properties
