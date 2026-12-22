@@ -76,21 +76,28 @@ String applyFragment(String cfg, {String length = '100-200', String interval = '
   try {
     final j = jsonDecode(cfg) as Map<String, dynamic>;
     final outs = (j['outbounds'] as List).cast<Map<String, dynamic>>();
-    outs.add({
-      'tag': 'fragment',
-      'protocol': 'freedom',
-      'settings': {
-        'domainStrategy': 'AsIs',
-        'fragment': {'packets': 'tlshello', 'length': length, 'interval': interval},
-      },
-    });
+    // finalmask fragment (current Xray) instead of deprecated
+    // freedom fragment; fine lengths so SNI is split across packets.
+    final fine = length == '100-200';
     for (final o in outs) {
-      if (const {'vless', 'vmess', 'trojan', 'shadowsocks'}.contains('${o['protocol']}')) {
-        final ss = (o['streamSettings'] ??= <String, dynamic>{}) as Map<String, dynamic>;
-        final so = (ss['sockopt'] ??= <String, dynamic>{}) as Map<String, dynamic>;
-        so['dialerProxy'] = 'fragment';
-        break;
-      }
+      if (!const {'vless', 'vmess', 'trojan'}.contains('${o['protocol']}')) continue;
+      final ss = (o['streamSettings'] ??= <String, dynamic>{}) as Map<String, dynamic>;
+      if (ss['security'] != 'tls' && ss['security'] != 'reality') continue;
+      final fm = (ss['finalmask'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      final tcp = (fm['tcp'] as List?) ?? [];
+      fm['tcp'] = [
+        ...tcp,
+        {
+          'type': 'fragment',
+          'settings': {
+            'packets': 'tlshello',
+            'lengths': fine ? ['3-5', '6-8', '10-20'] : [length],
+            'delays': [interval],
+            'maxSplit': '3-6',
+          },
+        },
+      ];
+      ss['finalmask'] = fm;
     }
     return jsonEncode(j);
   } catch (_) {

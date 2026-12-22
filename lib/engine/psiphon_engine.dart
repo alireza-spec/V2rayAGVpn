@@ -230,6 +230,7 @@ class PsiphonEngine {
   // them). The secret bootstrap wins, otherwise the built-in public
   // sample bootstrap is used, so Psiphon always has servers to try.
   String _region = '';
+  int _diagCandidates = 0, _diagMissingKey = 0;
   bool _regionFallbackTried = false;
 
   Future<void> configure({String egressRegion = '', String upstreamProxy = ''}) async {
@@ -437,7 +438,21 @@ class PsiphonEngine {
         // (command 0x03) are benign noise: the tunnel carries traffic
         // fine while they spam, and logging each one turns Logs red
         // for a healthy connection. Drop them, keep everything else.
-        if (!msg.contains('SOCKS proxy accept error')) log('[psiphon] $msg');
+        // Diagnostic notices flood Logs (hundreds of candidate
+        // lines); summarize the noisy kinds, keep the signal.
+        if (msg.contains('SOCKS proxy accept error')) break;
+        if (msg.startsWith('ConnectingServer:')) {
+          _diagCandidates++;
+          if (_diagCandidates % 50 == 0) log('[psiphon] trying servers… $_diagCandidates candidates');
+          break;
+        }
+        if (msg.contains('missing public key')) {
+          _diagMissingKey++;
+          if (_diagMissingKey == 1) log('[psiphon] some server entries lack public keys (sample list), skipping them');
+          break;
+        }
+        if (msg.startsWith('Info:') && !msg.contains('stopped') && !msg.contains('peak concurrent')) break;
+        log('[psiphon] $msg');
         break;
     }
   }
@@ -488,7 +503,7 @@ class PsiphonEngine {
         }
         return;
       }
-      for (var i = 0; i < 10 && _wanted; i++) {
+      for (var i = 0; i < 15 && _wanted; i++) {
         final ping = await _ping();
         if (ping > 0) {
           // v1.0.5: the verdict is the traffic proof, not the geo
@@ -711,6 +726,8 @@ class PsiphonEngine {
 
     final results = await Future.wait([
       attempt('http://cp.cloudflare.com/'),
+      attempt('http://www.gstatic.com/generate_204'),
+      attempt('https://cp.cloudflare.com/'),
     ]);
     for (final p in results) {
       if (p > 0) return p;

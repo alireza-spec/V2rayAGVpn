@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_vless/flutter_vless.dart';
 
@@ -48,14 +49,57 @@ class FlutterVlessCore implements VpnCore {
   ParsedConfig? parse(String link) {
     try {
       final u = FlutterVless.parseFromURL(link);
-      return ParsedConfig(u.remark, u.getFullConfiguration());
+      return ParsedConfig(u.remark, _injectLinkParams(link, u.getFullConfiguration()));
     } catch (_) {
       return null;
     }
   }
 
+  /// Panels emit ech=/cs=/fm= share-link params the plugin parser
+  /// drops; inject them into the generated config so SNI hiding,
+  /// cipher suites and server finalmask survive.
+  String _injectLinkParams(String link, String cfg) {
+    try {
+      final q = Uri.parse(link).queryParameters;
+      final ech = q['ech'] ?? q['echConfigList'];
+      final cs = q['cs'] ?? q['cipherSuites'];
+      final fm = q['fm'] ?? q['finalmask'];
+      if (ech == null && cs == null && fm == null) return cfg;
+      final j = jsonDecode(cfg) as Map<String, dynamic>;
+      for (final o in (j['outbounds'] as List? ?? [])) {
+        if (o is! Map) continue;
+        final ss = (o['streamSettings'] as Map?)?.cast<String, dynamic>();
+        if (ss == null) continue;
+        final tls = (ss['tlsSettings'] as Map?)?.cast<String, dynamic>();
+        if (tls != null && ss['security'] == 'tls') {
+          if (ech != null && ech.isNotEmpty) tls['echConfigList'] = ech;
+          if (cs != null && cs.isNotEmpty) tls['cipherSuites'] = cs;
+          ss['tlsSettings'] = tls;
+        }
+        if (fm != null && fm.isNotEmpty) {
+          final decoded = jsonDecode(fm);
+          if (decoded is Map) ss['finalmask'] = decoded;
+        }
+        o['streamSettings'] = ss;
+      }
+      return jsonEncode(j);
+    } catch (_) {
+      return cfg;
+    }
+  }
+
+  // Native delay executor is single-threaded: serialize Dart-side
+  // so prewarm/manual/connect ranking can never queue false timeouts.
+  Future<void> _delayChain = Future.value();
+
   @override
-  Future<int> delay(String config, String url, Duration timeout) async {
+  Future<int> delay(String config, String url, Duration timeout) {
+    final run = _delayChain.then((_) => _delayOnce(config, url, timeout));
+    _delayChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<int> _delayOnce(String config, String url, Duration timeout) async {
     try {
       return await _v.getServerDelay(config: config, url: url).timeout(timeout);
     } on TimeoutException {

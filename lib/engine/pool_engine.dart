@@ -574,9 +574,9 @@ String withIpv6Dns(String cfgJson) => tuneConfig(cfgJson, ipv6: true);
 List<String> dnsServersFor(String mode) => switch (mode) {
       'cloudflare' => ['tcp://1.1.1.1', 'tcp://1.0.0.1', 'localhost'],
       'google' => ['tcp://8.8.8.8', 'tcp://8.8.4.4', 'localhost'],
-      'doh' => ['https://cloudflare-dns.com/dns-query', 'localhost'],
+      'doh' => ['https://1.1.1.1/dns-query', 'tcp://1.1.1.1', 'localhost'],
       'system' => ['localhost'],
-      _ => ['tcp://8.8.8.8', 'localhost'],
+      _ => ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost'],
     };
 
 String tuneConfig(String cfgJson, {bool ipv6 = false, bool iranDirect = false, String dnsMode = 'auto', bool blockQuic = true, String logLevel = 'warning'}) {
@@ -590,8 +590,18 @@ String tuneConfig(String cfgJson, {bool ipv6 = false, bool iranDirect = false, S
     }
     final dns = (m['dns'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
     dns.putIfAbsent('servers', () => dnsServersFor(dnsMode));
-    if (ipv6) dns['queryStrategy'] = 'UseIPv6';
+    dns['queryStrategy'] = ipv6 ? 'UseIPv6' : 'UseIPv4';
     m['dns'] = dns;
+    // Sniffing lets domain rules (Iran-direct) see hostnames on
+    // TUN traffic that otherwise arrives as bare IPs.
+    final inbounds = m['inbounds'];
+    if (inbounds is List) {
+      for (final i in inbounds) {
+        if (i is Map) {
+          i.putIfAbsent('sniffing', () => {'enabled': true, 'destOverride': ['http', 'tls', 'quic'], 'routeOnly': true});
+        }
+      }
+    }
     final obs = m['outbounds'];
     final hasBlock = obs is List && obs.any((o) => o is Map && o['tag'] == 'blackhole');
     final hasDirect = obs is List && obs.any((o) => o is Map && o['tag'] == 'direct');

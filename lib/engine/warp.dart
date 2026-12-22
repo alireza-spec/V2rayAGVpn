@@ -237,6 +237,12 @@ List<String> warpCandidateEndpoints(WarpAccount a) {
     '162.159.192.1:4500',
     '162.159.193.1:4500',
     '$host:500',
+    '162.159.192.1:1701',
+    '162.159.193.1:1701',
+    '162.159.192.1:4443',
+    '162.159.193.1:4443',
+    '162.159.192.1:8443',
+    '162.159.193.1:8443',
   ];
 }
 
@@ -586,9 +592,11 @@ List<String> masqueCandidateConfigs(MasqueAccount a) {
     final host = ep.split(':').first;
     if (host.isNotEmpty) add(masqueConfigJson(a, address: host));
   }
+  add(masqueConfigJson(a, fragment: true));
   add(masqueConfigJson(a, port: 8443));
   add(masqueConfigJson(a, port: 8095));
-  add(masqueConfigJson(a, fragment: true));
+  add(masqueConfigJson(a, address: '162.159.198.3'));
+  add(masqueConfigJson(a, address: '162.159.198.4'));
   add(masqueConfigJson(a, address: '162.159.198.1', h3: true));
   add(masqueConfigJson(a, h3: true));
   add(masqueConfigJson(a, address: '162.159.198.10'));
