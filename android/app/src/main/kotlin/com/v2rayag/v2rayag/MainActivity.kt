@@ -22,6 +22,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
+import androidx.core.content.FileProvider
 
 class MainActivity : FlutterActivity() {
     // v48: application-scoped bridge (see PsiphonBridgeHolder): a
@@ -71,6 +73,29 @@ class MainActivity : FlutterActivity() {
                     try {
                         val i = Intent(Settings.ACTION_VPN_SETTINGS)
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(i)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "openBatterySettings" -> {
+                    try {
+                        val i = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(i)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "installApk" -> {
+                    try {
+                        val f = File(call.argument<String>("path") ?: "")
+                        val uri = FileProvider.getUriForFile(this, "com.v2rayag.v2rayag.fileprovider", f)
+                        val i = Intent(Intent.ACTION_VIEW)
+                        i.setDataAndType(uri, "application/vnd.android.package-archive")
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         startActivity(i)
                         result.success(true)
                     } catch (e: Exception) {
