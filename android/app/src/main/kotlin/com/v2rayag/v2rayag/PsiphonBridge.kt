@@ -7,6 +7,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * Real wrapper around ca.psiphon:psiphontunnel (https://github.com/Psiphon-Labs/psiphon-tunnel-core-Android-library).
@@ -36,23 +37,43 @@ import java.io.File
  */
 object PsiphonBridgeHolder {
     private var instance: PsiphonBridge? = null
+    // stage5: two activities racing get() must not build two bridges
+    // (two tunnels, one orphaned). One lock, held only for the check.
+    @Synchronized
     fun get(ctx: Context): PsiphonBridge =
         instance ?: PsiphonBridge(ctx.applicationContext).also { instance = it }
 }
 
 class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
 
-    private var tunnel: PsiphonTunnel? = null
-    private var sink: EventChannel.EventSink? = null
-    private var connected = false
-    private var sponsorId = ""
-    private var propagationChannelId = ""
-    private var egressRegion = ""
-    private var remoteServerListUrl = ""
-    private var remoteServerListSignaturePublicKey = ""
-    private var upstreamProxyUrl = ""
-    private var socksPort = 0
-    private var httpPort = 0
+    // stage5: start/stop are serialized on one single-thread executor.
+    // Before, each ran on its own raw Thread, so a stop issued while a
+    // start was mid-flight (or a start right after a stop) could
+    // interleave: stop() could kill the NEW tunnel, or start() could
+    // resurrect state a stop had just cleared, leaving Dart showing
+    // stopped while a tunnel ran (or connected over a dead one).
+    // Queued in call order now: stop always lands after the start it
+    // was meant to stop, and a later start runs after that stop.
+    // HostService callbacks stay off this executor on purpose:
+    // tunnel.stop() may wait on tunnel-core threads that deliver
+    // callbacks, so queueing callbacks behind stop could deadlock.
+    private val lifecycle = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "psiphon-lifecycle").apply { isDaemon = true }
+    }
+    // Written from the lifecycle thread, tunnel-core callback threads
+    // and the platform thread (setup/status); @Volatile so every
+    // reader sees the latest value instead of a stale cached one.
+    @Volatile private var tunnel: PsiphonTunnel? = null
+    @Volatile private var sink: EventChannel.EventSink? = null
+    @Volatile private var connected = false
+    @Volatile private var sponsorId = ""
+    @Volatile private var propagationChannelId = ""
+    @Volatile private var egressRegion = ""
+    @Volatile private var remoteServerListUrl = ""
+    @Volatile private var remoteServerListSignaturePublicKey = ""
+    @Volatile private var upstreamProxyUrl = ""
+    @Volatile private var socksPort = 0
+    @Volatile private var httpPort = 0
 
     fun attach(events: EventChannel) {
         events.setStreamHandler(object : EventChannel.StreamHandler {
@@ -105,7 +126,7 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
                     result.error("NOT_CONFIGURED", "SponsorId / PropagationChannelId not set", null)
                     return
                 }
-                Thread {
+                lifecycle.execute {
                     try {
                         tunnel?.stop()
                         connected = false
@@ -119,10 +140,10 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
                             result.error("START_FAILED", e.message, null)
                         }
                     }
-                }.start()
+                }
             }
             "stop" -> {
-                Thread {
+                lifecycle.execute {
                     try {
                         tunnel?.stop()
                     } catch (e: Exception) {
@@ -133,7 +154,7 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
                     httpPort = 0
                     emit("stopped")
                     android.os.Handler(android.os.Looper.getMainLooper()).post { result.success(null) }
-                }.start()
+                }
             }
             else -> result.notImplemented()
         }
