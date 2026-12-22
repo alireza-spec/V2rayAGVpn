@@ -26,7 +26,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.17';
+const kAppVersion = '10.1.18';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -315,7 +315,6 @@ const _tr = <String, List<String>>{
   'accent': ['Accent color', 'رنگ تأکید'],
   'testurl': ['Bypass apps (package names)', 'برنامه‌های خارج از VPN (نام بسته)'],
   'logs': ['Logs', 'گزارش‌ها'],
-  'selectall': ['Select all', 'انتخاب همه'],
   'selectnone': ['Clear selection', 'پاک کردن انتخاب'],
   'selectedcount': ['selected', 'انتخاب‌شده'],
   'searchsubs': ['Search subscriptions and configs', 'جستجوی اشتراک‌ها و کانفیگ‌ها'],
@@ -3512,6 +3511,41 @@ class Store extends ChangeNotifier {
 
   void stopScan() => _scanStop = true;
 
+  bool validatingScan = false;
+  /// Stage 3: validate top clean IPs with a real delay test
+  /// through an actual fronted config, sequentially (native
+  /// delay queue is single-thread). Hits with real traffic
+  /// sort first by real ms.
+  Future<void> validateScanHits() async {
+    if (validatingScan || scanHits.isEmpty) return;
+    final base = cdnLinks.isNotEmpty
+        ? cdnLinks.first
+        : buildBundles().expand((b) => b.links).where(isTlsLink).firstOrNull;
+    if (base == null) {
+      log('Clean-IP validation needs a CDN/TLS config first');
+      return;
+    }
+    validatingScan = true;
+    notifyListeners();
+    for (final h in scanHits.take(10)) {
+      final link = applyFronting(base, ip: h.ip, host: frontHost);
+      final parsed = core.parse(link);
+      if (parsed == null) continue;
+      final ms = await core.delay(parsed.config, testUrl, const Duration(seconds: 10));
+      if (ms == -2) break;
+      h.realMs = ms > 0 ? ms : -1;
+      log('Clean IP ${h.ip} real delay: ${ms > 0 ? '$ms ms' : 'no traffic'}');
+      notifyListeners();
+    }
+    scanHits.sort((a, b) {
+      final ra = (a.realMs ?? 0) > 0 ? a.realMs! : 1 << 30;
+      final rb = (b.realMs ?? 0) > 0 ? b.realMs! : 1 << 30;
+      return ra != rb ? ra.compareTo(rb) : b.score.compareTo(a.score);
+    });
+    validatingScan = false;
+    notifyListeners();
+  }
+
   /// Latest release tag + page URL from GitHub, or null when the
   /// check itself failed (network/API). Never throws.
   Future<({String tag, String url, String apk})?> _fetchLatestRelease() async {
@@ -3546,10 +3580,13 @@ class Store extends ChangeNotifier {
   /// long tokens never leave the phone in a shared report.
   static String redact(String text) {
     var out = text;
-    out = out.replaceAll(RegExp(r'(vless|vmess|trojan|ss|hysteria2?|tuic|socks)://\S+'), r'$1://[redacted]');
+    out = out.replaceAllMapped(RegExp(r'(vless|vmess|trojan|ss|hysteria2?|tuic|socks)://\S+'), (m) => '${m.group(1)}://[redacted]');
     out = out.replaceAll(RegExp(r'https?://\S+'), '[url-redacted]');
     out = out.replaceAll(RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'), '[uuid-redacted]');
-    out = out.replaceAll(RegExp(r'\b[A-Za-z0-9_\-]{32,}\b'), '[token-redacted]');
+    out = out.replaceAll(RegExp(r'json:\S+'), 'json:[redacted]');
+    out = out.replaceAllMapped(RegExp(r'(password|passwd|token|key|secret)\s*[=:]\s*\S+', caseSensitive: false), (m) => '${m.group(1)}=[redacted]');
+    out = out.replaceAll(RegExp(r'\b(\d{1,3}\.){3}\d{1,3}\b'), 'x.x.x.*');
+    out = out.replaceAll(RegExp(r'[A-Za-z0-9+/=_\-]{32,}'), '[token-redacted]');
     return out;
   }
 
@@ -3577,7 +3614,7 @@ class Store extends ChangeNotifier {
     try {
       final resp = await (await c.getUrl(Uri.parse(rel.apk))).close();
       if (resp.statusCode != 200) return t('update_fail');
-      final dir = Directory('/storage/emulated/0/Download');
+      final dir = Directory('/data/data/com.v2rayag.v2rayag/files');
       final file = File('${dir.path}/V2rayAG-${rel.tag}.apk');
       final sink = file.openWrite();
       var got = 0;
