@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show compute;
 
+import '../engine/chain.dart';
 import '../engine/fronting.dart';
 import '../engine/native.dart';
 import '../engine/pool_engine.dart';
@@ -25,7 +26,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.16';
+const kAppVersion = '10.1.17';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -120,6 +121,14 @@ const _tr = <String, List<String>>{
   'psiphon': ['Psiphon', 'سایفون'],
   'warp': ['WARP', 'وارپ'],
   'more': ['More', 'بیشتر'],
+  'chain': ['Chain configs', 'زنجیره کانفیگ'],
+  'chain_d': ['Connect through two servers: entry first, then exit. Harder to filter, exit country is the second server.', 'اتصال از دو سرور: اول ورودی، بعد خروجی. سخت‌تر فیلتر می‌شود و کشور خروجی سرور دوم است.'],
+  'chain_entry': ['Entry server', 'سرور ورودی'],
+  'chain_exit': ['Exit server', 'سرور خروجی'],
+  'chain_connect': ['Connect chain', 'اتصال زنجیره‌ای'],
+  'chain_bad': ['These two configs cannot be chained', 'این دو کانفیگ زنجیره نمی‌شوند'],
+  'qr_share': ['QR code', 'کد QR'],
+  'speed_link': ['Speed test', 'تست سرعت'],
   'irandirect': ['Iran direct', 'مستقیم ایران'],
   'irandirect_d': ['.ir sites and local network bypass the tunnel', 'سایت‌های .ir و شبکه محلی از تونل رد نمی‌شوند'],
   'warp_d': ['Cloudflare WARP over WireGuard, registered automatically. Exit may geolocate to your own country.', 'وارپ کلادفلر روی WireGuard، ثبت‌نام خودکار. خروجی ممکن است کشور خودتان نشان داده شود.'],
@@ -306,6 +315,26 @@ const _tr = <String, List<String>>{
   'accent': ['Accent color', 'رنگ تأکید'],
   'testurl': ['Bypass apps (package names)', 'برنامه‌های خارج از VPN (نام بسته)'],
   'logs': ['Logs', 'گزارش‌ها'],
+  'selectall': ['Select all', 'انتخاب همه'],
+  'selectnone': ['Clear selection', 'پاک کردن انتخاب'],
+  'selectedcount': ['selected', 'انتخاب‌شده'],
+  'searchsubs': ['Search subscriptions and configs', 'جستجوی اشتراک‌ها و کانفیگ‌ها'],
+  'searchfav': ['Search favourites', 'جستجوی علاقه‌مندی‌ها'],
+  'sortspeed': ['Sort by speed', 'مرتب‌سازی بر اساس سرعت'],
+  'ech': ['ECH config list (base64)', 'لیست کانفیگ ECH (بیس۶۴)'],
+  'ech_d': ['Optional. Applied to TLS configs that have no ECH of their own.', 'اختیاری. روی کانفیگ‌های TLS که ECH خودشان را ندارند اعمال می‌شود.'],
+  'ciphers': ['TLS cipher suites', 'مجموعه رمزهای TLS'],
+  'ciphers_d': ['Optional, colon-separated. Empty keeps the core default.', 'اختیاری، جدا شده با دونقطه. خالی یعنی پیش‌فرض هسته.'],
+  'diag_export': ['Export diagnostics (redacted)', 'خروجی عیب‌یابی (بدون اطلاعات حساس)'],
+  'battery': ['Background / battery exemption', 'معافیت پس‌زمینه و باتری'],
+  'battery_d': ['Let Android keep V2rayAG running in the background so tunnels and prewarm are not killed.', 'بگذار اندروید V2rayAG را در پس‌زمینه نگه دارد تا تونل و تست پس‌زمینه کشته نشوند.'],
+  'dlupdate': ['Download update in app', 'دانلود آپدیت داخل اپ'],
+  'downloading': ['Downloading update', 'در حال دانلود آپدیت'],
+  'welcome': ['Welcome to V2rayAG', 'به V2rayAG خوش آمدی'],
+  'welcome_d': ['Tap the power button with Automatic mode and the app finds the best real server for you. Add your own subscriptions any time from the Subscriptions tab.', 'با حالت خودکار دکمه پاور را بزن؛ اپ بهترین سرور واقعی را برایت پیدا می‌کند. هر وقت خواستی از تب اشتراک‌ها اشتراک خودت را اضافه کن.'],
+  'gotit': ['Got it', 'فهمیدم'],
+  'validate': ['Validate with real delay', 'اعتبارسنجی با پینگ واقعی'],
+
   'about': ['About', 'درباره'],
   'dev': ['Developer: Alireza Ahmadi (HashtagAlireza)', 'توسعه‌دهنده: علیرضا احمدی (HashtagAlireza)'],
   'reset': ['Reset all data', 'بازنشانی همه داده‌ها'],
@@ -677,6 +706,10 @@ class Store extends ChangeNotifier {
             }
           }
         }
+        if (mode == 'warp' && curLink != null && curLink!.startsWith('json:')) {
+          lastWarpLink = curLink!;
+          log('Remembered working WARP candidate');
+        }
         save();
         // v1.0.5: a fresh tunnel can reach hosts the bare network
         // could not — fill zero-config providers from it now.
@@ -781,6 +814,7 @@ class Store extends ChangeNotifier {
   // v10.1.12: last provider that actually connected; Smart/Auto
   // try it first next time (per-network recipe memory, lite).
   String lastGoodProvider = '';
+  String lastWarpLink = '';
   // v10.1.14: background prewarm winners — best tested link per
   // provider / personal sub, tried first on connect.
   Map<String, String> bestByProvider = {};
@@ -822,6 +856,9 @@ class Store extends ChangeNotifier {
   bool useIpv6 = false;
   bool iranDirect = false;
   String dnsMode = 'auto';
+  String echConfig = '', cipherSuites = '';
+  bool onboarded = false;
+  Map<String, double> configSpeeds = {};
   bool blockQuic = true;
   bool autoFailover = true;
   String coreLogLevel = 'warning';
@@ -1109,6 +1146,10 @@ class Store extends ChangeNotifier {
       useIpv6 = j['useIpv6'] == true;
       iranDirect = j['iranDirect'] == true;
       dnsMode = j['dnsMode'] as String? ?? 'auto';
+      echConfig = j['echConfig'] as String? ?? '';
+      cipherSuites = j['cipherSuites'] as String? ?? '';
+      onboarded = j['onboarded'] == true;
+      if (j['configSpeeds'] is Map) configSpeeds = (j['configSpeeds'] as Map).map((k, v) => MapEntry('$k', (v as num?)?.toDouble() ?? 0));
       blockQuic = j['blockQuic'] != false;
       autoFailover = j['autoFailover'] != false;
       coreLogLevel = j['coreLogLevel'] as String? ?? 'warning';
@@ -1182,6 +1223,7 @@ class Store extends ChangeNotifier {
       warpAccount = WarpAccount.fromJson(j['warpAccount']);
       masqueAccount = MasqueAccount.fromJson(j['masqueAccount']);
       lastGoodProvider = j['lastGoodProvider'] as String? ?? '';
+      lastWarpLink = j['lastWarpLink'] as String? ?? '';
       // Update badge: clear a stale badge when the installed
       // version already reached the recorded latest tag.
       if (updateAvailable && latestTag.isNotEmpty && compareVersions(latestTag, kAppVersion) <= 0) {
@@ -1220,9 +1262,9 @@ class Store extends ChangeNotifier {
         'providerLastRefresh': providerLastRefresh, 'srcCache': srcCache, 'providersExpanded': providersExpanded, 'connType': connType, 'appMode': appMode, 'appSet': appSet.toList(),
         'cdnLinks': cdnLinks, 'fragment': fragment, 'fragAll': fragAll, 'fragLen': fragLen, 'fragInt': fragInt, 'testUrl': testUrl, 'autoSortAfterTest': autoSortAfterTest, 'deleteConfirm': deleteConfirm,
         'subFirst': subFirst, 'subLinks': subLinks, 'subRemoved': subRemoved, 'subUpdated': subUpdated, 'pings': pings, 'pingAt': pingAt,
-        'useIpv6': useIpv6, 'iranDirect': iranDirect, 'dnsMode': dnsMode, 'blockQuic': blockQuic, 'autoFailover': autoFailover, 'coreLogLevel': coreLogLevel, 'userHosts': userHosts, 'aiApiKey': aiApiKey, 'aiModel': aiModel, 'aiProvider': aiProvider, 'gonkaModel': gonkaModel, 'gonkaApiKey': gonkaApiKey, 'customProviders': customProviders, 'customName': customName, 'customModel': customModel, 'collapsedProviders': collapsedProviders, 'aiRemoteUrl': aiRemoteUrl, 'aiRemoteKey': aiRemoteKey, 'aiRemoteBase': aiRemoteBase, 'aiRemoteModel': aiRemoteModel, 'aiViaPsiphon': aiViaPsiphon, 'cfAccountId': cfAccountId, 'cfApiKey': cfApiKey, 'cfModel': cfModel, 'aiDefaultVersion': aiDefaultVersion, 'updateAvailable': updateAvailable, 'latestTag': latestTag, 'sharedProxyHost': sharedProxyHost, 'sharedProxyPort': sharedProxyPort, 'sharedProxyUser': sharedProxyUser, 'sharedProxyPass': sharedProxyPass, 'sharePort': sharePort,
+        'useIpv6': useIpv6, 'iranDirect': iranDirect, 'dnsMode': dnsMode, 'echConfig': echConfig, 'cipherSuites': cipherSuites, 'onboarded': onboarded, 'configSpeeds': configSpeeds, 'blockQuic': blockQuic, 'autoFailover': autoFailover, 'coreLogLevel': coreLogLevel, 'userHosts': userHosts, 'aiApiKey': aiApiKey, 'aiModel': aiModel, 'aiProvider': aiProvider, 'gonkaModel': gonkaModel, 'gonkaApiKey': gonkaApiKey, 'customProviders': customProviders, 'customName': customName, 'customModel': customModel, 'collapsedProviders': collapsedProviders, 'aiRemoteUrl': aiRemoteUrl, 'aiRemoteKey': aiRemoteKey, 'aiRemoteBase': aiRemoteBase, 'aiRemoteModel': aiRemoteModel, 'aiViaPsiphon': aiViaPsiphon, 'cfAccountId': cfAccountId, 'cfApiKey': cfApiKey, 'cfModel': cfModel, 'aiDefaultVersion': aiDefaultVersion, 'updateAvailable': updateAvailable, 'latestTag': latestTag, 'sharedProxyHost': sharedProxyHost, 'sharedProxyPort': sharedProxyPort, 'sharedProxyUser': sharedProxyUser, 'sharedProxyPass': sharedProxyPass, 'sharePort': sharePort,
         'subInfo': subInfo.map((k, v) => MapEntry(k, {'u': v.upload, 'd': v.download, 't': v.total, 'e': v.expire, 'k': v.known})),
-        'fastSeal': fastSeal, 'bestByProvider': bestByProvider, 'bestBySub': bestBySub, 'bestAt': bestAt, 'warpAccount': warpAccount?.toJson(), 'masqueAccount': masqueAccount?.toJson(), 'lastGoodProvider': lastGoodProvider,
+        'fastSeal': fastSeal, 'bestByProvider': bestByProvider, 'bestBySub': bestBySub, 'bestAt': bestAt, 'warpAccount': warpAccount?.toJson(), 'masqueAccount': masqueAccount?.toJson(), 'lastGoodProvider': lastGoodProvider, 'lastWarpLink': lastWarpLink,
       };
 
   Future<void> _writeStore() async {
@@ -1541,7 +1583,7 @@ class Store extends ChangeNotifier {
       if (token != _connectToken) return false;
       try {
         engine.proxyOnly = false;
-        await core.start('Psiphon+V2ray', tuneConfig(c.cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), blockedApps: blocked.toList(), proxyOnly: false);
+        await core.start('Psiphon+V2ray', tuneConfig(c.cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel, echConfig: echConfig, cipherSuites: cipherSuites), blockedApps: blocked.toList(), proxyOnly: false);
       } catch (e) {
         log('Psiphon+V2ray: core start failed for ${c.remark}: $e');
         continue;
@@ -2353,6 +2395,8 @@ class Store extends ChangeNotifier {
     e.blockQuic = blockQuic;
     e.autoFailover = autoFailover;
     e.coreLogLevel = coreLogLevel;
+    e.echConfig = echConfig;
+    e.cipherSuites = cipherSuites;
     if (mode == 'cdn') {
       // v1.0.6: the tab must always have something to try. Registered
       // CDN configs first; with none, the pool's CDN (then TLS)
@@ -2395,6 +2439,11 @@ class Store extends ChangeNotifier {
           for (final ep in warpCandidateEndpoints(warpAccount!))
             'json:${base64Url.encode(utf8.encode(warpConfigJson(warpAccount!, endpoint: ep)))}',
       ];
+      // Winner first: a proven WARP candidate is tried before
+      // re-scanning all transports/endpoints.
+      if (lastWarpLink.isNotEmpty && e.directLinks.remove(lastWarpLink)) {
+        e.directLinks.insert(0, lastWarpLink);
+      }
       e.linkFilter = (_) => true;
       e.keepOriginal = false;
       e.transform = (l) => l;
@@ -2729,6 +2778,19 @@ class Store extends ChangeNotifier {
     save();
   }
 
+  /// Stage 3: sort by recorded real download speed (from speed
+  /// tests run while connected to that config), fastest first;
+  /// unmeasured configs keep ping order after measured ones.
+  void sortBySpeed(List<String> list) {
+    final idx = {for (var i = 0; i < list.length; i++) list[i]: i};
+    list.sort((a, b) {
+      final sa = configSpeeds[a] ?? -1, sb = configSpeeds[b] ?? -1;
+      if (sa != sb) return sb.compareTo(sa);
+      return idx[a]!.compareTo(idx[b]!);
+    });
+    save();
+  }
+
   bool isFavorite(String l) => favorites.contains(l);
   void toggleFavorite(String l) {
     if (favorites.contains(l)) {
@@ -2890,6 +2952,17 @@ class Store extends ChangeNotifier {
     engine.announce(t('connecting'));
     await _prepare();
     await engine.connectOrdered(bundles, refetch: () async => bundles, keepBad: keepBad);
+    return engine.state.phase == Phase.connected;
+  }
+
+  Future<bool> connectChain(String entryLink, String exitLink) async {
+    final a = core.parse(entryLink);
+    final b = core.parse(exitLink);
+    if (a == null || b == null) return false;
+    final cfg = buildChainConfig(a.config, b.config);
+    if (cfg == null) return false;
+    log('Chain: ${a.remark} -> ${b.remark}');
+    await connectLink('json:${base64Url.encode(utf8.encode(cfg))}', viaTab: 3);
     return engine.state.phase == Phase.connected;
   }
 
@@ -3441,7 +3514,7 @@ class Store extends ChangeNotifier {
 
   /// Latest release tag + page URL from GitHub, or null when the
   /// check itself failed (network/API). Never throws.
-  Future<({String tag, String url})?> _fetchLatestRelease() async {
+  Future<({String tag, String url, String apk})?> _fetchLatestRelease() async {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       final r = await (await c.getUrl(Uri.parse('https://api.github.com/repos/alireza-spec/V2rayAGVpn/releases/latest'))).close().timeout(const Duration(seconds: 8));
@@ -3450,7 +3523,14 @@ class Store extends ChangeNotifier {
       final tag = '${j['tag_name']}';
       final url = '${j['html_url']}';
       if (tag.isEmpty || url.isEmpty) return null;
-      return (tag: tag, url: url);
+      var apk = '';
+      final assets = j['assets'];
+      if (assets is List) {
+        for (final a in assets) {
+          if (a is Map && '${a['name']}'.contains('arm64')) apk = '${a['browser_download_url']}';
+        }
+      }
+      return (tag: tag, url: url, apk: apk);
     } catch (_) {
       return null;
     } finally {
@@ -3461,6 +3541,73 @@ class Store extends ChangeNotifier {
   /// Manual check (the drawer's Check for updates row): same
   /// comparison as before, but it also raises/lowers the red
   /// badge, and opens the release page when an update exists.
+  /// Stage 3: diagnostics export with secrets redacted —
+  /// config links, subscription URLs, UUIDs, IPs in URLs and
+  /// long tokens never leave the phone in a shared report.
+  static String redact(String text) {
+    var out = text;
+    out = out.replaceAll(RegExp(r'(vless|vmess|trojan|ss|hysteria2?|tuic|socks)://\S+'), r'$1://[redacted]');
+    out = out.replaceAll(RegExp(r'https?://\S+'), '[url-redacted]');
+    out = out.replaceAll(RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'), '[uuid-redacted]');
+    out = out.replaceAll(RegExp(r'\b[A-Za-z0-9_\-]{32,}\b'), '[token-redacted]');
+    return out;
+  }
+
+  String diagnosticsText() {
+    final b = StringBuffer()
+      ..writeln('V2rayAG diagnostics (redacted)')
+      ..writeln('version: $kAppVersion build $kBuildNum')
+      ..writeln('mode: $mode connType: $connType')
+      ..writeln('engine: ${engine.state.phase} ${engine.state.message}')
+      ..writeln('psiphon: ${psiphon.state.phase} ${psiphon.state.message}')
+      ..writeln('providers: ${providerOrder.map((id) => '$id=${providerConfigCount(id)}').join(' ')}')
+      ..writeln('personal subs: ${mySubs.length}, servers: ${myLinks.length}, favourites: ${favorites.length}')
+      ..writeln('--- logs ---');
+    for (final l in logs) {
+      b.writeln(l);
+    }
+    return redact(b.toString());
+  }
+
+  double updateProgress = -1;
+  Future<String> downloadUpdate() async {
+    final rel = await _fetchLatestRelease();
+    if (rel == null || rel.apk.isEmpty) return t('update_fail');
+    final c = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final resp = await (await c.getUrl(Uri.parse(rel.apk))).close();
+      if (resp.statusCode != 200) return t('update_fail');
+      final dir = Directory('/storage/emulated/0/Download');
+      final file = File('${dir.path}/V2rayAG-${rel.tag}.apk');
+      final sink = file.openWrite();
+      var got = 0;
+      final total = resp.contentLength;
+      updateProgress = 0;
+      notifyListeners();
+      await for (final chunk in resp) {
+        sink.add(chunk);
+        got += chunk.length;
+        if (total > 0) {
+          updateProgress = got / total;
+          notifyListeners();
+        }
+      }
+      await sink.close();
+      updateProgress = -1;
+      notifyListeners();
+      log('Update downloaded: ${file.path} ($got bytes)');
+      await Native.installApk(file.path);
+      return '${t('update_new')}: ${rel.tag}';
+    } catch (e) {
+      updateProgress = -1;
+      notifyListeners();
+      log('Update download failed: $e');
+      return t('update_fail');
+    } finally {
+      c.close(force: true);
+    }
+  }
+
   Future<String> checkUpdate() async {
     final rel = await _fetchLatestRelease();
     if (rel == null) return t('update_fail');
@@ -3496,6 +3643,12 @@ class Store extends ChangeNotifier {
     speedResult = '';
     notifyListeners();
     speedResult = await engine.speedTest();
+    final m = RegExp(r'([0-9]+(?:\.[0-9]+)?)\s*Mbps').firstMatch(speedResult);
+    final link = engine.currentLink;
+    if (m != null && link != null) {
+      configSpeeds[link] = double.parse(m.group(1)!);
+      save();
+    }
     log('Speed test through the tunnel: $speedResult');
     speedBusy = false;
     notifyListeners();
