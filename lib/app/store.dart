@@ -25,7 +25,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.13';
+const kAppVersion = '10.1.14';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -115,6 +115,7 @@ const _tr = <String, List<String>>{
   'connect': ['Connect', 'اتصال'],
   'psiphon': ['Psiphon', 'سایفون'],
   'warp': ['WARP', 'وارپ'],
+  'more': ['More', 'بیشتر'],
   'irandirect': ['Iran direct', 'مستقیم ایران'],
   'irandirect_d': ['.ir sites and local network bypass the tunnel', 'سایت‌های .ir و شبکه محلی از تونل رد نمی‌شوند'],
   'warp_d': ['Cloudflare WARP over WireGuard, registered automatically. Exit may geolocate to your own country.', 'وارپ کلادفلر روی WireGuard، ثبت‌نام خودکار. خروجی ممکن است کشور خودتان نشان داده شود.'],
@@ -899,6 +900,10 @@ class Store extends ChangeNotifier {
   Set<String> trafficFailed = {};
   int themeDefaultsVersion = 1;
   int pingVerdictVersion = 0;
+  // v10.1.13: which bottom tab started the current connection
+  // (1 Servers, 2 Subscriptions, -1 none/Home mode). Drives the
+  // small blue check on that tab; Personal has no Home button.
+  int connectedViaTab = -1;
   final List<String> unlimitedEmbedded = unlimitedEmbeddedLinks();
   int providerDefaultsVersion = 1;
   List<Map<String, dynamic>> speedHistory = [];
@@ -1221,6 +1226,7 @@ class Store extends ChangeNotifier {
 
   Future<void> disconnectAll() async {
     _connectToken++;
+    connectedViaTab = -1;
     // v1.0.7: sharing only ever lives while connected. Stop the
     // relay first: a relay with no tunnel behind it would hand
     // joiners a dead proxy instead of failing cleanly.
@@ -2740,15 +2746,16 @@ class Store extends ChangeNotifier {
   // Disconnect first, then connect to the tapped config for real.
   int _linkGen = 0;
 
-  Future<void> connectLink(String l) async {
+  Future<void> connectLink(String l, {int viaTab = 1, String? subUrl}) async {
     // v10.1.12: generation guard — rapid taps on two servers no
     // longer interleave disconnect/connect sequences; only the
     // last tap proceeds. Awaits connect() so ordered callers
     // see the real outcome instead of a stale state.
     final gen = ++_linkGen;
     mode = 'personal';
+    connectedViaTab = viaTab;
     single = l;
-    activeSub = null;
+    activeSub = subUrl;
     save();
     go(0);
     if ((engine.state.phase != Phase.idle && engine.state.phase != Phase.failed) || psiphon.state.phase != PsiphonPhase.idle) {
@@ -2777,6 +2784,7 @@ class Store extends ChangeNotifier {
 
   void connectSub(String u) {
     mode = 'personal';
+    connectedViaTab = 2;
     activeSub = u;
     single = null;
     save();
@@ -2800,7 +2808,7 @@ class Store extends ChangeNotifier {
       // connectLink now awaits the real outcome; the old
       // firstWhere waiter could match the previous attempt's
       // stale failed state and skip configs untested.
-      await connectLink(l);
+      await connectLink(l, viaTab: 2, subUrl: u);
       if (engine.state.phase == Phase.connected) return;
       if (engine.state.phase == Phase.idle) return; // user cancelled
     }
