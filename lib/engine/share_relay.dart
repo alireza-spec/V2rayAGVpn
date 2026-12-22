@@ -51,6 +51,11 @@ class ShareRelay {
   String targetSource = '';
   List<String> lanIps = [];
   int connections = 0;
+  // v10.1.12: per-session credentials. Anyone on the Wi-Fi used
+  // to ride the tunnel (and the sub's quota) with no auth.
+  String user = '';
+  String pass = '';
+  final Set<Socket> _live = {};
 
   /// Finds a shareable local SOCKS5 proxy: Psiphon's SOCKS port
   /// first (it carries the Psiphon tunnel, including combo mode's
@@ -70,8 +75,10 @@ class ShareRelay {
   /// Binds [listenPort], falling back to the next 9 ports when it
   /// is taken, and forwards every LAN connection to the local
   /// SOCKS proxy on [targetPort]. Throws when no port binds.
-  Future<void> start({required int listenPort, required int targetPort}) async {
+  Future<void> start({required int listenPort, required int targetPort, String user = '', String pass = ''}) async {
     this.targetPort = targetPort;
+    this.user = user;
+    this.pass = pass;
     ServerSocket? srv;
     Object? lastErr;
     for (var p = listenPort; p < listenPort + 10; p++) {
@@ -121,11 +128,14 @@ class ShareRelay {
 
   void _handle(Socket client) {
     connections++;
+    _live.add(client);
     Socket? up;
     var closed = false;
     void kill() {
       if (closed) return;
       closed = true;
+      _live.remove(client);
+      if (up != null) _live.remove(up);
       try {
         client.destroy();
       } catch (_) {}
@@ -134,35 +144,106 @@ class ShareRelay {
       } catch (_) {}
     }
 
-    Socket.connect('127.0.0.1', targetPort, timeout: const Duration(seconds: 5)).then((u) {
-      if (closed) {
-        u.destroy();
-        return;
+    void pipe(Socket a, Socket b) {
+      late StreamSubscription sub;
+      sub = a.listen(
+        (d) {
+          try {
+            b.add(d);
+            // Backpressure: pause the fast side while the slow
+            // side drains, instead of buffering unboundedly.
+            sub.pause();
+            b.flush().then((_) {
+              if (!closed) sub.resume();
+            }).catchError((_) => kill());
+          } catch (_) {
+            kill();
+          }
+        },
+        onError: (_) => kill(),
+        onDone: () => kill(),
+      );
+    }
+
+    Future<void> connectUp(List<int> leftover) async {
+      try {
+        final u = await Socket.connect('127.0.0.1', targetPort, timeout: const Duration(seconds: 5));
+        if (closed) {
+          u.destroy();
+          return;
+        }
+        up = u;
+        _live.add(u);
+        if (user.isNotEmpty) {
+          // Terminate auth here; upstream target is no-auth.
+          u.add([0x05, 0x01, 0x00]);
+          final reply = await u.first.timeout(const Duration(seconds: 5));
+          if (reply.length < 2 || reply[1] != 0x00) {
+            kill();
+            return;
+          }
+        }
+        if (leftover.isNotEmpty) u.add(leftover);
+        pipe(client, u);
+        pipe(u, client);
+      } catch (_) {
+        kill();
       }
-      up = u;
-      client.listen(
-        (d) {
-          try {
-            u.add(d);
-          } catch (_) {
-            kill();
+    }
+
+    if (user.isEmpty) {
+      connectUp(const []);
+      return;
+    }
+    // SOCKS5 username/password handshake (RFC 1929).
+    final buf = <int>[];
+    var stage = 0; // 0 greeting, 1 auth
+    late StreamSubscription sub;
+    final timer = Timer(const Duration(seconds: 10), kill);
+    sub = client.listen(
+      (d) {
+        buf.addAll(d);
+        try {
+          if (stage == 0) {
+            if (buf.length < 2) return;
+            final n = buf[1];
+            if (buf.length < 2 + n) return;
+            final methods = buf.sublist(2, 2 + n);
+            buf.removeRange(0, 2 + n);
+            if (methods.isEmpty || !methods.contains(0x02)) {
+              client.add([0x05, 0xFF]);
+              kill();
+              return;
+            }
+            client.add([0x05, 0x02]);
+            stage = 1;
           }
-        },
-        onError: (_) => kill(),
-        onDone: () => kill(),
-      );
-      u.listen(
-        (d) {
-          try {
-            client.add(d);
-          } catch (_) {
-            kill();
+          if (stage == 1) {
+            if (buf.length < 2) return;
+            final ulen = buf[1];
+            if (buf.length < 2 + ulen + 1) return;
+            final plen = buf[2 + ulen];
+            if (buf.length < 2 + ulen + 1 + plen) return;
+            final u = String.fromCharCodes(buf.sublist(2, 2 + ulen));
+            final pw = String.fromCharCodes(buf.sublist(3 + ulen, 3 + ulen + plen));
+            final leftover = buf.sublist(3 + ulen + plen);
+            if (u != user || pw != pass) {
+              client.add([0x01, 0x01]);
+              kill();
+              return;
+            }
+            client.add([0x01, 0x00]);
+            timer.cancel();
+            sub.cancel();
+            connectUp(leftover);
           }
-        },
-        onError: (_) => kill(),
-        onDone: () => kill(),
-      );
-    }).catchError((_) => kill());
+        } catch (_) {
+          kill();
+        }
+      },
+      onError: (_) => kill(),
+      onDone: () => kill(),
+    );
   }
 
   Future<void> stop() async {
@@ -170,5 +251,13 @@ class ShareRelay {
     _sub = null;
     await _server?.close();
     _server = null;
+    // v10.1.12: established pairs die with the relay too; they
+    // used to keep forwarding after stop.
+    for (final s in _live.toList()) {
+      try {
+        s.destroy();
+      } catch (_) {}
+    }
+    _live.clear();
   }
 }

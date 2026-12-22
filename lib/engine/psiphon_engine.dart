@@ -11,25 +11,40 @@ import 'native.dart';
 /// country). Keys are uppercase ISO codes.
 const psiCountries = {
   'AT': 'Austria',
+  'AU': 'Australia',
+  'BE': 'Belgium',
   'BR': 'Brazil',
   'CA': 'Canada',
   'CZ': 'Czech Republic',
+  'DK': 'Denmark',
+  'FI': 'Finland',
   'FR': 'France',
   'DE': 'Germany',
+  'HU': 'Hungary',
   'IN': 'India',
+  'IE': 'Ireland',
   'IT': 'Italy',
   'JP': 'Japan',
+  'LV': 'Latvia',
   'NL': 'Netherlands',
+  'NZ': 'New Zealand',
+  'NO': 'Norway',
   'PL': 'Poland',
   'RO': 'Romania',
+  'RS': 'Serbia',
   'SG': 'Singapore',
+  'SK': 'Slovakia',
   'ES': 'Spain',
   'SE': 'Sweden',
   'CH': 'Switzerland',
-  'TR': 'Turkey',
   'GB': 'United Kingdom',
   'US': 'United States',
 };
+
+/// Live egress regions reported by tunnel-core after connect
+/// (onAvailableEgressRegions). Empty until the first connect;
+/// the dropdown prefers this real list over the static one.
+List<String> livePsiRegions = [];
 
 /// Real bridge to ca.psiphon:psiphontunnel (Psiphon-Labs/psiphon-tunnel-core-Android-library)
 /// via MainActivity.kt's PsiphonBridge. This talks to Psiphon's actual, documented API
@@ -132,6 +147,7 @@ class PsiphonEngine {
   // v48: a verification already in flight (duplicate 'connected'
   // events must not run a second one concurrently and reset the timer).
   bool _verifying = false;
+  int _recheckFails = 0;
   // v1.0.3: one automatic re-dial for a first attempt that failed
   // before ever connecting. Psiphon server selection is per-dial, so
   // a fresh dial often succeeds where the first one failed — the user
@@ -388,6 +404,13 @@ class PsiphonEngine {
           });
         }
         break;
+      case 'regions':
+        final rs = (j['regions'] as List?)?.map((x) => '$x').toList() ?? [];
+        if (rs.isNotEmpty) {
+          livePsiRegions = rs;
+          log('Psiphon regions available: ${rs.join(', ')}');
+        }
+        break;
       case 'log':
         final msg = '${j['message']}';
         // v46: tunnel-core SOCKS warnings about clients probing UDP
@@ -402,7 +425,11 @@ class PsiphonEngine {
   HttpClient _client(Duration ct) {
     final c = HttpClient()..connectionTimeout = ct;
     final p = _s.httpPort;
-    if (p != null && p > 0) c.findProxy = (_) => 'PROXY 127.0.0.1:$p';
+    // v10.1.12: fail closed. With no known proxy port the old
+    // client went DIRECT, so verify/geo/ping measured the bare
+    // network and could show the real IP as the Psiphon exit.
+    // Port 9 (discard) makes the request fail instead.
+    c.findProxy = (_) => 'PROXY 127.0.0.1:${(p != null && p > 0) ? p : 9}';
     return c;
   }
 
@@ -614,6 +641,7 @@ class PsiphonEngine {
     }
     final p = await _ping();
     if (p > 0) {
+      _recheckFails = 0;
       _set(PsiphonState(
         phase: _s.phase,
         message: _s.message,
@@ -629,6 +657,15 @@ class PsiphonEngine {
         downTotal: _s.downTotal,
         upTotal: _s.upTotal,
       ));
+    } else {
+      // v10.1.12: a dead tunnel must not show Connected forever.
+      // Three failed rechecks (~60s) drop to Reconnecting.
+      _recheckFails++;
+      log('Psiphon recheck failed ($_recheckFails/3)');
+      if (_recheckFails >= 3) {
+        _recheckFails = 0;
+        _set(PsiphonState(phase: PsiphonPhase.connecting, message: 'Reconnecting', socksPort: _s.socksPort, httpPort: _s.httpPort));
+      }
     }
   }
 

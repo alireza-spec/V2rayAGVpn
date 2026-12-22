@@ -106,8 +106,10 @@ final List<ProviderDef> _fallbackProviders = [
   ProviderDef('fast', 'Fast', false, 24, [
     // v10.1.12: all 8 jetnox fallback sources removed on the
     // user's order after the 2026-12-22 health check found the
-    // host unreachable. Fast now relies on PROVIDER_FAST secret
-    // sources when set; with none, it simply has no configs.
+    // host unreachable. Replaced with the kahrobas sub the user
+    // supplied and ordered checked (200, 237 configs, sampled
+    // endpoints answering TLS on 2026-12-22).
+    _src('https://bot.kahrobas.shop/sub.txt'),
   ]),
   ProviderDef('update', 'Update', false, 6, [
     _src('https://yamyamproxyy.github.io/Yamyamproxy/data/sub.txt'),

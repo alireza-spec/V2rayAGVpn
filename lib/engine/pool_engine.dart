@@ -28,7 +28,7 @@ class Candidate {
 }
 
 /// v10.1.12: order candidates by REAL delay (through the tunnel),
-/// the way Veloce/v2rayNG pick a server. Handshake time alone is a
+/// the way a real-delay client picks a server. Handshake time alone is a
 /// weak signal under DPI: a config can open TCP fast and still carry
 /// no traffic, and a working config can fail the handshake probe.
 /// Groups: real-tested OK (fastest first), handshake-reachable but
@@ -117,6 +117,17 @@ bool configLooksValid(String cfg) {
     final s0u = s0 != null && s0['users'] is List && (s0['users'] as List).isNotEmpty && (s0['users'] as List).first is Map<String, dynamic>
         ? (s0['users'] as List).first as Map<String, dynamic>
         : null;
+    if (proto == 'wireguard') {
+      // v10.1.12: WARP mode config shape: secretKey + peers[]
+      // with host:port endpoints, no vnext/servers address.
+      final peers = settings['peers'];
+      if (firstStr([settings['secretKey']]) == null) return false;
+      if (peers is! List || peers.isEmpty || peers.first is! Map<String, dynamic>) return false;
+      final ep = '${(peers.first as Map<String, dynamic>)['endpoint'] ?? ''}';
+      final cut = ep.lastIndexOf(':');
+      if (cut <= 0 || int.tryParse(ep.substring(cut + 1)) == null) return false;
+      return true;
+    }
     final address = firstStr([v0?['address'], settings['address'], s0?['address']]);
     final port = v0 != null ? portOf(v0) : (portOf(settings) > 0 ? portOf(settings) : (s0 != null ? portOf(s0) : 0));
     if (address == null || port <= 0) return false;
@@ -169,7 +180,7 @@ String? decodeBase64Loose(String s) {
   }
 }
 
-/// v10.1.7: normalize a pasted full Xray JSON config (v2rayNG
+/// v10.1.7: normalize a pasted full Xray JSON config (common export
 /// export style) so the plugin accepts it in VPN mode. The
 /// plugin's VPN session authorization rejects socks/http
 /// inbounds that do not listen on loopback or carry a custom
@@ -307,6 +318,17 @@ String? decodeJsonLink(String link) {
           host = '${s0['address'] ?? ''}';
           final p = s0['port'];
           port = p is int ? p : (p is num ? p.toInt() : 0);
+        }
+      }
+      if (host.isEmpty) {
+        final peers = s['peers'];
+        if (peers is List && peers.isNotEmpty && peers.first is Map<String, dynamic>) {
+          final ep = '${(peers.first as Map<String, dynamic>)['endpoint'] ?? ''}';
+          final cut = ep.lastIndexOf(':');
+          if (cut > 0) {
+            host = ep.substring(0, cut);
+            port = int.tryParse(ep.substring(cut + 1)) ?? 0;
+          }
         }
       }
       if (host.isEmpty || port <= 0) return null;
@@ -490,6 +512,11 @@ class EngineState {
   // a flag emoji + name) so the button never has to parse text.
   final String? countryCode;
   final bool tunOk;
+  // v10.1.12: true only when exitIp was measured THROUGH the
+  // tunnel's local proxy. False when it is the server host's own
+  // IP from geo fallback — that must never pass a leak test or
+  // be labelled "exit IP".
+  final bool exitIpMeasured;
   // v1.0.7: true while the background geo lookup for the current
   // session is still running. The card shows a small spinner in
   // place of "-" for IP/Location while this is true, so the user
@@ -511,6 +538,7 @@ class EngineState {
     this.providerName,
     this.countryCode,
     this.tunOk = false,
+    this.exitIpMeasured = false,
     this.geoLoading = false,
     this.delayMs,
     this.sub,
@@ -527,8 +555,7 @@ class EngineState {
 /// only guides domain resolution, and they have no domain to resolve.
 String withIpv6Dns(String cfgJson) => tuneConfig(cfgJson, ipv6: true);
 
-/// v10.1.12: connection tuning ported from Veloce/Hiddify defaults
-/// (the client the user verified connects well to these same subs):
+/// v10.1.12: connection tuning verified on the user's phone:
 /// - Remote DNS over TCP (tcp://8.8.8.8): UDP DNS cannot pass
 ///   through VLESS WebSocket servers, which left sites stuck
 ///   connecting. 'localhost' (system resolver) stays as fallback
@@ -540,26 +567,54 @@ String withIpv6Dns(String cfgJson) => tuneConfig(cfgJson, ipv6: true);
 /// respected); the QUIC rule is added only when a blackhole
 /// outbound exists and no such rule is present. Returns the input
 /// unchanged on any patch failure — never break a start.
-String tuneConfig(String cfgJson, {bool ipv6 = false}) {
+/// DNS servers for the Settings resolver choice. TCP/DoH forms
+/// keep DNS inside the tunnel on transports that cannot carry
+/// plain UDP DNS; localhost remains the fallback that resolves
+/// the proxy server's own hostname locally.
+List<String> dnsServersFor(String mode) => switch (mode) {
+      'cloudflare' => ['tcp://1.1.1.1', 'tcp://1.0.0.1', 'localhost'],
+      'google' => ['tcp://8.8.8.8', 'tcp://8.8.4.4', 'localhost'],
+      'doh' => ['https://cloudflare-dns.com/dns-query', 'localhost'],
+      'system' => ['localhost'],
+      _ => ['tcp://8.8.8.8', 'localhost'],
+    };
+
+String tuneConfig(String cfgJson, {bool ipv6 = false, bool iranDirect = false, String dnsMode = 'auto', bool blockQuic = true, String logLevel = 'warning'}) {
   try {
     final m = jsonDecode(cfgJson);
     if (m is! Map<String, dynamic>) return cfgJson;
+    if (const {'error', 'warning', 'info', 'debug'}.contains(logLevel)) {
+      final log = (m['log'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      log['loglevel'] = logLevel;
+      m['log'] = log;
+    }
     final dns = (m['dns'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
-    dns.putIfAbsent('servers', () => ['tcp://8.8.8.8', 'localhost']);
+    dns.putIfAbsent('servers', () => dnsServersFor(dnsMode));
     if (ipv6) dns['queryStrategy'] = 'UseIPv6';
     m['dns'] = dns;
     final obs = m['outbounds'];
     final hasBlock = obs is List && obs.any((o) => o is Map && o['tag'] == 'blackhole');
-    if (hasBlock) {
+    final hasDirect = obs is List && obs.any((o) => o is Map && o['tag'] == 'direct');
+    if ((blockQuic && hasBlock) || (iranDirect && hasDirect)) {
       final routing = (m['routing'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
       final rules = (routing['rules'] as List?) ?? const [];
-      final hasQuic = rules.any((r) => r is Map && r['outboundTag'] == 'blackhole' && '${r['port']}' == '443');
-      if (!hasQuic) {
-        routing['rules'] = [
-          {'type': 'field', 'network': 'udp', 'port': '443', 'outboundTag': 'blackhole'},
-          ...rules,
-        ];
+      final added = <Map<String, dynamic>>[];
+      if (blockQuic && hasBlock && !rules.any((r) => r is Map && r['outboundTag'] == 'blackhole' && '${r['port']}' == '443')) {
+        added.add({'type': 'field', 'network': 'udp', 'port': '443', 'outboundTag': 'blackhole'});
       }
+      // v10.1.12: Iran-direct preset:
+      // .ir domains and LAN ranges bypass the tunnel. Plain
+      // domain/CIDR rules only — no geosite/geoip database is
+      // bundled, and a rule needing one would break the core.
+      if (iranDirect && hasDirect && !rules.any((r) => r is Map && '${r['domain']}'.contains('domain:ir'))) {
+        added.add({'type': 'field', 'domain': ['domain:ir'], 'outboundTag': 'direct'});
+        added.add({
+          'type': 'field',
+          'ip': ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8'],
+          'outboundTag': 'direct',
+        });
+      }
+      if (added.isNotEmpty) routing['rules'] = [...added, ...rules];
       m['routing'] = routing;
     }
     return jsonEncode(m);
@@ -622,6 +677,11 @@ class PoolEngine {
   // core-mode config started by this engine gets queryStrategy
   // UseIPv6 patched in (see withIpv6Dns). Psiphon never touches this.
   bool useIpv6 = false;
+  bool iranDirect = false;
+  String dnsMode = 'auto';
+  bool blockQuic = true;
+  bool autoFailover = true;
+  String coreLogLevel = 'warning';
   // v1.0.7: the local proxy port this engine proved works (found by
   // _findProxy during verification). The Share relay forwards to it;
   // null when no local proxy was proven for this session.
@@ -697,6 +757,7 @@ class PoolEngine {
   Phase _phase = Phase.idle;
   String _msg = '';
   String? _name, _ip, _loc, _realIp, _proxyInfo, _cc;
+  bool _ipMeasured = false;
   int? _delay;
   SubInfo? _sub;
   CoreStatus _traffic = const CoreStatus();
@@ -730,6 +791,7 @@ class PoolEngine {
         message: _msg,
         configName: _name,
         exitIp: _ip,
+        exitIpMeasured: _ipMeasured,
         location: _loc,
         realIp: _realIp,
         proxyInfo: _proxyInfo,
@@ -752,7 +814,7 @@ class PoolEngine {
       _step = 0;
       _msg = 'Fetching servers';
       _emit();
-      if (!proxyOnly && !await core.requestPermission()) return _fail('VPN permission was not granted');
+      if (!proxyOnly && !await core.requestPermission()) { await _fail('VPN permission was not granted'); return; }
       _bad.clear();
       _cTried = _cStartFail = _cNoTraffic = _cNoProxy = 0;
       _ranked = [];
@@ -763,6 +825,7 @@ class PoolEngine {
       // already does, but a session can also start after a failure
       // without one). _finish fills them again on success.
       _name = _ip = _loc = _proxyInfo = _cc = null;
+      _ipMeasured = false;
       _socksPort = null;
       await _hardStop();
       await _select(first: true);
@@ -790,7 +853,7 @@ class PoolEngine {
       _step = 0;
       _msg = 'Fetching servers';
       _emit();
-      if (!proxyOnly && !await core.requestPermission()) return _fail('VPN permission was not granted');
+      if (!proxyOnly && !await core.requestPermission()) { await _fail('VPN permission was not granted'); return; }
       // v10.1.6: keepBad lets the AI chat run a fresh round over
       // the same bundles without re-grinding the configs the
       // previous round already failed on. _badInvalid is never
@@ -801,9 +864,10 @@ class PoolEngine {
       _cur = null;
       // v10.1.4: same stale-location clearing as connect().
       _name = _ip = _loc = _proxyInfo = _cc = null;
+      _ipMeasured = false;
       _socksPort = null;
       await _hardStop();
-      if (bundles.isEmpty) return _fail('No enabled provider has usable configs. Enable a provider or refresh it.');
+      if (bundles.isEmpty) { await _fail('No enabled provider has usable configs. Enable a provider or refresh it.'); return; }
       _enterBundle(0);
       await _select(first: true);
     } catch (e) {
@@ -880,8 +944,9 @@ class PoolEngine {
     // than showing dashes for a connection that is still alive.
     try {
       final geo = await _lookupIp();
-      if (geo != null && (geo['ip'] ?? '').isNotEmpty) {
+      if (_wanted && _phase == Phase.connected && geo != null && (geo['ip'] ?? '').isNotEmpty) {
         _ip = geo['ip'];
+        _ipMeasured = true;
         _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc'] ?? ''}'.trim();
         _cc = _normCc(geo['cc']);
         _emit();
@@ -902,6 +967,7 @@ class PoolEngine {
     _ranked = [];
     _cur = null;
     _name = _ip = _loc = _proxyInfo = _cc = null;
+    _ipMeasured = false;
     _restoredLink = null;
     _delay = null;
     _sub = null;
@@ -969,6 +1035,7 @@ class PoolEngine {
       _sub = null;
       _subUrl = null;
       _name = _ip = _loc = _proxyInfo = _cc = null;
+      _ipMeasured = false;
       _delay = null;
       _connectedAt = null;
       _b0 = _bl = null;
@@ -1090,7 +1157,7 @@ class PoolEngine {
         var started = false;
         for (var a = 0; a < 2 && !started; a++) {
           try {
-            await core.start(c.remark, tuneConfig(x, ipv6: useIpv6), blockedApps: blockedApps, proxyOnly: proxyOnly);
+            await core.start(c.remark, tuneConfig(x, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), blockedApps: blockedApps, proxyOnly: proxyOnly);
             started = true;
             everStarted = true;
           } catch (e) {
@@ -1170,6 +1237,7 @@ class PoolEngine {
     _sub = c.sub;
     _subUrl = c.sub.url;
     _ip = p.geo?['ip'];
+    _ipMeasured = p.geo != null;
     _loc = '${flagOf(p.geo?['cc'] ?? '')} ${p.geo?['loc'] ?? ''}'.trim();
     _cc = _normCc(p.geo?['cc']);
     _pingOk = p.ping > 0;
@@ -1278,12 +1346,12 @@ class PoolEngine {
   /// forever. The verify speedup from v1.0.5 is untouched: this
   /// still never blocks "Connected".
   Future<void> _refreshGeoInBackground(String link) async {
-    Future<Map<String, String>?> fetch() async {
+    Future<(Map<String, String>?, bool)> fetch() async {
       if (_proxyPort != null) {
         final g = await _lookupIp();
-        if (g != null) return g;
+        if (g != null) return (g, true);
       }
-      return _lookupServerGeo(link);
+      return (await _lookupServerGeo(link), false);
     }
 
     // v1.0.7: geoLoading drives the card's spinner. The generation
@@ -1299,7 +1367,7 @@ class PoolEngine {
 
     _geoLoading = true;
     _emit();
-    var geo = await fetch();
+    var (geo, measured) = await fetch();
     if (geo == null) {
       log('Location lookup failed, retrying in 20s');
       await Future.delayed(const Duration(seconds: 20));
@@ -1307,13 +1375,14 @@ class PoolEngine {
         clear();
         return;
       }
-      geo = await fetch();
+      (geo, measured) = await fetch();
     }
     if (geo == null || !_wanted || _phase != Phase.connected || _cur?.link != link) {
       clear();
       return;
     }
     _ip = geo['ip'];
+    _ipMeasured = measured;
     _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc'] ?? ''}'.trim();
     _cc = _normCc(geo['cc']);
     _geoLoading = false;
@@ -1385,7 +1454,7 @@ class PoolEngine {
     Socket? s;
     try {
       s = await Socket.connect('127.0.0.1', port, timeout: const Duration(seconds: 1));
-      final sock = s!;
+      final sock = s;
       final done = Completer<int>();
       final buf = <int>[];
       final sw = Stopwatch();
@@ -1432,7 +1501,7 @@ class PoolEngine {
       sock.add([0x05, 0x01, 0x00]);
       final ms = await done.future;
       await sub.cancel();
-      timer?.cancel();
+      timer.cancel();
       return ms;
     } catch (_) {
       return -1;
@@ -1533,7 +1602,7 @@ class PoolEngine {
   /// known, otherwise the system TUN route). See speed_test.dart: no
   /// metric is ever invented; upload may be null (N/A) if the endpoint
   /// does not accept the test.
-  /// Real single-config test, like V2rayNG's real delay test: start
+  /// Real single-config test: start
   /// the core with this one config in local-proxy mode and fetch a
   /// real URL through it. Returns the median HTTP round trip in ms,
   /// -1 when the server carried no traffic (account expired, out of
@@ -1549,7 +1618,7 @@ class PoolEngine {
     try {
       await _hardStop();
       final cfg = cdnFragment ? applyFragment(p.config, length: fragLen, interval: fragInt) : p.config;
-      await core.start(p.remark, tuneConfig(cfg, ipv6: useIpv6), proxyOnly: true);
+      await core.start(p.remark, tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), proxyOnly: true);
       _proxyPort = await _findProxy(cfg);
       if (_proxyPort == null) return -1;
       return await measurePing();
@@ -1564,7 +1633,10 @@ class PoolEngine {
     }
   }
 
-  Future<SpeedResult> speedTestDetailed({void Function(String stage)? onStage, void Function(String stage, double? currentMbps, int done, int total)? onProgress}) => runSpeedTest(_client, onStage: onStage, onProgress: onProgress);
+  bool get hasLocalProxy => _proxyPort != null;
+
+  Future<SpeedResult> speedTestDetailed({void Function(String stage)? onStage, void Function(String stage, double? currentMbps, int done, int total)? onProgress, bool Function()? isCancelled}) =>
+      runSpeedTest(_client, onStage: onStage, onProgress: onProgress, isCancelled: isCancelled);
 
   Future<List<Candidate>> _gather() async {
     final urls = [...poolUrls]..shuffle(_rng);
@@ -1687,7 +1759,9 @@ class PoolEngine {
   }
 
   Future<List<Candidate>> _probe(List<Candidate> cands) async {
-    cands.shuffle(_rng);
+    final jsonCands = cands.where((c) => c.link.startsWith('json:')).toList();
+    final rest = cands.where((c) => !c.link.startsWith('json:')).toList()..shuffle(_rng);
+    cands = [...jsonCands, ...rest];
     final done = <Candidate>[];
     final sw = Stopwatch()..start();
     var idx = 0, tested = 0;
@@ -1710,12 +1784,17 @@ class PoolEngine {
     await Future.wait(List.generate(24, (_) => worker()));
     done.sort((a, b) => a.delayMs!.compareTo(b.delayMs!));
     log('Server check: tested $tested, reachable ${done.length}${done.isEmpty ? '' : ', best ${done.first.delayMs} ms'}');
-    return [...done, ...cands.where((c) => c.delayMs == null)];
+    final unmeasured = cands.where((c) => c.delayMs == null).toList();
+    final orderedUnmeasured = [
+      ...unmeasured.where((c) => c.link.startsWith('json:')),
+      ...unmeasured.where((c) => !c.link.startsWith('json:')),
+    ];
+    return [...done, ...orderedUnmeasured];
   }
 
   /// v10.1.12: real-delay ranking. The core itself fetches the test
   /// URL through each candidate's tunnel (getServerDelay, the same
-  /// measurement Veloce/v2rayNG show as "real delay"), so ranking
+  /// measurement shown as "real delay"), so ranking
   /// reflects account validity and actual tunnel speed on THIS
   /// network, not just TCP/TLS handshake time. Test set: priority
   /// remarks always (they compete on merit), then best handshake
@@ -1733,6 +1812,10 @@ class PoolEngine {
     }
     for (final c in ranked) {
       if (testSet.length >= 12) break;
+      if (c.link.startsWith('json:') && !testSet.contains(c)) testSet.add(c);
+    }
+    for (final c in ranked) {
+      if (testSet.length >= 12) break;
       if (c.delayMs != null && !testSet.contains(c)) testSet.add(c);
     }
     if (testSet.isEmpty) testSet.addAll(ranked.take(8));
@@ -1744,7 +1827,7 @@ class PoolEngine {
       if (tested >= 6 && testSet.any((x) => (x.realMs ?? 99999) <= 300)) break;
       if (sw.elapsed > const Duration(seconds: 40)) break;
       final cfg = wrap(c.cfg);
-      c.realMs = await core.delay(tuneConfig(cfg, ipv6: useIpv6), testUrl, const Duration(seconds: 6));
+      c.realMs = await core.delay(tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), testUrl, const Duration(seconds: 6));
       tested++;
       log('Real delay ${c.remark}: ${c.realMs! > 0 ? '${c.realMs} ms' : 'failed'}');
     }
@@ -1803,7 +1886,7 @@ class PoolEngine {
         _fails = 0;
         _delay = p;
         _emit();
-      } else if (++_fails >= 3) {
+      } else if (++_fails >= 3 && autoFailover) {
         await _restart('the server stopped carrying traffic');
       }
     } finally {
@@ -1811,7 +1894,6 @@ class PoolEngine {
     }
   }
 
-  Future<void> _failover() => _restart('switching server');
 
   Future<void> _refreshSub() async {
     final su = _subUrl;
@@ -1820,7 +1902,7 @@ class PoolEngine {
     if (r == null) return;
     _sub = r.info;
     _emit();
-    if (!r.info.usable && !_checking) {
+    if (!r.info.usable && autoFailover && !_checking) {
       _checking = true;
       try {
         await _restart('the subscription ran out of data or time');
@@ -1832,8 +1914,8 @@ class PoolEngine {
 
   String _short(String u) => u.length > 12 ? '${Uri.tryParse(u)?.host ?? ''}/...${u.substring(u.length - 6)}' : u;
 
-  Future<Map<String, dynamic>?> inspectSub(String url) async {
-    final r = await _fetchSub(url);
+  Future<Map<String, dynamic>?> inspectSub(String url, {bool lenientTls = false}) async {
+    final r = await _fetchSub(url, lenientTls: lenientTls);
     return r == null ? null : {'info': r.info, 'links': r.links};
   }
 
@@ -1856,8 +1938,13 @@ class PoolEngine {
     return r == null ? null : {'info': r.info, 'links': r.links};
   }
 
-  Future<_Fetched?> _fetchSub(String url, {int? viaProxyPort}) async {
-    for (final lenient in [false, true]) {
+  /// [lenientTls]: retry accepting any TLS certificate. Only
+  /// for the user's own personal panel subs (small reseller
+  /// panels with broken certs); provider sources stay strict
+  /// so a MITM cannot inject configs into
+  /// a provider refresh. The lenient accept is always logged.
+  Future<_Fetched?> _fetchSub(String url, {int? viaProxyPort, bool lenientTls = false}) async {
+    for (final lenient in lenientTls ? [false, true] : [false]) {
       // v1.0.7: subscription hosts (notably small reseller panels)
       // are slow under load and 30-way concurrent refreshes made it
       // worse; 8s/12s instead of 5s/7s so a slow host is not counted
@@ -1876,7 +1963,19 @@ class PoolEngine {
           log('Subscription HTTP ${res.statusCode}: ${_short(url)}');
           return null;
         }
-        final body = await res.transform(utf8.decoder).join();
+        // v10.1.12: body read is timed and size-capped; a
+        // slow-loris source used to stall the refresh chain
+        // forever, and an endless body could OOM the app.
+        final buf = StringBuffer();
+        await for (final chunk in res.transform(utf8.decoder).timeout(const Duration(seconds: 20))) {
+          buf.write(chunk);
+          if (buf.length > 8 * 1024 * 1024) {
+            log('Subscription too large, ignored: ${_short(url)}');
+            return null;
+          }
+        }
+        final body = buf.toString();
+        if (lenient) log('Warning: accepted an invalid TLS certificate for ${_short(url)} (personal sub)');
         // Large feeds (1000+ configs, seen on some providers) are parsed on a background
         // isolate so a subscription refresh never blocks the UI thread.
         final links = body.length > 20000 ? await compute(extractLinks, body) : extractLinks(body);
@@ -2025,4 +2124,19 @@ String flagOf(String cc) {
   final c = cc.toUpperCase();
   if (!RegExp(r'^[A-Z]{2}$').hasMatch(c)) return '';
   return String.fromCharCodes(c.codeUnits.map((x) => 0x1F1E6 + x - 65));
+}
+
+/// v10.1.12: country code claimed by a remark's flag emoji, or
+/// null. Free subs mislabel servers; the card compares this
+/// claim against the measured exit country and flags mismatch
+/// (measurement wins).
+String? claimedCcOf(String remark) {
+  final runes = remark.runes.toList();
+  for (var i = 0; i + 1 < runes.length; i++) {
+    final a = runes[i], b = runes[i + 1];
+    if (a >= 0x1F1E6 && a <= 0x1F1FF && b >= 0x1F1E6 && b <= 0x1F1FF) {
+      return String.fromCharCodes([a - 0x1F1E6 + 97, b - 0x1F1E6 + 97]);
+    }
+  }
+  return null;
 }

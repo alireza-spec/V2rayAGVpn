@@ -70,7 +70,7 @@ bool isTlsLink(String l) {
   }
 }
 
-/// TLS-hello fragmentation, the way MahsaNG / v2rayNG do it: a "freedom" outbound that
+/// TLS-hello fragmentation: a "freedom" outbound that
 /// cuts the first TLS packet into pieces, and the proxy outbound dials through it.
 String applyFragment(String cfg, {String length = '100-200', String interval = '10-20'}) {
   try {
