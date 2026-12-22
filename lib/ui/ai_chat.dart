@@ -536,6 +536,7 @@ _Action? _actionFor(Store s, String q) {
       q.contains('وصل نشو') ||
       RegExp(r"\b(don't|do not|never) connect\b").hasMatch(low);
   if (negated) return null;
+  if (RegExp(r'قطع نکن').hasMatch(q) || RegExp(r"\b(don't|do not|never) disconnect\b").hasMatch(low)) return null;
   // A strong command verb overrides info words:
   // «چرا وصل نمیشه؟ به آمریکا وصل کن» is a command.
   final isInfo = (isInfoQuestion(q) && !strongConnect) ||
@@ -563,7 +564,7 @@ _Action? _actionFor(Store s, String q) {
   // Without a country ("به سایفون وصل کن"), Psiphon to the
   // configured region (or any region when that is empty).
   if (psiWord && wantsConnect) {
-    return _Action(_ActionKind.psiphon, country: code ?? s.psiCountry);
+    return _Action(_ActionKind.psiphon, country: (code != null && psiCountries.containsKey(code.toUpperCase())) ? code.toUpperCase() : s.psiCountry);
   }
   // "قطع کن و به X وصل کن": one sequence, not just a
   // disconnect — the connect below carries disconnectFirst.
@@ -576,6 +577,7 @@ _Action? _actionFor(Store s, String q) {
     'cdn': ['سی‌دی‌ان', 'cdn'],
     'personal': ['شخصی', 'personal'],
     'psiphon': ['سایفون', 'psiphon'],
+    'warp': ['وارپ', 'warp'],
   };
   final hasModeVerb = q.contains('بذار') ||
       q.contains('تغییر بده') ||

@@ -817,3 +817,64 @@ class _LeakState extends State<LeakTestPage> {
     );
   }
 }
+
+/// TCP port checker: real socket connects with timing.
+class PortCheckPage extends StatefulWidget {
+  const PortCheckPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<PortCheckPage> createState() => _PortCheckState();
+}
+
+class _PortCheckState extends State<PortCheckPage> {
+  final hostCtl = TextEditingController(text: '1.1.1.1');
+  final portsCtl = TextEditingController(text: '443, 80, 53, 853, 8443, 2408');
+  final results = <int, int>{};
+  bool busy = false;
+
+  Future<void> _run() async {
+    final host = hostCtl.text.trim();
+    final ports = portsCtl.text.split(RegExp(r'[^0-9]+')).map(int.tryParse).whereType<int>().where((p) => p > 0 && p < 65536).take(32).toList();
+    if (host.isEmpty || ports.isEmpty || busy) return;
+    setState(() { busy = true; results.clear(); });
+    await Future.wait(ports.map((port) async {
+      final sw = Stopwatch()..start();
+      try {
+        final sock = await Socket.connect(host, port, timeout: const Duration(seconds: 4));
+        sock.destroy();
+        if (mounted) setState(() => results[port] = sw.elapsedMilliseconds);
+      } catch (_) {
+        if (mounted) setState(() => results[port] = -1);
+      }
+    }));
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  void dispose() { hostCtl.dispose(); portsCtl.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.s;
+    final ports = results.keys.toList()..sort();
+    return Scaffold(
+      appBar: AppBar(title: Text(s.t('portcheck'))),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Text(s.t('portcheck_d'), style: const TextStyle(color: Colors.grey)),
+        const SizedBox(height: 12),
+        TextField(controller: hostCtl, decoration: InputDecoration(labelText: s.t('host'))),
+        const SizedBox(height: 8),
+        TextField(controller: portsCtl, decoration: InputDecoration(labelText: s.t('ports'))),
+        const SizedBox(height: 12),
+        FilledButton.icon(onPressed: busy ? null : _run, icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.radar), label: Text(s.t('check'))),
+        const SizedBox(height: 12),
+        for (final port in ports)
+          Card(child: ListTile(
+            leading: Icon(results[port]! >= 0 ? Icons.check_circle : Icons.cancel, color: results[port]! >= 0 ? Colors.green : Colors.red),
+            title: Text('$port'),
+            trailing: Text(results[port]! >= 0 ? '${s.t('open')} · ${results[port]} ms' : s.t('closed')),
+          )),
+      ]),
+    );
+  }
+}

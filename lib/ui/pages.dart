@@ -22,6 +22,38 @@ import 'speed_page.dart';
 
 const kTelegram = 'https://t.me/V2rayAG';
 
+final _logoBytes = base64Decode(kLogoB64);
+
+/// Real flag rendering (sprite) in a rounded chip — replaces
+/// old-style emoji flags in pickers and lists.
+class FlagChip extends StatelessWidget {
+  const FlagChip(this.code, {super.key, this.width = 30});
+  final String code;
+  final double width;
+  @override
+  Widget build(BuildContext context) => Container(
+        width: width,
+        height: width * 0.68,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: Theme.of(context).colorScheme.onSurface.withOpacity(.18)),
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(.18), blurRadius: 4, offset: const Offset(0, 1))],
+        ),
+        child: ClipRRect(borderRadius: BorderRadius.circular(4), child: FlagSprite(code: code.toLowerCase())),
+      );
+}
+
+/// Glass surface: translucent, soft border, gentle shadow.
+BoxDecoration glassDecoration(BuildContext context, {double radius = 20, Color? tint}) {
+  final cs = Theme.of(context).colorScheme;
+  return BoxDecoration(
+    color: (tint ?? cs.surface).withOpacity(.72),
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: cs.onSurface.withOpacity(.10)),
+    boxShadow: [BoxShadow(color: Colors.black.withOpacity(.14), blurRadius: 14, offset: const Offset(0, 4))],
+  );
+}
+
 String fmtBytes(num b) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   var i = 0;
@@ -145,7 +177,7 @@ class Shell extends StatelessWidget {
           return Scaffold(
             appBar: AppBar(
               title: Row(children: [
-                ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.memory(base64Decode(kLogoB64), width: 32, height: 32)),
+                ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.memory(_logoBytes, width: 32, height: 32)),
                 const SizedBox(width: 10),
                 const Text('V2rayAG', style: TextStyle(fontWeight: FontWeight.w800)),
               ]),
@@ -218,7 +250,7 @@ class Shell extends StatelessWidget {
                         decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [accent.withOpacity(.3), Colors.transparent])),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Row(children: [
-                            ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.memory(base64Decode(kLogoB64), width: 52, height: 52)),
+                            ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.memory(_logoBytes, width: 52, height: 52)),
                             const SizedBox(width: 12),
                             const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                               Text('V2rayAG', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 21)),
@@ -353,13 +385,21 @@ class Shell extends StatelessWidget {
                 ),
               ),
             ),
-            body: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 320),
-              transitionBuilder: (child, anim) => FadeTransition(
-                opacity: anim,
-                child: SlideTransition(position: Tween(begin: const Offset(0, .015), end: Offset.zero).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)), child: child),
+            body: Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Theme.of(ctx).colorScheme.primary.withOpacity(.10),
+                    Theme.of(ctx).scaffoldBackgroundColor,
+                    Theme.of(ctx).colorScheme.primary.withOpacity(.05),
+                  ],
+                ),
               ),
-              child: KeyedSubtree(key: ValueKey(s.tab), child: pages[s.tab]),
+              // IndexedStack preserves each tab's state (search,
+              // scroll, expansion) across switches.
+              child: IndexedStack(index: s.tab, children: pages),
             ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: s.tab,
@@ -1046,9 +1086,9 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                 value: (country.isEmpty || psiCountries.containsKey(country)) ? country : '',
                 isExpanded: true,
                 items: [
-                  DropdownMenuItem(value: '', child: Text('🌍 ${s.t('all_regions')}')),
+                  DropdownMenuItem(value: '', child: Row(children: [const Icon(Icons.public, size: 20), const SizedBox(width: 10), Text(s.t('all_regions'))])),
                   for (final code in (livePsiRegions.isEmpty ? psiCountries.keys.toList() : livePsiRegions.where(psiCountries.containsKey).toList()))
-                    DropdownMenuItem(value: code, child: Text('${flagOf(code)} ${psiCountries[code]}')),
+                    DropdownMenuItem(value: code, child: Row(children: [FlagChip(code), const SizedBox(width: 10), Text(psiCountries[code]!)])),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => country = v);
@@ -1632,7 +1672,7 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
           tooltip: s.t('test'),
           onPressed: () => s.testPings([l]),
         ),
-        IconButton(icon: const Icon(Icons.play_circle_outline), onPressed: () => s.connectLink(l)),
+        IconButton(icon: const Icon(Icons.play_circle_outline), onPressed: () => s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub)),
         PopupMenuButton<String>(
           onSelected: (v) async {
             if (v == 'copy') copyText(ctx, s, l);
@@ -2049,7 +2089,7 @@ class SubsPage extends StatelessWidget {
     final i = s.subInfo[u];
     final links = s.subLinks[u] ?? [];
     final host = s.subNames[u] ?? Uri.tryParse(u)?.host ?? u;
-    final used = s.activeSub == u && s.single == null && s.mode == 'personal';
+    final used = s.activeSub == u && s.mode == 'personal';
     // v10.1.9: two compact rows instead of a wrapping pile.
     Widget act(IconData ic, String t, VoidCallback f) => Expanded(
           child: OutlinedButton.icon(
@@ -2504,6 +2544,10 @@ class _ToolsState extends State<ToolsPage> {
         OutlinedButton.icon(icon: const Icon(Icons.language_outlined), label: Text(s.t('domaincheck')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DomainCheckPage(s)))),
         const SizedBox(height: 8),
         OutlinedButton.icon(icon: const Icon(Icons.swap_horiz_outlined), label: Text(s.t('vlessmod')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => VlessModifierPage(s)))),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(icon: const Icon(Icons.radar_outlined), label: Text(s.t('portcheck')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PortCheckPage(s)))),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(icon: const Icon(Icons.share_outlined), label: Text(s.t('share')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ShareVpnPage(s)))),
       ]),
       _section(context, s, Icons.code_outlined, s.t('cat_codec'), s.t('cat_codec_d'), [
         OutlinedButton.icon(icon: const Icon(Icons.code_outlined), label: Text(s.t('cat_codec')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CodecPage(s)))),
@@ -2926,7 +2970,7 @@ class _SettingsState extends State<SettingsPage> {
         title: s.t('cat_appearance'),
         desc: s.t('cat_appearance_d'),
         keywords: 'language theme accent color appearance زبان پوسته رنگ',
-        expanded: true,
+        
         children: [
           _label(s.t('language')),
           _chips(
@@ -2991,7 +3035,7 @@ class _SettingsState extends State<SettingsPage> {
         title: s.t('cat_connection'),
         desc: s.t('cat_connection_d'),
         keywords: 'mode vpn proxy apps bypass strict failover حالت پروکسی برنامه',
-        expanded: true,
+        
         children: [
           _label(s.t('defaultmode'), s.t('defaultmode_d')),
           _chips(
