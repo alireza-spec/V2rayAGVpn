@@ -3,7 +3,7 @@ import 'package:v2rayag/app/store.dart';
 
 void main() {
   test('newer tag is an update (semver, minor bump included)', () {
-    expect(updateAvailableFor('v10.1.18', '10112'), true);
+    expect(updateAvailableFor('v10.1.19', '10112'), true);
     // The old digit-strip comparison missed this: 1020 < 10112.
     expect(updateAvailableFor('v10.2.0', '10112'), true);
     expect(updateAvailableFor('v11.0.0', '10112'), true);
