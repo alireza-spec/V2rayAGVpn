@@ -34,6 +34,29 @@ class Native {
     }
   }
 
+  /// Ongoing live-traffic notification (own id/channel, distinct
+  /// from the flutter_vless foreground-service notification).
+  /// Updating the same id replaces the text in place.
+  static Future<bool> trafficNotification(String title, String text) async {
+    try {
+      return await _c.invokeMethod<bool>('trafficNotification', {
+            'title': title,
+            'text': text,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> cancelTrafficNotification() async {
+    try {
+      return await _c.invokeMethod<bool>('cancelTrafficNotification') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> openUrl(String url) async {
     try {
       return await _c.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
@@ -94,7 +117,12 @@ class Native {
       final r = await _c.invokeMethod<List<dynamic>>('apps') ?? [];
       return r.map((e) {
         final m = Map<String, dynamic>.from(e as Map);
-        return AppInfo('${m['pkg']}', '${m['name']}', m['system'] == true, m['icon'] as Uint8List);
+        return AppInfo(
+          '${m['pkg']}',
+          '${m['name']}',
+          m['system'] == true,
+          m['icon'] as Uint8List,
+        );
       }).toList();
     } catch (_) {
       return [];

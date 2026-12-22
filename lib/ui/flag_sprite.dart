@@ -28,6 +28,77 @@ Future<ui.Image> _loadSprite() {
   return created;
 }
 
+/// Country codes drawn as vectors instead of from the sprite.
+/// The sprite cells are 160 px; the connected button is 176
+/// logical px (over 500 physical px on a typical phone), so a
+/// sprite flag upscales ~3x and looks pixelated (the US flag
+/// was the reported case). These flags are simple geometry —
+/// stripes, crosses, discs, stars — so they are painted at
+/// full resolution and stay sharp at any size. Anything not
+/// listed here (emblems, coats of arms) keeps the sprite,
+/// drawn with high filter quality so the upscale is smooth
+/// rather than blocky.
+const vectorFlagCodes = <String>{
+  'us',
+  'de',
+  'fr',
+  'it',
+  'nl',
+  'be',
+  'ru',
+  'ua',
+  'tr',
+  'jp',
+  'ae',
+  'kw',
+  'fi',
+  'se',
+  'no',
+  'dk',
+  'is',
+  'ch',
+  'at',
+  'pl',
+  'cz',
+  'hu',
+  'ro',
+  'bg',
+  'ee',
+  'lv',
+  'lt',
+  'gr',
+  'ie',
+  'lu',
+  'id',
+  'th',
+  'vn',
+  'cn',
+  'il',
+  'sg',
+  'am',
+  'az',
+  'cl',
+  'co',
+  'pe',
+  'ng',
+  'gh',
+  'sn',
+  'ml',
+  'gn',
+  'ci',
+  'cm',
+  'td',
+  'mg',
+  'mu',
+  'sc',
+  'bd',
+  'mm',
+  'la',
+  'kr',
+};
+
+bool hasVectorFlag(String code) => vectorFlagCodes.contains(code.toLowerCase());
+
 /// One country's flag from the sprite, drawn to cover a square
 /// (the button circle) like CSS object-fit: cover — centered,
 /// except hoist-band flags (UAE) which align left so the band
@@ -40,15 +111,23 @@ class FlagSprite extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (hasVectorFlag(code)) {
+      return SizedBox.expand(
+        child: CustomPaint(painter: _VectorFlagPainter(code.toLowerCase())),
+      );
+    }
     final info = flagSpriteIndex[code];
     if (info == null) {
       return Center(
-        child: Text(code.toUpperCase(),
-            style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-                fontSize: 28,
-                letterSpacing: 2)),
+        child: Text(
+          code.toUpperCase(),
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w800,
+            fontSize: 28,
+            letterSpacing: 2,
+          ),
+        ),
       );
     }
     return FutureBuilder<ui.Image>(
@@ -62,7 +141,13 @@ class FlagSprite extends StatelessWidget {
         // stayed plain green forever even with a known country.
         // SizedBox.expand gives it the button's full size.
         return SizedBox.expand(
-          child: CustomPaint(painter: _FlagPainter(img, info, flagSpriteLeftAligned.contains(code))),
+          child: CustomPaint(
+            painter: _FlagPainter(
+              img,
+              info,
+              flagSpriteLeftAligned.contains(code),
+            ),
+          ),
         );
       },
     );
@@ -85,18 +170,527 @@ class _FlagPainter extends CustomPainter {
     final w = info.aspect >= 1 ? cell : cell * info.aspect;
     final h = info.aspect >= 1 ? cell / info.aspect : cell;
     final src = Rect.fromLTWH(
-        col * cell + (cell - w) / 2, row * cell + (cell - h) / 2, w, h);
+      col * cell + (cell - w) / 2,
+      row * cell + (cell - h) / 2,
+      w,
+      h,
+    );
     final scale = math.max(size.width / w, size.height / h);
     final dw = w * scale;
     final dh = h * scale;
     final dx = leftAlign ? 0.0 : (size.width - dw) / 2;
     final dy = (size.height - dh) / 2;
-    canvas.drawImageRect(image, src, Rect.fromLTWH(dx, dy, dw, dh), Paint());
+    canvas.drawImageRect(
+      image,
+      src,
+      Rect.fromLTWH(dx, dy, dw, dh),
+      // The cell is 160 px and the button is far larger on a
+      // real phone: high filter quality makes the upscale a
+      // smooth bicubic instead of visible blocks.
+      Paint()
+        ..filterQuality = FilterQuality.high
+        ..isAntiAlias = true,
+    );
   }
 
   @override
   bool shouldRepaint(covariant _FlagPainter o) =>
       o.image != image || o.info != info || o.leftAlign != leftAlign;
+}
+
+// ----------------------------------------------------------------
+// Vector flags. Each painter draws inside a flag rect of the
+// flag's natural aspect, cover-fitted to the square exactly like
+// the sprite path, so swapping sprite <-> vector never changes
+// the framing. Colours are the flags' standard shades.
+
+Color _c(int v) => Color(v);
+
+class _VectorFlagPainter extends CustomPainter {
+  _VectorFlagPainter(this.code);
+  final String code;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final aspect = _flagAspect(code);
+    final scale = math.max(size.width / aspect, size.height);
+    final w = aspect * scale;
+    final h = scale;
+    final leftAlign = flagSpriteLeftAligned.contains(code);
+    final dx = leftAlign ? 0.0 : (size.width - w) / 2;
+    final dy = (size.height - h) / 2;
+    canvas.save();
+    canvas.translate(dx, dy);
+    canvas.clipRect(Rect.fromLTWH(0, 0, w, h));
+    _paintFlag(canvas, code, w, h);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _VectorFlagPainter o) => o.code != code;
+}
+
+double _flagAspect(String code) => switch (code) {
+  'us' => 1.9,
+  'ch' => 1.0,
+  'np' => 0.82,
+  'qa' => 2.55,
+  'gb' => 2.0,
+  _ => 1.5,
+};
+
+void _rect(Canvas cv, double x, double y, double w, double h, Color c) =>
+    cv.drawRect(Rect.fromLTWH(x, y, w, h), Paint()..color = c);
+
+/// Horizontal bands with relative weights (equal when omitted).
+void _bands(
+  Canvas cv,
+  double w,
+  double h,
+  List<Color> cols, [
+  List<double>? weights,
+]) {
+  final ws = weights ?? List.filled(cols.length, 1.0);
+  final total = ws.fold(0.0, (a, b) => a + b);
+  var y = 0.0;
+  for (var i = 0; i < cols.length; i++) {
+    final bh = h * ws[i] / total;
+    _rect(cv, 0, y, w, bh + 1, cols[i]);
+    y += bh;
+  }
+}
+
+/// Vertical bands with relative weights (equal when omitted).
+void _vBands(
+  Canvas cv,
+  double w,
+  double h,
+  List<Color> cols, [
+  List<double>? weights,
+]) {
+  final ws = weights ?? List.filled(cols.length, 1.0);
+  final total = ws.fold(0.0, (a, b) => a + b);
+  var x = 0.0;
+  for (var i = 0; i < cols.length; i++) {
+    final bw = w * ws[i] / total;
+    _rect(cv, x, 0, bw + 1, h, cols[i]);
+    x += bw;
+  }
+}
+
+void _disc(Canvas cv, Offset c, double r, Color col) =>
+    cv.drawCircle(c, r, Paint()..color = col);
+
+/// Five-pointed star, one point up.
+void _star(
+  Canvas cv,
+  Offset c,
+  double r,
+  Color col, {
+  double rot = 0,
+  int points = 5,
+}) {
+  final path = Path();
+  for (var i = 0; i < points * 2; i++) {
+    final rad = i.isEven ? r : r * (points == 5 ? 0.382 : 0.62);
+    final a = -math.pi / 2 + rot + i * math.pi / points;
+    final p = Offset(c.dx + rad * math.cos(a), c.dy + rad * math.sin(a));
+    i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
+  }
+  path.close();
+  cv.drawPath(path, Paint()..color = col);
+}
+
+/// Crescent opening right, optionally with a star in the opening.
+void _crescent(
+  Canvas cv,
+  Offset c,
+  double r,
+  Color col, {
+  bool star = false,
+  int starPoints = 5,
+}) {
+  // Punch the offset disc with the background colour is not
+  // possible (unknown under it), so cut it with saveLayer.
+  cv.saveLayer(Rect.fromCircle(center: c, radius: r * 1.6), Paint());
+  _disc(cv, c, r, col);
+  cv.drawCircle(
+    Offset(c.dx + r * 0.38, c.dy),
+    r * 0.8,
+    Paint()..blendMode = BlendMode.clear,
+  );
+  cv.restore();
+  if (star) {
+    // One point aimed back into the crescent opening (left).
+    _star(
+      cv,
+      Offset(c.dx + r * 1.05, c.dy),
+      r * 0.42,
+      col,
+      rot: math.pi * 1.5,
+      points: starPoints,
+    );
+  }
+}
+
+/// Nordic cross: [field], optional [border] under [cross].
+void _nordic(
+  Canvas cv,
+  double w,
+  double h,
+  Color field,
+  Color cross, {
+  Color? border,
+}) {
+  _rect(cv, 0, 0, w, h, field);
+  final cx = w * 0.34;
+  if (border != null) {
+    _rect(cv, cx - h * 0.14, 0, h * 0.28, h, border);
+    _rect(cv, 0, h / 2 - h * 0.14, w, h * 0.28, border);
+  }
+  final t = border == null ? h * 0.16 : h * 0.11;
+  _rect(cv, cx - t / 2, 0, t, h, cross);
+  _rect(cv, 0, h / 2 - t / 2, w, t, cross);
+}
+
+void _paintFlag(Canvas cv, String code, double w, double h) {
+  final white = _c(0xFFFFFFFF);
+  switch (code) {
+    case 'us':
+      final red = _c(0xFFB22234), blue = _c(0xFF3C3B6E);
+      for (var i = 0; i < 13; i++) {
+        _rect(cv, 0, h * i / 13, w, h / 13 + 1, i.isEven ? red : white);
+      }
+      final cw = w * 0.4, ch = h * 7 / 13;
+      _rect(cv, 0, 0, cw, ch, blue);
+      // 50 stars: 9 rows alternating 6 and 5.
+      final sr = h * 0.0308;
+      for (var row = 0; row < 9; row++) {
+        final n = row.isEven ? 6 : 5;
+        for (var i = 0; i < n; i++) {
+          final x = cw * (row.isEven ? (i + 0.5) / 6 : (i + 1) / 6);
+          final y = ch * (row + 0.5) / 9;
+          _star(cv, Offset(x, y), sr, white);
+        }
+      }
+    case 'de':
+      _bands(cv, w, h, [_c(0xFF000000), _c(0xFFDD0000), _c(0xFFFFCC00)]);
+    case 'at':
+      _bands(cv, w, h, [_c(0xFFED2939), white, _c(0xFFED2939)]);
+    case 'nl':
+      _bands(cv, w, h, [_c(0xFFAE1C28), white, _c(0xFF21468B)]);
+    case 'lu':
+      _bands(cv, w, h, [_c(0xFFEF3340), white, _c(0xFF00A2E1)]);
+    case 'ru':
+      _bands(cv, w, h, [white, _c(0xFF0039A6), _c(0xFFD52B1E)]);
+    case 'ua':
+      _bands(cv, w, h, [_c(0xFF005BBB), _c(0xFFFFD500)]);
+    case 'pl':
+      _bands(cv, w, h, [white, _c(0xFFDC143C)]);
+    case 'id':
+      _bands(cv, w, h, [_c(0xFFE70011), white]);
+    case 'hu':
+      _bands(cv, w, h, [_c(0xFFCE2939), white, _c(0xFF477050)]);
+    case 'bg':
+      _bands(cv, w, h, [white, _c(0xFF00966E), _c(0xFFD62612)]);
+    case 'ee':
+      _bands(cv, w, h, [_c(0xFF0072CE), _c(0xFF000000), white]);
+    case 'lt':
+      _bands(cv, w, h, [_c(0xFFFDB913), _c(0xFF006A44), _c(0xFFC1272D)]);
+    case 'lv':
+      _bands(cv, w, h, [_c(0xFF9E3039), white, _c(0xFF9E3039)], [2, 1, 2]);
+    case 'am':
+      _bands(cv, w, h, [_c(0xFFD90012), _c(0xFF0033A0), _c(0xFFF2A800)]);
+    case 'co':
+      _bands(
+        cv,
+        w,
+        h,
+        [_c(0xFFFCD116), _c(0xFF003893), _c(0xFFCE1126)],
+        [2, 1, 1],
+      );
+    case 'th':
+      _bands(
+        cv,
+        w,
+        h,
+        [_c(0xFFA51931), white, _c(0xFF2D2A4A), white, _c(0xFFA51931)],
+        [1, 1, 2, 1, 1],
+      );
+    case 'fr':
+      _vBands(cv, w, h, [_c(0xFF0055A4), white, _c(0xFFEF4135)]);
+    case 'it':
+      _vBands(cv, w, h, [_c(0xFF008C45), white, _c(0xFFCD212A)]);
+    case 'be':
+      _vBands(cv, w, h, [_c(0xFF000000), _c(0xFFFDDA24), _c(0xFFEF3340)]);
+    case 'ie':
+      _vBands(cv, w, h, [_c(0xFF169B62), white, _c(0xFFFF883E)]);
+    case 'ro':
+      _vBands(cv, w, h, [_c(0xFF002B7F), _c(0xFFFCD116), _c(0xFFCE1126)]);
+    case 'ng':
+      _vBands(cv, w, h, [_c(0xFF008751), white, _c(0xFF008751)]);
+    case 'pe':
+      _vBands(cv, w, h, [_c(0xFFD91023), white, _c(0xFFD91023)]);
+    case 'ml':
+      _vBands(cv, w, h, [_c(0xFF14B53A), _c(0xFFFCD116), _c(0xFFCE1126)]);
+    case 'gn':
+      _vBands(cv, w, h, [_c(0xFFCE1126), _c(0xFFFCD116), _c(0xFF009460)]);
+    case 'ci':
+      _vBands(cv, w, h, [_c(0xFFF77F00), white, _c(0xFF009E60)]);
+    case 'td':
+      _vBands(cv, w, h, [_c(0xFF002654), _c(0xFFFECB00), _c(0xFFC60C30)]);
+    case 'jp':
+      _rect(cv, 0, 0, w, h, white);
+      _disc(cv, Offset(w / 2, h / 2), h * 0.3, _c(0xFFBC002D));
+    case 'bd':
+      _rect(cv, 0, 0, w, h, _c(0xFF006A4E));
+      _disc(cv, Offset(w * 0.45, h / 2), h * 0.32, _c(0xFFF42A41));
+    case 'ch':
+      _rect(cv, 0, 0, w, h, _c(0xFFFF0000));
+      final t = h * 0.19, l = h * 0.62;
+      _rect(cv, w / 2 - t / 2, h / 2 - l / 2, t, l, white);
+      _rect(cv, w / 2 - l / 2, h / 2 - t / 2, l, t, white);
+    case 'fi':
+      _nordic(cv, w, h, white, _c(0xFF002F6C));
+    case 'se':
+      _nordic(cv, w, h, _c(0xFF006AA7), _c(0xFFFECC00));
+    case 'dk':
+      _nordic(cv, w, h, _c(0xFFC8102E), white);
+    case 'no':
+      _nordic(cv, w, h, _c(0xFFBA0C2F), _c(0xFF00205B), border: white);
+    case 'is':
+      _nordic(cv, w, h, _c(0xFF02529C), _c(0xFFDC1E35), border: white);
+    case 'tr':
+      _rect(cv, 0, 0, w, h, _c(0xFFE30A17));
+      _crescent(cv, Offset(w * 0.42, h / 2), h * 0.25, white, star: true);
+    case 'az':
+      _bands(cv, w, h, [_c(0xFF00B5E2), _c(0xFFEF3340), _c(0xFF509E2F)]);
+      _crescent(
+        cv,
+        Offset(w * 0.46, h / 2),
+        h * 0.13,
+        white,
+        star: true,
+        starPoints: 8,
+      );
+    case 'uz':
+      _bands(
+        cv,
+        w,
+        h,
+        [_c(0xFF0099B5), _c(0xFFCE1126), white, _c(0xFFCE1126), _c(0xFF1EB53A)],
+        [32, 1, 32, 1, 32],
+      );
+      _crescent(cv, Offset(w * 0.16, h * 0.19), h * 0.11, white);
+    case 'sg':
+      _bands(cv, w, h, [_c(0xFFEF3340), white]);
+      _crescent(cv, Offset(w * 0.17, h * 0.25), h * 0.16, white);
+      for (var i = 0; i < 5; i++) {
+        final a = -math.pi / 2 + i * 2 * math.pi / 5;
+        _star(
+          cv,
+          Offset(
+            w * 0.30 + h * 0.11 * math.cos(a),
+            h * 0.25 + h * 0.11 * math.sin(a),
+          ),
+          h * 0.035,
+          white,
+        );
+      }
+    case 'vn':
+      _rect(cv, 0, 0, w, h, _c(0xFFDA251D));
+      _star(cv, Offset(w / 2, h / 2), h * 0.22, _c(0xFFFFFF00));
+    case 'cn':
+      _rect(cv, 0, 0, w, h, _c(0xFFDE2910));
+      _star(cv, Offset(w * 0.17, h * 0.25), h * 0.15, _c(0xFFFFDE00));
+      for (final p in const [
+        (0.34, 0.10),
+        (0.40, 0.20),
+        (0.40, 0.35),
+        (0.34, 0.45),
+      ]) {
+        _star(cv, Offset(w * p.$1, h * p.$2), h * 0.05, _c(0xFFFFDE00));
+      }
+    case 'gh':
+      _bands(cv, w, h, [_c(0xFFCE1126), _c(0xFFFCD116), _c(0xFF006B3F)]);
+      _star(cv, Offset(w / 2, h / 2), h * 0.17, _c(0xFF000000));
+    case 'sn':
+      _vBands(cv, w, h, [_c(0xFF00853F), _c(0xFFFDEF42), _c(0xFFE31B23)]);
+      _star(cv, Offset(w / 2, h / 2), h * 0.14, _c(0xFF00853F));
+    case 'cm':
+      _vBands(cv, w, h, [_c(0xFF007A5E), _c(0xFFCE1126), _c(0xFFFCD116)]);
+      _star(cv, Offset(w / 2, h / 2), h * 0.11, _c(0xFFFCD116));
+    case 'il':
+      _rect(cv, 0, 0, w, h, white);
+      _rect(cv, 0, h * 0.14, w, h * 0.15, _c(0xFF0038B8));
+      _rect(cv, 0, h * 0.71, w, h * 0.15, _c(0xFF0038B8));
+      // Star of David: two overlapping triangles, stroked.
+      final c = Offset(w / 2, h / 2), r = h * 0.17;
+      for (final flip in [1.0, -1.0]) {
+        final path = Path();
+        for (var i = 0; i < 3; i++) {
+          final a = -math.pi / 2 * flip + i * 2 * math.pi / 3;
+          final p = Offset(c.dx + r * math.cos(a), c.dy + r * math.sin(a));
+          i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
+        }
+        path.close();
+        cv.drawPath(
+          path,
+          Paint()
+            ..color = _c(0xFF0038B8)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = h * 0.035,
+        );
+      }
+    case 'gr':
+      final blue = _c(0xFF0D5EAF);
+      for (var i = 0; i < 9; i++) {
+        _rect(cv, 0, h * i / 9, w, h / 9 + 1, i.isEven ? blue : white);
+      }
+      final cs = h * 5 / 9;
+      _rect(cv, 0, 0, cs, cs, blue);
+      _rect(cv, cs / 2 - cs * 0.1, 0, cs * 0.2, cs, white);
+      _rect(cv, 0, cs / 2 - cs * 0.1, cs, cs * 0.2, white);
+    case 'cz':
+      _bands(cv, w, h, [white, _c(0xFFD7141A)]);
+      final path = Path()
+        ..moveTo(0, 0)
+        ..lineTo(w * 0.5, h / 2)
+        ..lineTo(0, h)
+        ..close();
+      cv.drawPath(path, Paint()..color = _c(0xFF11457E));
+    case 'ae':
+      _bands(cv, w, h, [_c(0xFF00732F), white, _c(0xFF000000)]);
+      _rect(cv, 0, 0, w * 0.25, h, _c(0xFFFF0000));
+    case 'kw':
+      _bands(cv, w, h, [_c(0xFF007A3D), white, _c(0xFFCE1126)]);
+      final path = Path()
+        ..moveTo(0, 0)
+        ..lineTo(w * 0.25, h / 3)
+        ..lineTo(w * 0.25, h * 2 / 3)
+        ..lineTo(0, h)
+        ..close();
+      cv.drawPath(path, Paint()..color = _c(0xFF000000));
+    case 'cl':
+      _bands(cv, w, h, [white, _c(0xFFD52B1E)]);
+      _rect(cv, 0, 0, w / 3, h / 2, _c(0xFF0039A6));
+      _star(cv, Offset(w / 6, h / 4), h * 0.13, white);
+    case 'mg':
+      _bands(cv, w, h, [_c(0xFFFC3D32), _c(0xFF007E3A)]);
+      _rect(cv, 0, 0, w / 3, h, white);
+    case 'mu':
+      _bands(cv, w, h, [
+        _c(0xFFEA2839),
+        _c(0xFF1A206D),
+        _c(0xFFFFD500),
+        _c(0xFF00A551),
+      ]);
+    case 'sc':
+      // Oblique bands fanning from the lower hoist corner.
+      final cols = [
+        _c(0xFF003F87),
+        _c(0xFFFCD116),
+        _c(0xFFD62828),
+        white,
+        _c(0xFF007A3D),
+      ];
+      for (var i = 0; i < cols.length; i++) {
+        final path = Path()
+          ..moveTo(0, h)
+          ..lineTo(w * i / cols.length, 0)
+          ..lineTo(w * (i + 1) / cols.length, 0)
+          ..close();
+        if (i == cols.length - 1) {
+          path
+            ..moveTo(0, h)
+            ..lineTo(w * i / cols.length, 0)
+            ..lineTo(w, 0)
+            ..lineTo(w, h)
+            ..close();
+        }
+        cv.drawPath(path, Paint()..color = cols[i]);
+      }
+    case 'la':
+      _bands(
+        cv,
+        w,
+        h,
+        [_c(0xFFCE1126), _c(0xFF002868), _c(0xFFCE1126)],
+        [1, 2, 1],
+      );
+      _disc(cv, Offset(w / 2, h / 2), h * 0.2, white);
+    case 'kh':
+      _bands(
+        cv,
+        w,
+        h,
+        [_c(0xFF032EA1), _c(0xFFE00025), _c(0xFF032EA1)],
+        [1, 2, 1],
+      );
+      // Angkor Wat silhouette: three towers on a base, simplified
+      // to its real outline proportions.
+      final bx = w * 0.36, bw = w * 0.28, by = h * 0.62;
+      _rect(cv, bx, by, bw, h * 0.05, white);
+      for (final (fx, fh) in [(0.06, 0.16), (0.42, 0.24), (0.78, 0.16)]) {
+        final tx = bx + bw * fx, tw = bw * 0.16;
+        final path = Path()
+          ..moveTo(tx, by)
+          ..lineTo(tx + tw * 0.2, by - h * fh * 0.6)
+          ..lineTo(tx + tw / 2, by - h * fh)
+          ..lineTo(tx + tw * 0.8, by - h * fh * 0.6)
+          ..lineTo(tx + tw, by)
+          ..close();
+        cv.drawPath(path, Paint()..color = white);
+      }
+    case 'mm':
+      _bands(cv, w, h, [_c(0xFFFECB00), _c(0xFF34B233), _c(0xFFEA2839)]);
+      _star(cv, Offset(w / 2, h / 2), h * 0.26, white);
+    case 'lk':
+      _rect(cv, 0, 0, w, h, _c(0xFF8D153A));
+      _vBands(cv, w * 0.28, h, [_c(0xFF00534E), _c(0xFFEB7400)]);
+      _rect(cv, 0, 0, w, h, Colors.transparent);
+      // Gold border around the lion field.
+      cv.drawRect(
+        Rect.fromLTWH(w * 0.32, h * 0.06, w * 0.62, h * 0.88),
+        Paint()
+          ..color = _c(0xFFFFBE29)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = h * 0.04,
+      );
+    case 'np':
+      // Double pennant outline (crimson with blue border); the
+      // sun/moon emblems are omitted at button size, the shape
+      // itself is the recognisable part. Sprite would be tiny.
+      final outer = Path()
+        ..moveTo(0, 0)
+        ..lineTo(w * 0.92, h * 0.42)
+        ..lineTo(w * 0.34, h * 0.42)
+        ..lineTo(w, h)
+        ..lineTo(0, h)
+        ..close();
+      cv.drawPath(outer, Paint()..color = _c(0xFF003893));
+      final inner = Path()
+        ..moveTo(w * 0.07, h * 0.06)
+        ..lineTo(w * 0.80, h * 0.36)
+        ..lineTo(w * 0.30, h * 0.36)
+        ..lineTo(w * 0.88, h * 0.94)
+        ..lineTo(w * 0.07, h * 0.94)
+        ..close();
+      cv.drawPath(inner, Paint()..color = _c(0xFFDC143C));
+    case 'kr':
+      _rect(cv, 0, 0, w, h, white);
+      // Taegeuk: red top half, blue bottom, S-curve lobes.
+      final c = Offset(w / 2, h / 2), r = h * 0.25;
+      cv.save();
+      cv.clipPath(Path()..addOval(Rect.fromCircle(center: c, radius: r)));
+      _rect(cv, c.dx - r, c.dy - r, r * 2, r, _c(0xFFCD2E3A));
+      _rect(cv, c.dx - r, c.dy, r * 2, r, _c(0xFF0047A0));
+      _disc(cv, Offset(c.dx - r / 2, c.dy), r / 2, _c(0xFFCD2E3A));
+      _disc(cv, Offset(c.dx + r / 2, c.dy), r / 2, _c(0xFF0047A0));
+      cv.restore();
+    default:
+      _rect(cv, 0, 0, w, h, _c(0xFF888888));
+  }
 }
 
 /// Left-to-right reveal clip for the wash: 0 = green button only,
@@ -105,7 +699,8 @@ class RevealClipper extends CustomClipper<Rect> {
   RevealClipper(this.value);
   final double value;
   @override
-  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * value, size.height);
+  Rect getClip(Size size) =>
+      Rect.fromLTWH(0, 0, size.width * value, size.height);
   @override
   bool shouldReclip(covariant RevealClipper o) => o.value != value;
 }

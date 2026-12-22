@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'log_filter.dart';
 import 'native.dart';
 
 /// Countries the app offers for Psiphon (dropdown in the UI,
@@ -167,6 +168,37 @@ class PsiphonState {
   }
 }
 
+/// tunnel-core notices that mean the established tunnel is gone
+/// (phone log 2026-12-22: VPN layer came up, meek closed, then
+/// "no active tunnels" while the UI stayed CONNECTED).
+bool isPsiphonTunnelDeadNotice(String msg) {
+  final low = msg.toLowerCase();
+  return low.contains('tunnel failed') ||
+      low.contains('no active tunnels') ||
+      low.contains('meek connection has closed') ||
+      low.contains('close tunnel ssh error') ||
+      (low.startsWith('tunnels:') && low.contains('"count":0'));
+}
+
+enum PsiphonRecheckAction { keep, restartTunnel, fail }
+
+/// Recheck verdict, pure for tests: a tunnel-dead notice plus 2
+/// consecutive failed traffic rechecks acts at once (restart the
+/// tunnel, bounded); without a notice, 3 fails act. Never stay
+/// fake-CONNECTED, never restart forever.
+PsiphonRecheckAction psiphonRecheckAction({
+  required int consecutiveFails,
+  required bool tunnelDeadNotice,
+  required int recoveriesUsed,
+  int maxRecoveries = 2,
+}) {
+  final threshold = tunnelDeadNotice ? 2 : 3;
+  if (consecutiveFails < threshold) return PsiphonRecheckAction.keep;
+  return recoveriesUsed < maxRecoveries
+      ? PsiphonRecheckAction.restartTunnel
+      : PsiphonRecheckAction.fail;
+}
+
 class PsiphonEngine {
   static const _m = MethodChannel('v2rayag/psiphon');
   static const _e = EventChannel('v2rayag/psiphon/events');
@@ -174,6 +206,18 @@ class PsiphonEngine {
   final _ctrl = StreamController<PsiphonState>.broadcast();
   Stream<PsiphonState> get states => _ctrl.stream;
   void Function(String) log = (_) {};
+  final LogDeduper _deduper = LogDeduper();
+  void _emitLog(String m) {
+    for (final line in _deduper.add(m)) {
+      log(line);
+    }
+  }
+
+  void _flushLog() {
+    for (final line in _deduper.flush()) {
+      log(line);
+    }
+  }
 
   // Wild sweep drives attempts itself, so the engine's own
   // region-rotating auto-retry must stand down during a sweep.
@@ -222,6 +266,12 @@ class PsiphonEngine {
   // events must not run a second one concurrently and reset the timer).
   bool _verifying = false;
   int _recheckFails = 0;
+  bool _tunnelDead = false;
+  int _recoveries = 0;
+  bool _recovering = false;
+  bool _rechecking = false;
+  Timer? _fastTimer;
+  String _lastRegions = '';
   // v1.0.3: one automatic re-dial for a first attempt that failed
   // before ever connecting. Psiphon server selection is per-dial, so
   // a fresh dial often succeeds where the first one failed — the user
@@ -247,7 +297,7 @@ class PsiphonEngine {
       _watchdog ??= Timer(const Duration(seconds: 180), () async {
         _watchdog = null;
         if (!_wanted || _s.phase != PsiphonPhase.connecting) return;
-        log('Psiphon: connecting watchdog fired, treating as failure');
+        _emitLog('Psiphon: connecting watchdog fired, treating as failure');
         if (!await _autoRetry()) {
           _wanted = false;
           _set(
@@ -270,7 +320,7 @@ class PsiphonEngine {
   void init() {
     _sub ??= _e.receiveBroadcastStream().listen(
       _onEvent,
-      onError: (e) => log('Psiphon event error: $e'),
+      onError: (e) => _emitLog('Psiphon event error: $e'),
     );
   }
 
@@ -380,7 +430,7 @@ class PsiphonEngine {
                   ? _lastGoodRegion
                   : _preferredRegions.first));
     _nextRegion = null;
-    if (!_userRegion) log('Psiphon: preferring near region $_region');
+    if (!_userRegion) _emitLog('Psiphon: preferring near region $_region');
     _regionFallbackTried = false;
     final secret = _secretBootstrap();
     var s = '';
@@ -398,7 +448,7 @@ class PsiphonEngine {
     if (s.isEmpty && c.isEmpty) {
       s = _publicSponsor;
       c = _publicChannel;
-      log('Psiphon: using built-in public sample bootstrap');
+      _emitLog('Psiphon: using built-in public sample bootstrap');
     }
     try {
       await _m.invokeMethod('setup', {
@@ -418,7 +468,7 @@ class PsiphonEngine {
         'inproxyLimitMbps': inproxyLimitMbps,
       });
     } catch (e) {
-      log('Psiphon configure failed: $e');
+      _emitLog('Psiphon configure failed: $e');
     }
   }
 
@@ -441,24 +491,24 @@ class PsiphonEngine {
       // not dead-end Psiphon; fall back to all regions once.
       if (_userRegion && _region.isNotEmpty && !_regionFallbackTried) {
         _regionFallbackTried = true;
-        log('Psiphon: region $_region failed, retrying with all regions');
+        _emitLog('Psiphon: region $_region failed, retrying with all regions');
         final keep = _region;
         await configure(egressRegion: '');
         _region = '';
         _userRegion = true;
         _regionFallbackTried = true;
-        log('Psiphon: dropped user region $keep for this attempt');
+        _emitLog('Psiphon: dropped user region $keep for this attempt');
       } else if (!_userRegion && _regionIdx < _preferredRegions.length - 1) {
         _regionIdx++;
         _nextRegion = _preferredRegions[_regionIdx];
-        log(
+        _emitLog(
           'Psiphon: rotating to region ${_nextRegion!.isEmpty ? 'all' : _nextRegion}',
         );
         final idx = _regionIdx;
         await configure(egressRegion: '');
         _regionIdx = idx;
       }
-      log(
+      _emitLog(
         'Psiphon: first dial failed, retrying automatically ($_autoRetryCount/3)',
       );
       _set(_s.copyWith(phase: PsiphonPhase.connecting, message: 'Retrying'));
@@ -468,7 +518,7 @@ class PsiphonEngine {
         return gen == _gen && _wanted;
       } catch (e) {
         if (gen == _gen) _wanted = false;
-        log('Psiphon retry start failed: $e');
+        _emitLog('Psiphon retry start failed: $e');
         return false;
       }
     } finally {
@@ -482,11 +532,14 @@ class PsiphonEngine {
     _wanted = true;
     _autoRetryCount = 0;
     _connectedOnce = false;
+    _tunnelDead = false;
+    _recoveries = 0;
+    _recheckFails = 0;
     init();
     if (!await isConfigured()) {
       if (gen != _gen) return;
       _wanted = false;
-      log('Psiphon: bridge reports not configured');
+      _emitLog('Psiphon: bridge reports not configured');
       _set(
         const PsiphonState(
           phase: PsiphonPhase.needsConfig,
@@ -507,7 +560,7 @@ class PsiphonEngine {
       await _m.invokeMethod('start');
     } on PlatformException catch (e) {
       _wanted = false;
-      log('Psiphon start failed: ${e.message}');
+      _emitLog('Psiphon start failed: ${e.message}');
       _set(
         _s.copyWith(
           phase: PsiphonPhase.failed,
@@ -521,6 +574,9 @@ class PsiphonEngine {
   Future<void> disconnect() async {
     _gen++;
     _wanted = false;
+    _flushLog();
+    _fastTimer?.cancel();
+    _tunnelDead = false;
     _watchdog?.cancel();
     _watchdog = null;
     _redialAt = null;
@@ -552,9 +608,10 @@ class PsiphonEngine {
         if (!_wanted) break;
         if (_s.phase == PsiphonPhase.connected) {
           _redialAt ??= DateTime.now();
-          log('Psiphon: tunnel re-establishing, keeping session');
+          _emitLog('Psiphon: tunnel re-establishing, keeping session');
+          _scheduleFastRecheck(const Duration(seconds: 3));
         } else {
-          log('Psiphon: connecting');
+          _emitLog('Psiphon: connecting');
           _set(
             _s.copyWith(phase: PsiphonPhase.connecting, message: 'Connecting'),
           );
@@ -564,9 +621,10 @@ class PsiphonEngine {
         if (!_wanted) break;
         if (_s.phase == PsiphonPhase.connected) {
           _redialAt ??= DateTime.now();
-          log('Psiphon: tunnel re-establishing, keeping session');
+          _emitLog('Psiphon: tunnel re-establishing, keeping session');
+          _scheduleFastRecheck(const Duration(seconds: 3));
         } else {
-          log('Psiphon: waiting for network connectivity');
+          _emitLog('Psiphon: waiting for network connectivity');
           _set(
             _s.copyWith(
               phase: PsiphonPhase.connecting,
@@ -586,6 +644,7 @@ class PsiphonEngine {
         // verification that then reports failure over a clean stop.
         if (!_wanted) break;
         _redialAt = null;
+        _tunnelDead = false;
         // v10.1.15: take ports from the connected event itself;
         // relying on earlier port events could leave verify
         // probing the fail-closed discard port forever.
@@ -602,14 +661,14 @@ class PsiphonEngine {
           // verdict from this path, and the timer is preserved.
           _verify(light: true);
         } else {
-          log('Psiphon: tunnel-core reports connected, verifying real traffic');
+          _emitLog('Psiphon: tunnel-core reports connected, verifying real traffic');
           _verify();
         }
         break;
       case 'failed':
         final wasWanted = _wanted;
         _redialAt = null;
-        log('Psiphon failed: ${j['error']}');
+        _emitLog('Psiphon failed: ${j['error']}');
         if (!wasWanted) break; // late failure after manual disconnect: ignore
         _watchdog?.cancel();
         _watchdog = null;
@@ -636,7 +695,7 @@ class PsiphonEngine {
           // "still connected". v1.0.6: a first-dial exit also spends
           // the automatic retry budget (same rules as 'failed'),
           // instead of ending the attempt outright.
-          log('Psiphon: tunnel exited');
+          _emitLog('Psiphon: tunnel exited');
           _autoRetry().then((retried) {
             if (!retried) {
               _wanted = false;
@@ -655,7 +714,11 @@ class PsiphonEngine {
         final rs = (j['regions'] as List?)?.map((x) => '$x').toList() ?? [];
         if (rs.isNotEmpty) {
           livePsiRegions = rs;
-          log('Psiphon regions available: ${rs.join(', ')}');
+          final joined = rs.join(', ');
+          if (joined != _lastRegions) {
+            _lastRegions = joined;
+            _emitLog('Psiphon regions available: $joined');
+          }
         }
         break;
       case 'inproxy':
@@ -672,7 +735,7 @@ class PsiphonEngine {
         final clients = field('connectedClients') + field('connectingClients');
         if (announcing != _s.inproxyAnnouncing ||
             clients != _s.inproxyClients) {
-          log('Psiphon inproxy: announcing=$announcing clients=$clients');
+          _emitLog('Psiphon inproxy: announcing=$announcing clients=$clients');
           _set(
             _s.copyWith(inproxyAnnouncing: announcing, inproxyClients: clients),
           );
@@ -680,6 +743,21 @@ class PsiphonEngine {
         break;
       case 'log':
         final msg = '${j['message']}';
+        if (_wanted &&
+            _s.phase == PsiphonPhase.connected &&
+            isPsiphonTunnelDeadNotice(msg)) {
+          // Tunnel died under a CONNECTED UI (VPN layer coming up
+          // kills meek). Do not wait for the 20s recheck: probe
+          // real traffic in 2s; 2 failed probes restart the tunnel.
+          if (!_tunnelDead) {
+            _emitLog(
+              'Psiphon: tunnel died (no active tunnels); rechecking real traffic now',
+            );
+          }
+          _tunnelDead = true;
+          _redialAt ??= DateTime.now();
+          _scheduleFastRecheck(const Duration(seconds: 2));
+        }
         // v46: tunnel-core SOCKS warnings about clients probing UDP
         // (command 0x03) are benign noise: the tunnel carries traffic
         // fine while they spam, and logging each one turns Logs red
@@ -696,13 +774,13 @@ class PsiphonEngine {
         if (msg.startsWith('ConnectingServer:')) {
           _diagCandidates++;
           if (_diagCandidates % 50 == 0)
-            log('[psiphon] trying servers… $_diagCandidates candidates');
+            _emitLog('[psiphon] trying servers… $_diagCandidates candidates');
           break;
         }
         if (msg.contains('missing public key')) {
           _diagMissingKey++;
           if (_diagMissingKey == 1)
-            log(
+            _emitLog(
               '[psiphon] some server entries lack public keys (sample list), skipping them',
             );
           break;
@@ -711,7 +789,7 @@ class PsiphonEngine {
             !msg.contains('stopped') &&
             !msg.contains('peak concurrent'))
           break;
-        log('[psiphon] $msg');
+        _emitLog('[psiphon] $msg');
         break;
     }
   }
@@ -743,6 +821,9 @@ class PsiphonEngine {
       if (light) {
         final ping = await _ping();
         if (ping > 0) {
+          _tunnelDead = false;
+          _recoveries = 0;
+          _recheckFails = 0;
           _set(
             _s.copyWith(
               phase: PsiphonPhase.connected,
@@ -776,7 +857,14 @@ class PsiphonEngine {
               geoLoading: false,
             ),
           );
-          log('Psiphon CONNECTED: ping $ping ms (location follows)');
+          _tunnelDead = false;
+          _recoveries = 0;
+          _recheckFails = 0;
+          _emitLog('Psiphon CONNECTED: ping $ping ms (location follows)');
+          // The VPN layer is applied right after this and its
+          // network change can kill the tunnel within a second:
+          // recheck real traffic in 4s instead of trusting CONNECTED.
+          _scheduleFastRecheck(const Duration(seconds: 4));
           if (_region.isNotEmpty) _lastGoodRegion = _region;
           _tick?.cancel();
           _tick = Timer.periodic(
@@ -792,7 +880,7 @@ class PsiphonEngine {
       // A disconnect during verification is a clean stop, not a
       // failure: never report failed over it.
       if (!_wanted) return;
-      log(
+      _emitLog(
         'Psiphon: tunnel-core connected but no traffic passed through its local proxy',
       );
       if (await _autoRetry()) return;
@@ -902,35 +990,105 @@ class PsiphonEngine {
     });
   }
 
-  Future<void> _recheck() async {
-    if (!_wanted || _s.phase != PsiphonPhase.connected) return;
-    // v48 safety valve for a kept-connected re-dial: if the tunnel
-    // has not re-established after 60s, stop showing connected and
-    // honestly show that it is still trying.
-    if (_redialAt != null &&
-        DateTime.now().difference(_redialAt!).inSeconds > 60) {
-      _redialAt = null;
-      log('Psiphon: tunnel still re-establishing after 60s');
+  void _scheduleFastRecheck(Duration d) {
+    _fastTimer?.cancel();
+    _fastTimer = Timer(d, () => _recheck());
+  }
+
+  /// Bounded tunnel restart after proven death. The bridge stops
+  /// and restarts tunnel-core on the same fixed local ports, so a
+  /// VPN layer pointing at the SOCKS port survives. The app's own
+  /// package is excluded from that VPN layer by the store
+  /// (blockedApps), so the re-dial goes direct, not in a loop.
+  /// Exhausted recoveries fail honestly instead of fake CONNECTED.
+  Future<void> _recoverDeadTunnel(String why) async {
+    if (_recovering || !_wanted) return;
+    if (_recoveries >= 2) {
+      _emitLog('Psiphon failed: tunnel died and did not recover ($why)');
+      _wanted = false;
+      _tick?.cancel();
+      _fastTimer?.cancel();
+      _flushLog();
       _set(
-        _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
+        _s.copyWith(
+          phase: PsiphonPhase.failed,
+          message: 'Psiphon tunnel died and did not recover',
+          geoLoading: false,
+        ),
       );
       return;
     }
-    final p = await _ping();
-    if (p > 0) {
-      _recheckFails = 0;
-      _set(_s.copyWith(pingMs: p));
-    } else {
-      // v10.1.12: a dead tunnel must not show Connected forever.
-      // Three failed rechecks (~60s) drop to Reconnecting.
-      _recheckFails++;
-      log('Psiphon recheck failed ($_recheckFails/5)');
-      if (_recheckFails >= 5) {
-        _recheckFails = 0;
+    _recovering = true;
+    _recoveries++;
+    _recheckFails = 0;
+    _tunnelDead = false;
+    _redialAt = null;
+    final gen = _gen;
+    _emitLog(
+      'Psiphon: restarting tunnel after death ($_recoveries/2, $why)',
+    );
+    _set(
+      _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
+    );
+    try {
+      await _m.invokeMethod('start');
+    } catch (e) {
+      if (gen == _gen && _wanted) {
+        _emitLog('Psiphon failed: tunnel restart failed: $e');
+        _wanted = false;
         _set(
-          _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
+          _s.copyWith(
+            phase: PsiphonPhase.failed,
+            message: 'Psiphon tunnel restart failed',
+            geoLoading: false,
+          ),
         );
       }
+    } finally {
+      _recovering = false;
+    }
+  }
+
+  Future<void> _recheck() async {
+    if (!_wanted || _s.phase != PsiphonPhase.connected || _rechecking) return;
+    _rechecking = true;
+    try {
+      // A kept-connected re-dial that does not re-establish is
+      // acted on, not watched: 25s with a tunnel-dead notice, 60s
+      // otherwise, then restart/fail honestly.
+      if (_redialAt != null) {
+        final age = DateTime.now().difference(_redialAt!).inSeconds;
+        if ((_tunnelDead && age > 25) || age > 60) {
+          await _recoverDeadTunnel('re-establishing for ${age}s');
+          return;
+        }
+      }
+      final p = await _ping();
+      if (!_wanted || _s.phase != PsiphonPhase.connected) return;
+      if (p > 0) {
+        _recheckFails = 0;
+        _tunnelDead = false;
+        _redialAt = null;
+        _set(_s.copyWith(pingMs: p));
+        return;
+      }
+      _recheckFails++;
+      final action = psiphonRecheckAction(
+        consecutiveFails: _recheckFails,
+        tunnelDeadNotice: _tunnelDead,
+        recoveriesUsed: _recoveries,
+      );
+      _emitLog(
+        'Psiphon recheck failed ($_recheckFails/${_tunnelDead ? 2 : 3}${_tunnelDead ? ', tunnel-dead notice seen' : ''})',
+      );
+      if (action != PsiphonRecheckAction.keep) {
+        await _recoverDeadTunnel('$_recheckFails failed traffic rechecks');
+      } else {
+        // Probe again in seconds, not at the 20s tick.
+        _scheduleFastRecheck(const Duration(seconds: 3));
+      }
+    } finally {
+      _rechecking = false;
     }
   }
 

@@ -29,6 +29,7 @@ import '../engine/providers.dart';
 import '../engine/psiphon_engine.dart';
 import 'pages.dart' show FlagChip;
 import 'speed_page.dart';
+import 'theme_colors.dart';
 
 /// Strips a model's thinking trace from its reply. GLM models
 /// sometimes emit their <think>…</think> reasoning inline, and
@@ -111,13 +112,15 @@ String? countryIn(String q) {
     // 'be', 'my') or ID-like tokens ('in', 'it', 'id', 'eg'):
     // those countries still match by name and flag, never by
     // the bare code, so "no, thanks" never means Norway.
-    if (e.key.length == 2 && !{'in', 'it', 'no', 'at', 'be', 'my', 'id', 'eg'}.contains(e.key)) {
+    if (e.key.length == 2 &&
+        !{'in', 'it', 'no', 'at', 'be', 'my', 'id', 'eg'}.contains(e.key)) {
       if (RegExp('\\b${e.key}\\b').hasMatch(low)) return e.key;
     }
     for (final token in e.value.skip(1)) {
       if (token.length == 2) {
         if (RegExp('\\b$token\\b').hasMatch(low)) return e.key;
-      } else if (token.length <= 4 && RegExp(r'[\u0600-\u06FF]').hasMatch(token)) {
+      } else if (token.length <= 4 &&
+          RegExp(r'[\u0600-\u06FF]').hasMatch(token)) {
         // v10.1.12: short Persian names match as whole words
         // only — «چک کن» is not Czechia, «مهندس» is not India.
         final words = q.split(RegExp(r'[^\u0600-\u06FF\u200c]+'));
@@ -156,7 +159,9 @@ bool geoMatches(String location, String code) {
   // and "Doha, Qatar" match 'at'.
   if (countryPart == code) return true;
   final candidates = <String>{
-    ...names.sublist(1).where((n) => RegExp(r'^[a-z ]+$').hasMatch(n) && n.length > 2),
+    ...names
+        .sublist(1)
+        .where((n) => RegExp(r'^[a-z ]+$').hasMatch(n) && n.length > 2),
     ...(_geoExtraNames[code] ?? []),
   };
   return candidates.contains(countryPart);
@@ -206,11 +211,12 @@ class _Chat {
   String title;
   bool pinned;
   final List<_Msg> msgs;
-  _Chat(
-      {required this.id,
-      required this.title,
-      required this.msgs,
-      this.pinned = false});
+  _Chat({
+    required this.id,
+    required this.title,
+    required this.msgs,
+    this.pinned = false,
+  });
 }
 
 /// True when the text is written in Persian/Arabic script — used
@@ -262,9 +268,7 @@ String countryName(String code, bool fa) {
 String smartTitle(String q, bool fa) {
   final low = q.toLowerCase();
   String pick(String en, String faTitle) => fa ? faTitle : en;
-  if (q.contains('قطع') ||
-      low.contains('disconnect') ||
-      low.contains('drop')) {
+  if (q.contains('قطع') || low.contains('disconnect') || low.contains('drop')) {
     return pick('Connection drops', 'قطع شدن اتصال');
   }
   // Persian spelling varies (نمی‌شه / نمیشه / نمی شه), so
@@ -285,7 +289,8 @@ String smartTitle(String q, bool fa) {
   // contains "connect" as a substring but is about speed —
   // unless it is a real connect command ("وصل کن" / connect
   // as its own word), which stays a connect title.
-  final isConnectCommand = q.contains('وصل کن') ||
+  final isConnectCommand =
+      q.contains('وصل کن') ||
       q.contains('متصل کن') ||
       RegExp(r'\bconnect\b').hasMatch(low);
   if (!isConnectCommand &&
@@ -351,8 +356,7 @@ bool connShortcutsVisible({
   required String? currentLink,
   required String? msgLink,
   required bool isLastConn,
-}) =>
-    connected && isLastConn && msgLink != null && currentLink == msgLink;
+}) => connected && isLastConn && msgLink != null && currentLink == msgLink;
 
 class _ChatCancelled implements Exception {}
 
@@ -372,13 +376,15 @@ class _Action {
   // v10.1.1: "fast and strong" request → V2rayAG-first order;
   // otherwise the country order (Fast/AI first, V2rayAG last).
   final bool fastStrong;
-  const _Action(this.kind,
-      {this.message,
-      this.mode,
-      this.country,
-      this.disconnectFirst = false,
-      this.bundles,
-      this.fastStrong = false});
+  const _Action(
+    this.kind, {
+    this.message,
+    this.mode,
+    this.country,
+    this.disconnectFirst = false,
+    this.bundles,
+    this.fastStrong = false,
+  });
 }
 
 /// Direct answer from measured state, no AI call: "what
@@ -402,17 +408,20 @@ String _fmtDur(int sec) {
 
 String? _localAnswer(Store s, String q, bool fa) {
   final low = q.toLowerCase();
-  final isWhere = RegExp(
-    r'به چه لوکیشنی وصلم|به کجا وصلم|الان کجام|آیپی من چیه|لوکیشن من چیه',
-  ).hasMatch(q) ||
-      RegExp(r'where am i connected|what location am i|what.{0,20}my (ip|location)')
-          .hasMatch(low);
+  final isWhere =
+      RegExp(
+        r'به چه لوکیشنی وصلم|به کجا وصلم|الان کجام|آیپی من چیه|لوکیشن من چیه',
+      ).hasMatch(q) ||
+      RegExp(
+        r'where am i connected|what location am i|what.{0,20}my (ip|location)',
+      ).hasMatch(low);
   // "How is my ping/traffic/speed?" — answered from the live
   // connection's own counters, never guessed by the model.
-  final isStats = RegExp(r'پینگش|سرعتش|ترافیک|وضعیت اتصال|مصرف')
-          .hasMatch(q) ||
-      RegExp(r'\b(my )?(ping|speed|traffic|download|upload)\b|connection status')
-          .hasMatch(low);
+  final isStats =
+      RegExp(r'پینگش|سرعتش|ترافیک|وضعیت اتصال|مصرف').hasMatch(q) ||
+      RegExp(
+        r'\b(my )?(ping|speed|traffic|download|upload)\b|connection status',
+      ).hasMatch(low);
   if (isStats) {
     final e = s.engine.state;
     if (e.phase == Phase.connected) {
@@ -519,13 +528,18 @@ bool isInfoQuestion(String q) {
       q.contains('درباره') ||
       q.contains('توضیح') ||
       q.contains('وضعیت') ||
-      RegExp(r'\b(how|why|what is|what does|about|explain|status)\b').hasMatch(low);
+      RegExp(r'\b(how|why|what is|what does|about|explain|status)\b')
+          .hasMatch(low);
 }
 
 _Action? _actionFor(Store s, String q0) {
   // Normalize ZWNJ/double-space/Arabic letters so «وصل‌نکن»,
   // «وصل  نکن» and Arabic-script spellings match the patterns.
-  final q = q0.replaceAll('\u200c', ' ').replaceAll(RegExp(r'\s+'), ' ').replaceAll('ي', 'ی').replaceAll('ك', 'ک');
+  final q = q0
+      .replaceAll('\u200c', ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll('ي', 'ی')
+      .replaceAll('ك', 'ک');
   final low = q.toLowerCase();
   final fa = _replyFa(s, q);
   // Genuine information questions never act, even when they
@@ -536,32 +550,43 @@ _Action? _actionFor(Store s, String q0) {
   final strongConnect = hasStrongConnectVerb(q);
   // v10.1.12: negation wins — «وصل نکن» / "don't connect" must
   // never connect. The model answers instead.
-  final negated = RegExp(r'(وصل|متصل|کانکت)(م|ش)? نکن').hasMatch(q) ||
-      q.contains('وصل نشو') || q.contains('وصل نشم') || q.contains('کانکت نشو') ||
+  final negated =
+      RegExp(r'(وصل|متصل|کانکت)(م|ش)? نکن').hasMatch(q) ||
+      q.contains('وصل نشو') ||
+      q.contains('وصل نشم') ||
+      q.contains('کانکت نشو') ||
       q.contains('نمی خوام') && q.contains('وصل') ||
-      RegExp(r"\b(don't|dont|do not|never)( ever)? connect\b").hasMatch(low.replaceAll('’', "'"));
+      RegExp(r"\b(don't|dont|do not|never)( ever)? connect\b")
+          .hasMatch(low.replaceAll('’', "'"));
   if (negated) return null;
-  if (RegExp(r'قطع نکن').hasMatch(q) || RegExp(r"\b(don't|do not|never) disconnect\b").hasMatch(low)) return null;
+  if (RegExp(r'قطع نکن').hasMatch(q) ||
+      RegExp(r"\b(don't|do not|never) disconnect\b").hasMatch(low))
+    return null;
   // A strong command verb overrides info words:
   // «چرا وصل نمیشه؟ به آمریکا وصل کن» is a command.
-  final isInfo = (isInfoQuestion(q) && !strongConnect) ||
-      ((q.contains('خوبه') || q.contains('هستم') || q.contains('آیا')) && !strongConnect);
+  final isInfo =
+      (isInfoQuestion(q) && !strongConnect) ||
+      ((q.contains('خوبه') || q.contains('هستم') || q.contains('آیا')) &&
+          !strongConnect);
   if (isInfo) return null;
-  if (q.contains('قطعه') || q.contains('وصل نیستم') || q.contains('متصل نیستم')) return null;
+  if (q.contains('قطعه') || q.contains('وصل نیستم') || q.contains('متصل نیستم'))
+    return null;
   // Verbs first, so the combined cases below can use them.
   // "وصل کنی؟" contains "وصل کن" as a substring, so polite
   // requests already match these verbs.
   final wantsConnect = wantsConnectText(q);
   // "لیست..." is a find request too ("لیست سرورهای آمریکا"):
   // the old code only knew پیدا کن / می‌خوام / find.
-  final wantsFind = q.contains('پیدا کن') ||
+  final wantsFind =
+      q.contains('پیدا کن') ||
       q.contains('می‌خوام') ||
       q.contains('میخوام') ||
       q.contains('لیست') ||
       q.contains('نشون بده') ||
       q.contains('نمایش بده') ||
       RegExp(r'\b(find|list|show)\b').hasMatch(low);
-  final hasDisconnect = RegExp(r'قطع(ش| اتصال|م|شو)? کن').hasMatch(q) ||
+  final hasDisconnect =
+      RegExp(r'قطع(ش| اتصال|م|شو)? کن').hasMatch(q) ||
       q.contains('دیسکانکت') ||
       RegExp(r'\bdisconnect\b').hasMatch(low);
   final psiWord = q.contains('سایفون') || low.contains('psiphon');
@@ -571,7 +596,12 @@ _Action? _actionFor(Store s, String q0) {
   // Without a country ("به سایفون وصل کن"), Psiphon to the
   // configured region (or any region when that is empty).
   if (psiWord && wantsConnect) {
-    return _Action(_ActionKind.psiphon, country: (code != null && psiCountries.containsKey(code.toUpperCase())) ? code.toUpperCase() : s.psiCountry);
+    return _Action(
+      _ActionKind.psiphon,
+      country: (code != null && psiCountries.containsKey(code.toUpperCase()))
+          ? code.toUpperCase()
+          : s.psiCountry,
+    );
   }
   // "قطع کن و به X وصل کن": one sequence, not just a
   // disconnect — the connect below carries disconnectFirst.
@@ -586,7 +616,8 @@ _Action? _actionFor(Store s, String q0) {
     'psiphon': ['سایفون', 'psiphon'],
     'warp': ['وارپ', 'warp'],
   };
-  final hasModeVerb = q.contains('بذار') ||
+  final hasModeVerb =
+      q.contains('بذار') ||
       q.contains('تغییر بده') ||
       q.contains('عوض کن') ||
       q.contains('فعال کن') ||
@@ -631,11 +662,13 @@ _Action? _actionFor(Store s, String q0) {
       }
       return _Action(_ActionKind.find, message: s.tLang('ainofound', fa));
     }
-    return _Action(_ActionKind.connect,
-        country: code,
-        disconnectFirst: hasDisconnect,
-        fastStrong: fastStrong,
-        bundles: bundles);
+    return _Action(
+      _ActionKind.connect,
+      country: code,
+      disconnectFirst: hasDisconnect,
+      fastStrong: fastStrong,
+      bundles: bundles,
+    );
   }
   if (ordered.isEmpty) {
     return _Action(_ActionKind.find, message: s.tLang('ainofound', fa));
@@ -647,7 +680,10 @@ _Action? _actionFor(Store s, String q0) {
   for (final l in ordered.where((c) => c.ms == null).take(3 - lines.length)) {
     lines.add('• ${_remarkOf(l.link)}');
   }
-  return _Action(_ActionKind.find, message: '${s.tLang('aifound', fa)}\n${lines.join('\n')}');
+  return _Action(
+    _ActionKind.find,
+    message: '${s.tLang('aifound', fa)}\n${lines.join('\n')}',
+  );
 }
 
 /// One connect candidate: its link, its provider, whether it
@@ -663,8 +699,22 @@ class ChatCand {
 /// AI first — they connect most reliably — V2rayAG Exclusive
 /// last), and for a "fast and strong" request (V2rayAG Exclusive
 /// first: its TR GAMING servers are the speed pick).
-const _countryProviderOrder = ['fast', 'ai', 'update', 'antifilter', 'hiddify', 'v2rayag'];
-const _fastStrongProviderOrder = ['v2rayag', 'fast', 'update', 'antifilter', 'hiddify', 'ai'];
+const _countryProviderOrder = [
+  'fast',
+  'ai',
+  'update',
+  'antifilter',
+  'hiddify',
+  'v2rayag',
+];
+const _fastStrongProviderOrder = [
+  'v2rayag',
+  'fast',
+  'update',
+  'antifilter',
+  'hiddify',
+  'ai',
+];
 
 int providerRank(String id, bool fastStrong) {
   final order = fastStrong ? _fastStrongProviderOrder : _countryProviderOrder;
@@ -693,7 +743,8 @@ List<ChatCand> orderChatCandidates(List<ChatCand> cands, bool fastStrong) {
   sorted.sort((a, b) {
     final ta = a.ms != null ? 0 : 1, tb = b.ms != null ? 0 : 1;
     if (ta != tb) return ta - tb;
-    final ra = providerRank(a.provider, fastStrong), rb = providerRank(b.provider, fastStrong);
+    final ra = providerRank(a.provider, fastStrong),
+        rb = providerRank(b.provider, fastStrong);
     if (ra != rb) return ra - rb;
     if (a.stale != b.stale) return a.stale ? 1 : -1;
     return (a.ms ?? 1 << 30).compareTo(b.ms ?? 1 << 30);
@@ -708,12 +759,19 @@ List<ChatCand> orderChatCandidates(List<ChatCand> cands, bool fastStrong) {
 /// country request, V2rayAG first for a fast-and-strong one).
 /// Pure, so it is unit-testable without a Store.
 List<ProviderBundle> filterChatBundles(
-    List<ProviderBundle> bundles, String? code, bool fastStrong) {
+  List<ProviderBundle> bundles,
+  String? code,
+  bool fastStrong,
+) {
   final seen = <String>{};
   final out = <ProviderBundle>[];
   final ordered = [...bundles]
-    ..sort((a, b) => providerRank(a.id, fastStrong)
-        .compareTo(providerRank(b.id, fastStrong)));
+    ..sort(
+      (a, b) => providerRank(
+        a.id,
+        fastStrong,
+      ).compareTo(providerRank(b.id, fastStrong)),
+    );
   for (final b in ordered) {
     final links = <String>[];
     // v10.1.12: keep each kept link's origin subscription so a
@@ -742,7 +800,18 @@ List<ProviderBundle> filterChatBundles(
 /// connect, drop, UK connect, best server, share, logs, CDN,
 /// Psiphon, tools. The two country connects show their flag
 /// instead of an icon (v10.1.1: USA, not US, to avoid confusion).
-const _qIcons = [Icons.public, Icons.link_off, Icons.wifi_off, Icons.flag, Icons.star, Icons.share, Icons.bug_report, Icons.dns, Icons.shield, Icons.build];
+const _qIcons = [
+  Icons.public,
+  Icons.link_off,
+  Icons.wifi_off,
+  Icons.flag,
+  Icons.star,
+  Icons.share,
+  Icons.bug_report,
+  Icons.dns,
+  Icons.shield,
+  Icons.build,
+];
 // Country codes (not emoji): the ready-question chips render
 // the real sprite flag via FlagChip, like every other picker.
 const qFlags = ['us', null, null, 'gb', null, null, null, null, null, null];
@@ -768,7 +837,9 @@ const readyQuestions = [
 String _remarkOf(String l) {
   try {
     if (l.startsWith('vmess://')) {
-      final j = jsonDecode(utf8.decode(base64.decode(base64.normalize(l.substring(8))))) as Map<String, dynamic>;
+      final j = jsonDecode(
+        utf8.decode(base64.decode(base64.normalize(l.substring(8)))),
+      ) as Map<String, dynamic>;
       return '${j['ps'] ?? ''}';
     }
     final u = Uri.parse(l);
@@ -789,7 +860,9 @@ String _snapshot(Store s) {
   b.write('Mode: ${s.mode}. ');
   final e = s.engine.state;
   if (e.phase == Phase.connected) {
-    b.write('Connected: ${e.configName ?? ''}${e.delayMs == null ? '' : ' (${e.delayMs} ms)'}. ');
+    b.write(
+      'Connected: ${e.configName ?? ''}${e.delayMs == null ? '' : ' (${e.delayMs} ms)'}. ',
+    );
     // Real exit facts, so "what location am I on?" is answered
     // from measured state, never stitched together or guessed.
     if (e.exitIp != null) {
@@ -799,24 +872,34 @@ String _snapshot(Store s) {
     b.write('Connected via Psiphon. ');
     final p = s.psiphon.state;
     if (p.exitIp != null) {
-      b.write('Exit IP: ${p.exitIp}, location: ${p.location ?? p.region ?? 'unknown'}. ');
+      b.write(
+        'Exit IP: ${p.exitIp}, location: ${p.location ?? p.region ?? 'unknown'}. ',
+      );
     }
   } else {
     b.write('Not connected. ');
   }
   b.write('Providers: ');
-  b.write(s.providerOrder.map((id) => '${s.providerById(id).name} ${s.providerConfigCount(id)}').join(', '));
+  b.write(
+    s.providerOrder
+        .map((id) => '${s.providerById(id).name} ${s.providerConfigCount(id)}')
+        .join(', '),
+  );
   b.write('. ');
-  final best = s.pings.entries.where((e) => e.value > 0).toList()..sort((a, b) => a.value.compareTo(b.value));
+  final best = s.pings.entries.where((e) => e.value > 0).toList()
+    ..sort((a, b) => a.value.compareTo(b.value));
   if (best.isNotEmpty) {
     b.write('Fastest tested servers: ');
-    b.write(best.take(5).map((e) => '${_remarkOf(e.key)} ${e.value} ms').join(', '));
+    b.write(
+      best.take(5).map((e) => '${_remarkOf(e.key)} ${e.value} ms').join(', '),
+    );
     b.write('.');
   }
   return b.toString();
 }
 
-String _systemPrompt(Store s, bool fa) => '''
+String _systemPrompt(Store s, bool fa) =>
+    '''
 You are the in-app assistant for V2rayAG, an Android VPN app (Xray core + Psiphon). Answer ONLY about this app and its features, in ${fa ? 'natural, human Persian' : 'English'}. Always write the app name in Latin letters exactly as V2rayAG — never transliterate it into Persian script (never وی‌توری‌ای‌جی or anything like it). Your memory (this conversation), your tasks and your real actions are shared across every provider and model the user picks: switching models never resets what you know or what you can do. Keep answers short and practical; give steps when the user asks how.
 Never invent a server status. Never claim a server works without a real traffic test: a ping only proves the endpoint answers, and "Connected" in this app means real traffic passed, not just a ping. Never ask for, repeat, or output API keys, passwords, subscription URLs, or full config links. If the user attached a log, explain only what they ask about, in plain words, and say what to try next.
 App facts: modes: Smart (providers, then CDN, then Psiphon until one carries real traffic), Automatic (provider pool), CDN Fronting (clean IP + front host from Tools), Personal (own servers/subs), Psiphon (independent emergency transport). Refresh rules: providers refresh once on first install, then every 12h, except Fast (first time, its row arrow, or Update all only; ticking never refreshes). Geo IP/location fills in the background after connect and never blocks Connected. Tools: IP scanner (finds clean IPs), Host/SNI finder (tests which hosts work as a fronting SNI on the user's operator; only hosts that answer Cloudflare pass), DNS latency test, Domain checker, Vless modifier, Base64 encode/decode, JSON config import (paste a full Xray JSON or an encoded config), Share VPN (sharer exposes the tunnel as a LAN SOCKS5 proxy in Proxy mode or Psiphon mode; joiner enters sharer IP + port and connects with no subscription; hotspot clients must set the proxy because Android hotspot bypasses the sharer's VPN by default). Sections: Home (connect + status), Servers (own configs), Subscriptions (add/refresh, bulk Ping/Sort/Delete all, Create profile, Connect in list order), Favorites (bulk Ping/Sort/Delete all/Delete invalid, tap a favorite to connect and jump Home), Settings (update check with a red badge when a newer release exists, backup export/restore, leak test + VPN kill-switch guide, Quick Settings tile). IPv6 switch in Settings (default off) adds Xray DNS queryStrategy UseIPv6 to core modes only. Photos: when the user sends a photo, read it and answer about what it actually shows; a text-only model says so instead of guessing.
@@ -827,7 +910,12 @@ App snapshot (measured just now): ${_snapshot(s)}
 /// opacity over the shell gradient, a hairline border and a soft
 /// top-left sheen. Same palette as the rest of the app (the
 /// unified theme in store.dart), light and dark alike.
-BoxDecoration _glassDeco(BuildContext context, {double radius = 18, BorderRadiusGeometry? corners, Color? tint}) {
+BoxDecoration _glassDeco(
+  BuildContext context, {
+  double radius = 18,
+  BorderRadiusGeometry? corners,
+  Color? tint,
+}) {
   final cs = Theme.of(context).colorScheme;
   final r = corners ?? BorderRadius.circular(radius);
   return BoxDecoration(
@@ -837,16 +925,31 @@ BoxDecoration _glassDeco(BuildContext context, {double radius = 18, BorderRadius
       begin: AlignmentDirectional.topStart,
       end: AlignmentDirectional.bottomEnd,
       colors: [
-        Color.alphaBlend(cs.onSurface.withOpacity(.07), (tint ?? cs.surfaceContainerHigh).withOpacity(.82)),
+        Color.alphaBlend(
+          cs.onSurface.withOpacity(.07),
+          (tint ?? cs.surfaceContainerHigh).withOpacity(.82),
+        ),
         (tint ?? cs.surfaceContainerHigh).withOpacity(.68),
       ],
     ),
-    boxShadow: [BoxShadow(color: Colors.black.withOpacity(.13), blurRadius: 12, offset: const Offset(0, 3))],
+    boxShadow: [
+      BoxShadow(
+        color: Colors.black.withOpacity(.13),
+        blurRadius: 12,
+        offset: const Offset(0, 3),
+      ),
+    ],
   );
 }
 
 class AiChatPage extends StatefulWidget {
-  const AiChatPage(this.s, {super.key, this.attachment, this.attachmentLabel, this.autoAsk});
+  const AiChatPage(
+    this.s, {
+    super.key,
+    this.attachment,
+    this.attachmentLabel,
+    this.autoAsk,
+  });
   final Store s;
 
   /// Text attached to the first question (full log, or one line).
@@ -871,16 +974,30 @@ const _freeModels = ['glm-4.7-flash', 'glm-4.5-flash'];
 /// GLM-4.5 Flash is NOT one of them — it is a Z.ai model, which is
 /// why the app default stays on Z.ai's glm-4.5-flash while these
 /// three are switchable choices.
-const _gonkaModels = ['zai-org/GLM-5.3-Flash', 'deepseek-ai/DeepSeek-V4-Flash-0731', 'MiniMaxAI/MiniMax-M2.7'];
-const _cfModels = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.2-11b-vision-instruct'];
-String _cfLabel(String m) => m.contains('3.3-70b') ? 'Llama 3.3 70B' : m.contains('3.1-8b') ? 'Llama 3.1 8B' : m.contains('3.2-11b-vision') ? 'Llama 3.2 11B Vision' : m;
+const _gonkaModels = [
+  'zai-org/GLM-5.3-Flash',
+  'deepseek-ai/DeepSeek-V4-Flash-0731',
+  'MiniMaxAI/MiniMax-M2.7',
+];
+const _cfModels = [
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/meta/llama-3.1-8b-instruct-fast',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+];
+String _cfLabel(String m) => m.contains('3.3-70b')
+    ? 'Llama 3.3 70B'
+    : m.contains('3.1-8b')
+    ? 'Llama 3.1 8B'
+    : m.contains('3.2-11b-vision')
+    ? 'Llama 3.2 11B Vision'
+    : m;
 
 String _gonkaLabel(String m) => switch (m) {
-      'zai-org/GLM-5.3-Flash' => 'GLM-5.3 Flash',
-      'deepseek-ai/DeepSeek-V4-Flash-0731' => 'DeepSeek V4 Flash',
-      'MiniMaxAI/MiniMax-M2.7' => 'MiniMax M2.7',
-      _ => m,
-    };
+  'zai-org/GLM-5.3-Flash' => 'GLM-5.3 Flash',
+  'deepseek-ai/DeepSeek-V4-Flash-0731' => 'DeepSeek V4 Flash',
+  'MiniMaxAI/MiniMax-M2.7' => 'MiniMax M2.7',
+  _ => m,
+};
 
 /// Display name for a model id in the fallback note: Gonka ids
 /// get their short label, everything else shows its id.
@@ -985,7 +1102,9 @@ class _AiChatState extends State<AiChatPage> {
   File _chatsFile() {
     const d = '/data/data/com.v2rayag.v2rayag/files';
     final dir = Directory(d);
-    return File('${dir.existsSync() ? d : Directory.systemTemp.path}/aichats.json');
+    return File(
+      '${dir.existsSync() ? d : Directory.systemTemp.path}/aichats.json',
+    );
   }
 
   void _loadChats() {
@@ -1000,20 +1119,24 @@ class _AiChatState extends State<AiChatPage> {
         for (final x in (m['msgs'] as List? ?? [])) {
           final xm = x as Map<String, dynamic>;
           final ts = xm['ts'];
-          ms.add(_Msg(
-            xm['u'] == true,
-            '${xm['t'] ?? ''}',
-            xm['a'] as String?,
-            ts is int ? DateTime.fromMillisecondsSinceEpoch(ts) : null,
-            xm['cl'] as String?,
-          ));
+          ms.add(
+            _Msg(
+              xm['u'] == true,
+              '${xm['t'] ?? ''}',
+              xm['a'] as String?,
+              ts is int ? DateTime.fromMillisecondsSinceEpoch(ts) : null,
+              xm['cl'] as String?,
+            ),
+          );
         }
-        savedChats.add(_Chat(
-          id: '${m['id'] ?? ''}',
-          title: '${m['title'] ?? ''}',
-          msgs: ms,
-          pinned: m['p'] == true,
-        ));
+        savedChats.add(
+          _Chat(
+            id: '${m['id'] ?? ''}',
+            title: '${m['title'] ?? ''}',
+            msgs: ms,
+            pinned: m['p'] == true,
+          ),
+        );
       }
     } catch (_) {
       savedChats.clear();
@@ -1048,23 +1171,31 @@ class _AiChatState extends State<AiChatPage> {
           savedChats.removeLast();
         }
       }
-      _chatsFile().writeAsStringSync(jsonEncode(savedChats
-          .map((c) => {
-                'id': c.id,
-                'title': c.title,
-                if (c.pinned) 'p': true,
-                'msgs': c.msgs
-                    .map((m) => {
+      _chatsFile().writeAsStringSync(
+        jsonEncode(
+          savedChats
+              .map(
+                (c) => {
+                  'id': c.id,
+                  'title': c.title,
+                  if (c.pinned) 'p': true,
+                  'msgs': c.msgs
+                      .map(
+                        (m) => {
                           'u': m.user,
                           't': m.text,
                           if (m.attach != null) 'a': m.attach,
                           if (m.time != null)
                             'ts': m.time!.millisecondsSinceEpoch,
                           if (m.connLink != null) 'cl': m.connLink,
-                        })
-                    .toList(),
-              })
-          .toList()));
+                        },
+                      )
+                      .toList(),
+                },
+              )
+              .toList(),
+        ),
+      );
     } catch (_) {}
   }
 
@@ -1098,8 +1229,10 @@ class _AiChatState extends State<AiChatPage> {
   void _newChat() {
     if (busy || actionProgress != null) return;
     _saveChats();
-    setState(() => _applyChat(
-        DateTime.now().millisecondsSinceEpoch.toString(), '', []));
+    setState(
+      () =>
+          _applyChat(DateTime.now().millisecondsSinceEpoch.toString(), '', []),
+    );
   }
 
   /// Renames a sidebar chat (its open title follows when the
@@ -1176,15 +1309,18 @@ class _AiChatState extends State<AiChatPage> {
     if (_fallbackChain(s).isEmpty) {
       if (mounted) {
         setState(() {
-          msgs.add(_m(
+          msgs.add(
+            _m(
               false,
               s.aiProvider == 'cf'
                   ? s.tLang('cfnokey', fa)
                   : s.aiProvider == 'gonka'
-                      ? s.tLang('gonkanokey', fa)
-                      : s.aiProvider == 'custom'
-                          ? s.tLang('customnokey', fa)
-                          : s.tLang('ainokey', fa)));
+                  ? s.tLang('gonkanokey', fa)
+                  : s.aiProvider == 'custom'
+                  ? s.tLang('customnokey', fa)
+                  : s.tLang('ainokey', fa),
+            ),
+          );
           busy = false;
         });
         _saveChats();
@@ -1213,8 +1349,9 @@ class _AiChatState extends State<AiChatPage> {
         _saveChats();
         return;
       }
-      final detail =
-          e is TimeoutException ? 'timed out, try again' : 'network error';
+      final detail = e is TimeoutException
+          ? 'timed out, try again'
+          : 'network error';
       setState(() {
         msgs.add(_m(false, '${s.tLang('aifailed', fa)}: $detail'));
         busy = false;
@@ -1258,8 +1395,7 @@ class _AiChatState extends State<AiChatPage> {
           final n = savedChats.first;
           _applyChat(n.id, n.title, n.msgs);
         } else {
-          _applyChat(
-              DateTime.now().millisecondsSinceEpoch.toString(), '', []);
+          _applyChat(DateTime.now().millisecondsSinceEpoch.toString(), '', []);
         }
       }
     });
@@ -1347,7 +1483,8 @@ class _AiChatState extends State<AiChatPage> {
     var content = q;
     if (attached != null && attached!.isNotEmpty) {
       var att = attached!;
-      if (att.length > 12000) att = '[earlier lines cut]\n${att.substring(att.length - 12000)}';
+      if (att.length > 12000)
+        att = '[earlier lines cut]\n${att.substring(att.length - 12000)}';
       content = 'Attached ${attachLabel ?? 'log'}:\n```\n$att\n```\n\n$q';
       attached = null; // sent once; history keeps it for follow-ups
       attachLabel = null;
@@ -1357,8 +1494,7 @@ class _AiChatState extends State<AiChatPage> {
     // user typed, and local answers/actions still see the
     // typed text alone.
     if (quote != null && quote.isNotEmpty) {
-      final short =
-          quote.length > 500 ? '${quote.substring(0, 500)}…' : quote;
+      final short = quote.length > 500 ? '${quote.substring(0, 500)}…' : quote;
       content = 'In reply to your earlier message: "$short"\n\n$content';
     }
     final img = pendingImage;
@@ -1373,9 +1509,7 @@ class _AiChatState extends State<AiChatPage> {
           {'type': 'text', 'text': content},
           {
             'type': 'image_url',
-            'image_url': {
-              'url': 'data:$imgMime;base64,${base64Encode(img)}'
-            }
+            'image_url': {'url': 'data:$imgMime;base64,${base64Encode(img)}'},
           },
         ],
       });
@@ -1411,7 +1545,8 @@ class _AiChatState extends State<AiChatPage> {
       // The hint depends on the real state: "connect first"
       // is wrong advice when the tunnel is already up and the
       // current server itself blocks the AI endpoint.
-      final connected = s.engine.state.phase == Phase.connected ||
+      final connected =
+          s.engine.state.phase == Phase.connected ||
           s.psiphon.state.phase == PsiphonPhase.connected;
       final isNet = e is TimeoutException || e is SocketException;
       // VPN-off disaster case: the AI endpoint is filtered on the
@@ -1425,7 +1560,12 @@ class _AiChatState extends State<AiChatPage> {
           final httpPort = s.psiphon.state.httpPort;
           if (httpPort != null && httpPort > 0) {
             try {
-              final reply = await _chat(s, history, proxyPort: httpPort, fa: fa);
+              final reply = await _chat(
+                s,
+                history,
+                proxyPort: httpPort,
+                fa: fa,
+              );
               if (!mounted) return;
               _compactAttachmentHistory(q, sendAttach);
               setState(() {
@@ -1454,8 +1594,8 @@ class _AiChatState extends State<AiChatPage> {
       final detail = e is TimeoutException
           ? 'timed out, try again'
           : e is SocketException
-              ? (connected ? s.tLang('ainetconn', fa) : s.tLang('ainet', fa))
-              : 'network error';
+          ? (connected ? s.tLang('ainetconn', fa) : s.tLang('ainet', fa))
+          : 'network error';
       setState(() {
         msgs.add(_m(false, '${s.tLang('aifailed', fa)}: $detail'));
         busy = false;
@@ -1486,7 +1626,10 @@ class _AiChatState extends State<AiChatPage> {
       if (_chatCancelled) return false;
       final p = s.psiphon.state.phase;
       if (p == PsiphonPhase.connected) return true;
-      if (p == PsiphonPhase.failed || p == PsiphonPhase.needsConfig || p == PsiphonPhase.idle) return false;
+      if (p == PsiphonPhase.failed ||
+          p == PsiphonPhase.needsConfig ||
+          p == PsiphonPhase.idle)
+        return false;
       await Future.delayed(const Duration(seconds: 1));
     }
     return s.psiphon.state.phase == PsiphonPhase.connected;
@@ -1551,10 +1694,16 @@ class _AiChatState extends State<AiChatPage> {
                 parts.add(loc);
               }
               if (cur.delayMs != null) parts.add('${cur.delayMs} ms');
-              parts.add('↓ ${_fmtBytes(t.downTotal)} ↑ ${_fmtBytes(t.upTotal)}');
+              parts.add(
+                '↓ ${_fmtBytes(t.downTotal)} ↑ ${_fmtBytes(t.upTotal)}',
+              );
               setState(() {
-                msgs.add(_m(false,
-                    parts.isEmpty ? s.t('aistatsnone') : parts.join(' · ')));
+                msgs.add(
+                  _m(
+                    false,
+                    parts.isEmpty ? s.t('aistatsnone') : parts.join(' · '),
+                  ),
+                );
               });
               _saveChats();
             },
@@ -1572,8 +1721,7 @@ class _AiChatState extends State<AiChatPage> {
               setState(() {});
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content:
-                      Text(s.t(added ? 'aifavadded' : 'aifavremoved')),
+                  content: Text(s.t(added ? 'aifavadded' : 'aifavremoved')),
                   duration: const Duration(seconds: 1),
                 ),
               );
@@ -1584,9 +1732,11 @@ class _AiChatState extends State<AiChatPage> {
             label: Text(s.t('speedtest'), style: labelStyle),
             style: btnStyle,
             onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => SpeedTestPage(s, autoStart: true))),
+              context,
+              MaterialPageRoute(
+                builder: (_) => SpeedTestPage(s, autoStart: true),
+              ),
+            ),
           ),
         ],
       ),
@@ -1608,7 +1758,9 @@ class _AiChatState extends State<AiChatPage> {
         s.save();
         if (!mounted) return;
         setState(() {
-          msgs.add(_m(false, '${s.tLang('aimodeset', fa)} ${s.tLang(a.mode!, fa)}'));
+          msgs.add(
+            _m(false, '${s.tLang('aimodeset', fa)} ${s.tLang(a.mode!, fa)}'),
+          );
           busy = false;
         });
       case _ActionKind.find:
@@ -1681,7 +1833,8 @@ class _AiChatState extends State<AiChatPage> {
         var failRounds = 0;
         for (var round = 0; round < 10 && !_connectCancelled; round++) {
           final bundles = (a.bundles ?? const <ProviderBundle>[])
-              .map((b) => ProviderBundle(
+              .map(
+                (b) => ProviderBundle(
                   b.id,
                   b.name,
                   b.links.where((l) => !excluded.contains(l)).toList(),
@@ -1689,8 +1842,11 @@ class _AiChatState extends State<AiChatPage> {
                   // or chat connects lose the live usage box.
                   {
                     for (final l in b.links)
-                      if (!excluded.contains(l) && b.origin[l] != null) l: b.origin[l]!
-                  }))
+                      if (!excluded.contains(l) && b.origin[l] != null)
+                        l: b.origin[l]!,
+                  },
+                ),
+              )
               .where((b) => b.links.isNotEmpty)
               .toList();
           if (bundles.isEmpty) break;
@@ -1741,12 +1897,14 @@ class _AiChatState extends State<AiChatPage> {
             actionProgress = null;
             actionProgressTesting = false;
             actionProgressCancellable = false;
-            msgs.add(_m(
-              false,
-              triedMismatch
-                  ? '${s.tLang('aicountrymismatch', fa)} ${countryName(a.country!, fa)}'
-                  : '${s.tLang('aiconnectfail', fa)}${failDetail.isEmpty ? '' : ' $failDetail'}',
-            ));
+            msgs.add(
+              _m(
+                false,
+                triedMismatch
+                    ? '${s.tLang('aicountrymismatch', fa)} ${countryName(a.country!, fa)}'
+                    : '${s.tLang('aiconnectfail', fa)}${failDetail.isEmpty ? '' : ' $failDetail'}',
+              ),
+            );
             busy = false;
           });
           _saveChats();
@@ -1761,13 +1919,15 @@ class _AiChatState extends State<AiChatPage> {
           // The shortcuts live under this message (persisted on
           // it) until a disconnect or a newer connection hides
           // them — later messages and page returns keep them.
-          msgs.add(_Msg(
-            false,
-            '${s.tLang('aiconnected', fa)} ${cur.configName ?? ''}${cur.delayMs == null ? '' : ' (${cur.delayMs} ms)'}',
-            null,
-            DateTime.now(),
-            connLink,
-          ));
+          msgs.add(
+            _Msg(
+              false,
+              '${s.tLang('aiconnected', fa)} ${cur.configName ?? ''}${cur.delayMs == null ? '' : ' (${cur.delayMs} ms)'}',
+              null,
+              DateTime.now(),
+              connLink,
+            ),
+          );
         });
         _saveChats();
         // Success leaves the chat for the Connected page, so
@@ -1808,7 +1968,7 @@ class _AiChatState extends State<AiChatPage> {
         unawaited(s.connect());
         final started = DateTime.now();
         PsiphonPhase? settled;
-        for (var i = 0;; i++) {
+        for (var i = 0; ; i++) {
           if (!mounted) return;
           final ph = s.psiphon.state.phase;
           if (ph == PsiphonPhase.connected || ph == PsiphonPhase.failed) {
@@ -1837,12 +1997,14 @@ class _AiChatState extends State<AiChatPage> {
           final p = s.psiphon.state;
           setState(() {
             actionProgress = null;
-            msgs.add(_m(
-              false,
-              '${s.tLang('aipsiconnected', fa)} $label'
-              '${p.exitIp == null ? '' : ' — ${p.exitIp}'}'
-              '${p.location == null ? '' : ' (${p.location})'}',
-            ));
+            msgs.add(
+              _m(
+                false,
+                '${s.tLang('aipsiconnected', fa)} $label'
+                '${p.exitIp == null ? '' : ' — ${p.exitIp}'}'
+                '${p.location == null ? '' : ' (${p.location})'}',
+              ),
+            );
           });
           await Future.delayed(const Duration(milliseconds: 900));
           if (mounted) {
@@ -1852,11 +2014,13 @@ class _AiChatState extends State<AiChatPage> {
             s.psiphonVpnError.isNotEmpty) {
           setState(() {
             actionProgress = null;
-            msgs.add(_m(
-              false,
-              '${s.tLang('aiconnectfail', fa)}'
-              '${s.psiphonVpnError.isEmpty ? '' : ' — ${s.psiphonVpnError}'}',
-            ));
+            msgs.add(
+              _m(
+                false,
+                '${s.tLang('aiconnectfail', fa)}'
+                '${s.psiphonVpnError.isEmpty ? '' : ' — ${s.psiphonVpnError}'}',
+              ),
+            );
           });
         } else {
           setState(() {
@@ -1901,7 +2065,12 @@ class _AiChatState extends State<AiChatPage> {
   /// the same way. When every model fails on the network, the
   /// TimeoutException propagates so _send's Psiphon fallback (for
   /// a filtered network) still runs.
-  Future<String> _chat(Store s, List<Map<String, dynamic>> history, {int? proxyPort, required bool fa}) async {
+  Future<String> _chat(
+    Store s,
+    List<Map<String, dynamic>> history, {
+    int? proxyPort,
+    required bool fa,
+  }) async {
     final hasImage = history.any((m) => m['content'] is List);
     final chain = _fallbackChain(s, visionFirst: hasImage);
     if (chain.isEmpty) return s.tLang('aikeybad', fa);
@@ -1909,16 +2078,29 @@ class _AiChatState extends State<AiChatPage> {
     String? lastReason;
     // v10.1.12: cap API history to the last 24 turns; unbounded
     // history eventually blows context and fails generically.
-    final trimmed = history.length > 24 ? history.sublist(history.length - 24) : history;
+    final trimmed = history.length > 24
+        ? history.sublist(history.length - 24)
+        : history;
     for (var i = 0; i < chain.length; i++) {
       if (_chatCancelled) throw _ChatCancelled();
       final c = chain[i];
       if (i > 0 && mounted) {
-        setState(() => modelSwitchNote = '${s.tLang('aiswitched', fa)} ${_modelLabel(c.model)}');
+        setState(
+          () => modelSwitchNote =
+              '${s.tLang('aiswitched', fa)} ${_modelLabel(c.model)}',
+        );
       }
       late final ({String? answer, bool network, String? reason}) r;
       try {
-        r = await _chatOnce(s, trimmed, proxyPort: proxyPort, fa: fa, base: c.base, key: c.key, model: c.model);
+        r = await _chatOnce(
+          s,
+          trimmed,
+          proxyPort: proxyPort,
+          fa: fa,
+          base: c.base,
+          key: c.key,
+          model: c.model,
+        );
       } catch (e) {
         if (_chatCancelled) throw _ChatCancelled();
         rethrow;
@@ -1941,7 +2123,10 @@ class _AiChatState extends State<AiChatPage> {
   /// with a Gonka key), then every user-added provider's models.
   /// The current pick is first; duplicates (same base + model)
   /// are skipped.
-  List<({String base, String key, String model})> _fallbackChain(Store s, {bool visionFirst = false}) {
+  List<({String base, String key, String model})> _fallbackChain(
+    Store s, {
+    bool visionFirst = false,
+  }) {
     final chain = <({String base, String key, String model})>[];
     void add(String base, String key, String model) {
       if (key.isEmpty || base.isEmpty) return;
@@ -1952,12 +2137,30 @@ class _AiChatState extends State<AiChatPage> {
     final cf = s.aiProvider == 'cf';
     final gonka = s.aiProvider == 'gonka';
     final custom = s.aiProvider == 'custom';
-    final base = (cf ? s.cfBase : gonka ? s.gonkaBase : custom ? s.customBase : s.aiBase).replaceAll(RegExp(r'/+$'), '');
-    final key = cf ? s.cfKey : gonka ? s.gonkaKey : custom ? s.customKey : s.aiKey;
+    final base =
+        (cf
+                ? s.cfBase
+                : gonka
+                ? s.gonkaBase
+                : custom
+                ? s.customBase
+                : s.aiBase)
+            .replaceAll(RegExp(r'/+$'), '');
+    final key = cf
+        ? s.cfKey
+        : gonka
+        ? s.gonkaKey
+        : custom
+        ? s.customKey
+        : s.aiKey;
     // v10.1.12: photo turns go to a vision-capable model first
     // instead of dying on the default text model.
     if (visionFirst) {
-      add(s.cfBase.replaceAll(RegExp(r'/+$'), ''), s.cfKey, '@cf/meta/llama-3.2-11b-vision-instruct');
+      add(
+        s.cfBase.replaceAll(RegExp(r'/+$'), ''),
+        s.cfKey,
+        '@cf/meta/llama-3.2-11b-vision-instruct',
+      );
     }
     add(base, key, s.aiChatModel);
     for (final m in _freeModels) {
@@ -1984,8 +2187,15 @@ class _AiChatState extends State<AiChatPage> {
   /// explanation); answer == null means "try the next model",
   /// with network telling whether the failure was on the network
   /// (timeout, socket, 5xx) or the model just gave nothing.
-  Future<({String? answer, bool network, String? reason})> _chatOnce(Store s, List<Map<String, dynamic>> history,
-      {int? proxyPort, required bool fa, required String base, required String key, required String model}) async {
+  Future<({String? answer, bool network, String? reason})> _chatOnce(
+    Store s,
+    List<Map<String, dynamic>> history, {
+    int? proxyPort,
+    required bool fa,
+    required String base,
+    required String key,
+    required String model,
+  }) async {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     _activeChatClient = c;
     // Psiphon fallback: route through its HTTP proxy instead of the
@@ -1995,92 +2205,114 @@ class _AiChatState extends State<AiChatPage> {
     try {
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
-        final req = await c.postUrl(Uri.parse('$base/chat/completions'));
-        req.headers.set('Content-Type', 'application/json');
-        req.headers.set('Authorization', 'Bearer $key');
-        req.add(utf8.encode(jsonEncode({
-          'model': model,
-          'messages': [
-            {'role': 'system', 'content': _systemPrompt(s, fa)},
-            ...history,
-          ],
-          'temperature': 0.3,
-          'max_tokens': 1200,
-        })));
-        final res = await req.close().timeout(const Duration(seconds: 15));
-        final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 15));
-        if (res.statusCode == 429 && attempt == 0) {
-          // Free tiers allow ~1 request/sec: a rapid second tap
-          // trips 429 even though the key is fine. One retry
-          // after a short pause fixes the tap-tap case; a
-          // sustained 429 (shared daily quota) still reports.
-          await Future.delayed(const Duration(milliseconds: 2500));
-          continue;
-        }
-        if (res.statusCode != 200) {
-          // Plain, actionable reason: a bad/expired key must read
-          // as exactly that, not as a generic failure.
-          var detail = '';
-          try {
-            final j = jsonDecode(body) as Map<String, dynamic>;
-            final err = j['error'];
-            if (err is Map && err['message'] != null) detail = '${err['message']}';
-          } catch (_) {}
-          if (detail.length > 200) detail = detail.substring(0, 200);
-          final lowDetail = detail.toLowerCase();
-          if (res.statusCode == 400 &&
-              (lowDetail.contains('sensitive') || lowDetail.contains('unsafe'))) {
-            return (answer: s.tLang('aifilter', fa), network: false, reason: null);
+          final req = await c.postUrl(Uri.parse('$base/chat/completions'));
+          req.headers.set('Content-Type', 'application/json');
+          req.headers.set('Authorization', 'Bearer $key');
+          req.add(
+            utf8.encode(
+              jsonEncode({
+                'model': model,
+                'messages': [
+                  {'role': 'system', 'content': _systemPrompt(s, fa)},
+                  ...history,
+                ],
+                'temperature': 0.3,
+                'max_tokens': 1200,
+              }),
+            ),
+          );
+          final res = await req.close().timeout(const Duration(seconds: 15));
+          final body = await res
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 15));
+          if (res.statusCode == 429 && attempt == 0) {
+            // Free tiers allow ~1 request/sec: a rapid second tap
+            // trips 429 even though the key is fine. One retry
+            // after a short pause fixes the tap-tap case; a
+            // sustained 429 (shared daily quota) still reports.
+            await Future.delayed(const Duration(milliseconds: 2500));
+            continue;
           }
-          // Vision is per-model, not per-app: if the provider
-          // rejects an image part, say so honestly instead of
-          // pretending the photo was seen.
-          if (res.statusCode == 400 &&
-              (lowDetail.contains('image') ||
-                  lowDetail.contains('vision') ||
-                  lowDetail.contains('multimodal'))) {
-            return (answer: null, network: false, reason: s.tLang('ainovision', fa));
+          if (res.statusCode != 200) {
+            // Plain, actionable reason: a bad/expired key must read
+            // as exactly that, not as a generic failure.
+            var detail = '';
+            try {
+              final j = jsonDecode(body) as Map<String, dynamic>;
+              final err = j['error'];
+              if (err is Map && err['message'] != null)
+                detail = '${err['message']}';
+            } catch (_) {}
+            if (detail.length > 200) detail = detail.substring(0, 200);
+            final lowDetail = detail.toLowerCase();
+            if (res.statusCode == 400 &&
+                (lowDetail.contains('sensitive') ||
+                    lowDetail.contains('unsafe'))) {
+              return (
+                answer: s.tLang('aifilter', fa),
+                network: false,
+                reason: null,
+              );
+            }
+            // Vision is per-model, not per-app: if the provider
+            // rejects an image part, say so honestly instead of
+            // pretending the photo was seen.
+            if (res.statusCode == 400 &&
+                (lowDetail.contains('image') ||
+                    lowDetail.contains('vision') ||
+                    lowDetail.contains('multimodal'))) {
+              return (
+                answer: null,
+                network: false,
+                reason: s.tLang('ainovision', fa),
+              );
+            }
+            // 5xx is a "not responding" failure: another model
+            // may answer. Everything else below is final.
+            if (res.statusCode >= 500)
+              return (answer: null, network: true, reason: null);
+            final isGonka = base == s.gonkaBase;
+            final why = switch (res.statusCode) {
+              401 => s.tLang('aikeybad', fa),
+              402 =>
+                isGonka
+                    ? s.tLang('gonkacredit', fa)
+                    : '${s.tLang('aifailed', fa)} (HTTP 402${detail.isEmpty ? '' : ': $detail'})',
+              403 => s.tLang('aiforbidden', fa),
+              429 => s.tLang('aiquota', fa),
+              _ =>
+                '${s.tLang('aifailed', fa)} (HTTP ${res.statusCode}${detail.isEmpty ? '' : ': $detail'})',
+            };
+            // v10.1.12: auth/quota failures are per-provider, not
+            // final — the next provider in the chain may answer.
+            // The reason is kept and shown only if all fail.
+            return (answer: null, network: false, reason: why);
           }
-          // 5xx is a "not responding" failure: another model
-          // may answer. Everything else below is final.
-          if (res.statusCode >= 500) return (answer: null, network: true, reason: null);
-          final isGonka = base == s.gonkaBase;
-          final why = switch (res.statusCode) {
-            401 => s.tLang('aikeybad', fa),
-            402 => isGonka
-                ? s.tLang('gonkacredit', fa)
-                : '${s.tLang('aifailed', fa)} (HTTP 402${detail.isEmpty ? '' : ': $detail'})',
-            403 => s.tLang('aiforbidden', fa),
-            429 => s.tLang('aiquota', fa),
-            _ => '${s.tLang('aifailed', fa)} (HTTP ${res.statusCode}${detail.isEmpty ? '' : ': $detail'})',
-          };
-          // v10.1.12: auth/quota failures are per-provider, not
-          // final — the next provider in the chain may answer.
-          // The reason is kept and shown only if all fail.
-          return (answer: null, network: false, reason: why);
-        }
-        final j = jsonDecode(body) as Map<String, dynamic>;
-        final choices = j['choices'] as List?;
-        String? text;
-        if (choices != null && choices.isNotEmpty) {
-          final msg = choices[0]['message'];
-          if (msg is Map) {
-            final content = msg['content'];
-            if (content is String) {
-              text = content;
-            } else if (content is List) {
-              // Parts-array content (some providers): join text parts.
-              text = content
-                  .whereType<Map>()
-                  .map((e) => '${e['text'] ?? ''}')
-                  .join();
+          final j = jsonDecode(body) as Map<String, dynamic>;
+          final choices = j['choices'] as List?;
+          String? text;
+          if (choices != null && choices.isNotEmpty) {
+            final msg = choices[0]['message'];
+            if (msg is Map) {
+              final content = msg['content'];
+              if (content is String) {
+                text = content;
+              } else if (content is List) {
+                // Parts-array content (some providers): join text parts.
+                text = content
+                    .whereType<Map>()
+                    .map((e) => '${e['text'] ?? ''}')
+                    .join();
+              }
             }
           }
-        }
-        if (text == null || text.trim().isEmpty) return (answer: null, network: false, reason: null);
-        final cleaned = _cleanReply(text.trim());
-        if (cleaned.isEmpty) return (answer: null, network: false, reason: null);
-        return (answer: cleaned, network: false, reason: null);
+          if (text == null || text.trim().isEmpty)
+            return (answer: null, network: false, reason: null);
+          final cleaned = _cleanReply(text.trim());
+          if (cleaned.isEmpty)
+            return (answer: null, network: false, reason: null);
+          return (answer: cleaned, network: false, reason: null);
         } on TimeoutException {
           return (answer: null, network: true, reason: null);
         } on SocketException {
@@ -2147,9 +2379,8 @@ class _AiChatState extends State<AiChatPage> {
     final bytes = await f.readAsBytes();
     if (bytes.length > 4 * 1024 * 1024) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(s.t('aibigimage'))),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(s.t('aibigimage'))));
       }
       return;
     }
@@ -2170,9 +2401,8 @@ class _AiChatState extends State<AiChatPage> {
     final bytes = await f.readAsBytes();
     if (bytes.length > 2 * 1024 * 1024) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(s.t('aibigfile'))),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(s.t('aibigfile'))));
       }
       return;
     }
@@ -2181,9 +2411,8 @@ class _AiChatState extends State<AiChatPage> {
       text = utf8.decode(bytes);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(s.t('aibadfile'))),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(s.t('aibadfile'))));
       }
       return;
     }
@@ -2212,36 +2441,41 @@ class _AiChatState extends State<AiChatPage> {
     return [
       PopupMenuItem(
         enabled: false,
-        child: Row(children: [
-          Expanded(
-            child: Text(name, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-          ),
-          IconButton(
-            icon: Icon(
-              collapsed ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
-              size: 18,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                name,
+                style: TextStyle(fontSize: 12, color: mutedColor(context)),
+              ),
             ),
-            padding: const EdgeInsets.all(4),
-            constraints: const BoxConstraints(),
-            onPressed: () {
-              setState(() {
-                if (collapsed) {
-                  s.collapsedProviders.remove(name);
-                } else {
-                  s.collapsedProviders.add(name);
-                }
-                s.save();
-              });
-              Navigator.of(context).pop();
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.close, size: 18),
-            padding: const EdgeInsets.all(4),
-            constraints: const BoxConstraints(),
-            onPressed: () => _confirmDeleteProvider(name),
-          ),
-        ]),
+            IconButton(
+              icon: Icon(
+                collapsed ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
+                size: 18,
+              ),
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(),
+              onPressed: () {
+                setState(() {
+                  if (collapsed) {
+                    s.collapsedProviders.remove(name);
+                  } else {
+                    s.collapsedProviders.add(name);
+                  }
+                  s.save();
+                });
+                Navigator.of(context).pop();
+              },
+            ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 18),
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(),
+              onPressed: () => _confirmDeleteProvider(name),
+            ),
+          ],
+        ),
       ),
       if (!collapsed)
         for (final m in (s.customProviders[i]['models'] as List))
@@ -2252,17 +2486,21 @@ class _AiChatState extends State<AiChatPage> {
               // for dead or paid models, while the rest stay.
               // A quick tap still picks the model normally.
               onLongPress: () => _confirmDeleteModel(i, '$m'),
-              child: Row(children: [
-                if (s.aiProvider == 'custom' &&
-                    s.customName == name &&
-                    m == s.customModel)
-                  const Icon(Icons.check, size: 16),
-                if (s.aiProvider == 'custom' &&
-                    s.customName == name &&
-                    m == s.customModel)
-                  const SizedBox(width: 6),
-                Expanded(child: Text('$m', style: const TextStyle(fontSize: 13))),
-              ]),
+              child: Row(
+                children: [
+                  if (s.aiProvider == 'custom' &&
+                      s.customName == name &&
+                      m == s.customModel)
+                    const Icon(Icons.check, size: 16),
+                  if (s.aiProvider == 'custom' &&
+                      s.customName == name &&
+                      m == s.customModel)
+                    const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('$m', style: const TextStyle(fontSize: 13)),
+                  ),
+                ],
+              ),
             ),
           ),
     ];
@@ -2374,7 +2612,9 @@ class _AiChatState extends State<AiChatPage> {
             base = base.replaceAll(RegExp(r'/+$'), '');
             if (base.endsWith('/chat/completions')) {
               base = base.substring(
-                  0, base.length - '/chat/completions'.length);
+                0,
+                base.length - '/chat/completions'.length,
+              );
             }
             base = base.replaceAll(RegExp(r'/+$'), '');
             setD(() {
@@ -2387,8 +2627,9 @@ class _AiChatState extends State<AiChatPage> {
               try {
                 final req = await c.getUrl(Uri.parse('$base/models'));
                 req.headers.set('Authorization', 'Bearer $key');
-                final res =
-                    await req.close().timeout(const Duration(seconds: 20));
+                final res = await req.close().timeout(
+                  const Duration(seconds: 20),
+                );
                 final body = await res.transform(utf8.decoder).join();
                 if (res.statusCode != 200) {
                   // Show the provider's own reason, not just the
@@ -2463,8 +2704,7 @@ class _AiChatState extends State<AiChatPage> {
                 children: [
                   TextField(
                     controller: nameCtl,
-                    decoration:
-                        InputDecoration(labelText: s.t('aiprovider')),
+                    decoration: InputDecoration(labelText: s.t('aiprovider')),
                   ),
                   const SizedBox(height: 8),
                   TextField(
@@ -2477,8 +2717,7 @@ class _AiChatState extends State<AiChatPage> {
                   const SizedBox(height: 8),
                   TextField(
                     controller: keyCtl,
-                    decoration:
-                        InputDecoration(labelText: s.t('aiapikey')),
+                    decoration: InputDecoration(labelText: s.t('aiapikey')),
                     obscureText: true,
                   ),
                   if (status != null) ...[
@@ -2496,32 +2735,36 @@ class _AiChatState extends State<AiChatPage> {
                   if (s.customProviders.isNotEmpty) ...[
                     const Divider(height: 24),
                     for (final p in s.customProviders)
-                      Row(children: [
-                        Expanded(
-                          child: Text(
-                            p['name'] as String,
-                            style: const TextStyle(fontSize: 13),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              p['name'] as String,
+                              style: const TextStyle(fontSize: 13),
+                            ),
                           ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete, size: 18),
-                          onPressed: () {
-                            final wasSelected = s.aiProvider == 'custom' &&
-                                s.customName == p['name'];
-                            s.customProviders.removeWhere(
-                                (x) => x['name'] == p['name']);
-                            s.collapsedProviders.remove(p['name']);
-                            if (wasSelected) {
-                              s.aiProvider = 'zai';
-                              s.customName = '';
-                              s.customModel = '';
-                            }
-                            s.save();
-                            setD(() {});
-                            if (mounted) setState(() {});
-                          },
-                        ),
-                      ]),
+                          IconButton(
+                            icon: const Icon(Icons.delete, size: 18),
+                            onPressed: () {
+                              final wasSelected =
+                                  s.aiProvider == 'custom' &&
+                                  s.customName == p['name'];
+                              s.customProviders.removeWhere(
+                                (x) => x['name'] == p['name'],
+                              );
+                              s.collapsedProviders.remove(p['name']);
+                              if (wasSelected) {
+                                s.aiProvider = 'zai';
+                                s.customName = '';
+                                s.customModel = '';
+                              }
+                              s.save();
+                              setD(() {});
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ],
+                      ),
                   ],
                 ],
               ),
@@ -2556,10 +2799,10 @@ class _AiChatState extends State<AiChatPage> {
     final curLabel = s.aiProvider == 'cf'
         ? _cfLabel(s.cfModel)
         : s.aiProvider == 'gonka'
-            ? _gonkaLabel(s.gonkaModel)
-            : s.aiProvider == 'custom'
-                ? s.customModel
-                : s.aiModelEff;
+        ? _gonkaLabel(s.gonkaModel)
+        : s.aiProvider == 'custom'
+        ? s.customModel
+        : s.aiModelEff;
     return Scaffold(
       key: _scaffoldKey,
       drawer: Drawer(
@@ -2569,7 +2812,11 @@ class _AiChatState extends State<AiChatPage> {
               // v10.1.1: back arrow at the top of the drawer,
               // back to the chat.
               ListTile(
-                leading: Icon(Directionality.of(context) == TextDirection.rtl ? Icons.arrow_forward : Icons.arrow_back),
+                leading: Icon(
+                  Directionality.of(context) == TextDirection.rtl
+                      ? Icons.arrow_forward
+                      : Icons.arrow_back,
+                ),
                 title: Text(s.t('aichats')),
                 onTap: () => Navigator.pop(context),
               ),
@@ -2587,87 +2834,97 @@ class _AiChatState extends State<AiChatPage> {
                     ? Center(
                         child: Text(
                           s.t('aichatempty'),
-                          style: const TextStyle(color: Colors.grey),
+                          style: TextStyle(color: mutedColor(context)),
                         ),
                       )
-                    : Builder(builder: (_) {
-                        // Pinned chats first, then the rest —
-                        // display order only; savedChats itself
-                        // stays most-recent-first so reopening
-                        // still resumes the last conversation.
-                        final display = [
-                          ...savedChats.where((c) => c.pinned),
-                          ...savedChats.where((c) => !c.pinned),
-                        ];
-                        return ListView.builder(
-                          itemCount: display.length,
-                          itemBuilder: (_, i) {
-                            final c = display[i];
-                            return ListTile(
-                              selected: c.id == currentChatId,
-                              title: Text(
-                                c.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                              onTap: () {
-                                Navigator.pop(context);
-                                _switchChat(c);
-                              },
-                              // v10.1.1: one ⋮ menu per chat
-                              // (rename / pin / delete) instead
-                              // of three icons crowding the row.
-                              // Delete asks for confirmation.
-                              trailing: PopupMenuButton<String>(
-                                icon: const Icon(Icons.more_vert, size: 18),
-                                onSelected: (v) async {
-                                  if (v == 'pin') {
-                                    c.pinned = !c.pinned;
-                                    _saveChats();
-                                    setState(() {});
-                                  } else if (v == 'rename') {
-                                    _renameChat(c);
-                                  } else if (v == 'delete') {
-                                    await _deleteChat(c.id);
-                                  }
+                    : Builder(
+                        builder: (_) {
+                          // Pinned chats first, then the rest —
+                          // display order only; savedChats itself
+                          // stays most-recent-first so reopening
+                          // still resumes the last conversation.
+                          final display = [
+                            ...savedChats.where((c) => c.pinned),
+                            ...savedChats.where((c) => !c.pinned),
+                          ];
+                          return ListView.builder(
+                            itemCount: display.length,
+                            itemBuilder: (_, i) {
+                              final c = display[i];
+                              return ListTile(
+                                selected: c.id == currentChatId,
+                                title: Text(
+                                  c.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                                onTap: () {
+                                  Navigator.pop(context);
+                                  _switchChat(c);
                                 },
-                                itemBuilder: (_) => [
-                                  PopupMenuItem(
-                                    value: 'pin',
-                                    child: Row(children: [
-                                      Icon(
-                                        c.pinned
-                                            ? Icons.push_pin
-                                            : Icons.push_pin_outlined,
-                                        size: 18,
+                                // v10.1.1: one ⋮ menu per chat
+                                // (rename / pin / delete) instead
+                                // of three icons crowding the row.
+                                // Delete asks for confirmation.
+                                trailing: PopupMenuButton<String>(
+                                  icon: const Icon(Icons.more_vert, size: 18),
+                                  onSelected: (v) async {
+                                    if (v == 'pin') {
+                                      c.pinned = !c.pinned;
+                                      _saveChats();
+                                      setState(() {});
+                                    } else if (v == 'rename') {
+                                      _renameChat(c);
+                                    } else if (v == 'delete') {
+                                      await _deleteChat(c.id);
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem(
+                                      value: 'pin',
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            c.pinned
+                                                ? Icons.push_pin
+                                                : Icons.push_pin_outlined,
+                                            size: 18,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            s.t(c.pinned ? 'aiunpin' : 'aipin'),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 8),
-                                      Text(s.t(c.pinned ? 'aiunpin' : 'aipin')),
-                                    ]),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'rename',
-                                    child: Row(children: [
-                                      const Icon(Icons.edit, size: 18),
-                                      const SizedBox(width: 8),
-                                      Text(s.t('airename')),
-                                    ]),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Row(children: [
-                                      const Icon(Icons.delete, size: 18),
-                                      const SizedBox(width: 8),
-                                      Text(s.t('aidelete')),
-                                    ]),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        );
-                      }),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'rename',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.edit, size: 18),
+                                          const SizedBox(width: 8),
+                                          Text(s.t('airename')),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.delete, size: 18),
+                                          const SizedBox(width: 8),
+                                          Text(s.t('aidelete')),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
               ),
             ],
           ),
@@ -2681,9 +2938,16 @@ class _AiChatState extends State<AiChatPage> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Theme.of(context).scaffoldBackgroundColor, Theme.of(context).colorScheme.surface],
+              colors: [
+                Theme.of(context).scaffoldBackgroundColor,
+                Theme.of(context).colorScheme.surface,
+              ],
             ),
-            border: Border(bottom: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.12))),
+            border: Border(
+              bottom: BorderSide(
+                color: Theme.of(context).colorScheme.onSurface.withOpacity(.12),
+              ),
+            ),
           ),
         ),
         // Design 1 header: title plus a live status line (model
@@ -2692,7 +2956,11 @@ class _AiChatState extends State<AiChatPage> {
         // v10.1.1: explicit back arrow in the top corner, next
         // to the title, back to the previous page.
         leading: IconButton(
-          icon: Icon(Directionality.of(context) == TextDirection.rtl ? Icons.arrow_forward : Icons.arrow_back),
+          icon: Icon(
+            Directionality.of(context) == TextDirection.rtl
+                ? Icons.arrow_forward
+                : Icons.arrow_back,
+          ),
           onPressed: () => Navigator.maybePop(context),
         ),
         title: ListenableBuilder(
@@ -2701,30 +2969,53 @@ class _AiChatState extends State<AiChatPage> {
             final ready = s.aiProvider == 'cf'
                 ? s.cfReady
                 : s.aiProvider == 'gonka'
-                    ? s.gonkaReady
-                    : s.aiProvider == 'custom'
-                        ? s.customReady
-                        : s.aiReady;
+                ? s.gonkaReady
+                : s.aiProvider == 'custom'
+                ? s.customReady
+                : s.aiReady;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: _glassDeco(context, radius: 10),
-                    child: Icon(Icons.auto_awesome, size: 17, color: Theme.of(context).colorScheme.primary),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(s.t('aichat')),
-                ]),
+                Row(
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: _glassDeco(context, radius: 10),
+                      child: Icon(
+                        Icons.auto_awesome,
+                        size: 17,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(s.t('aichat')),
+                  ],
+                ),
                 const SizedBox(height: 2),
-                Row(children: [
-                  Container(width: 6, height: 6, decoration: BoxDecoration(shape: BoxShape.circle, color: ready ? Colors.greenAccent : Colors.grey)),
-                  const SizedBox(width: 6),
-                  Text(ready ? s.t('aionline') : s.t('aioffline'), style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                ]),
+                Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: ready
+                            ? successColor(context)
+                            : mutedColor(context),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      ready ? s.t('aionline') : s.t('aioffline'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: mutedColor(context),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             );
           },
@@ -2744,7 +3035,8 @@ class _AiChatState extends State<AiChatPage> {
               }
               if (m.startsWith('custom:')) {
                 final parts = m.split(':');
-                final idx = int.tryParse(parts.length > 1 ? parts[1] : '') ?? -1;
+                final idx =
+                    int.tryParse(parts.length > 1 ? parts[1] : '') ?? -1;
                 if (idx >= 0 && idx < s.customProviders.length) {
                   final p = s.customProviders[idx];
                   s.aiProvider = 'custom';
@@ -2772,35 +3064,68 @@ class _AiChatState extends State<AiChatPage> {
               setState(() {});
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(enabled: false, child: Text('V2rayAG Ai', style: TextStyle(fontSize: 12, color: Colors.grey))),
+              PopupMenuItem(
+                enabled: false,
+                child: Text(
+                  'V2rayAG Ai',
+                  style: TextStyle(fontSize: 12, color: mutedColor(context)),
+                ),
+              ),
               for (final m in _cfModels)
                 PopupMenuItem(
                   value: 'cf:$m',
-                  child: Row(children: [
-                    if (s.aiProvider == 'cf' && m == s.cfModel) const Icon(Icons.check, size: 16),
-                    if (s.aiProvider == 'cf' && m == s.cfModel) const SizedBox(width: 6),
-                    Text(_cfLabel(m), style: const TextStyle(fontSize: 13)),
-                  ]),
+                  child: Row(
+                    children: [
+                      if (s.aiProvider == 'cf' && m == s.cfModel)
+                        const Icon(Icons.check, size: 16),
+                      if (s.aiProvider == 'cf' && m == s.cfModel)
+                        const SizedBox(width: 6),
+                      Text(_cfLabel(m), style: const TextStyle(fontSize: 13)),
+                    ],
+                  ),
                 ),
-              const PopupMenuItem(enabled: false, child: Text('Z.ai', style: TextStyle(fontSize: 12, color: Colors.grey))),
+              PopupMenuItem(
+                enabled: false,
+                child: Text(
+                  'Z.ai',
+                  style: TextStyle(fontSize: 12, color: mutedColor(context)),
+                ),
+              ),
               for (final m in models)
                 PopupMenuItem(
                   value: m,
-                  child: Row(children: [
-                    if (s.aiProvider == 'zai' && m == s.aiModelEff) const Icon(Icons.check, size: 16),
-                    if (s.aiProvider == 'zai' && m == s.aiModelEff) const SizedBox(width: 6),
-                    Text(m, style: const TextStyle(fontSize: 13)),
-                  ]),
+                  child: Row(
+                    children: [
+                      if (s.aiProvider == 'zai' && m == s.aiModelEff)
+                        const Icon(Icons.check, size: 16),
+                      if (s.aiProvider == 'zai' && m == s.aiModelEff)
+                        const SizedBox(width: 6),
+                      Text(m, style: const TextStyle(fontSize: 13)),
+                    ],
+                  ),
                 ),
-              const PopupMenuItem(enabled: false, child: Text('GonkaRouter', style: TextStyle(fontSize: 12, color: Colors.grey))),
+              PopupMenuItem(
+                enabled: false,
+                child: Text(
+                  'GonkaRouter',
+                  style: TextStyle(fontSize: 12, color: mutedColor(context)),
+                ),
+              ),
               for (final m in _gonkaModels)
                 PopupMenuItem(
                   value: 'gonka:$m',
-                  child: Row(children: [
-                    if (s.aiProvider == 'gonka' && m == s.gonkaModel) const Icon(Icons.check, size: 16),
-                    if (s.aiProvider == 'gonka' && m == s.gonkaModel) const SizedBox(width: 6),
-                    Text(_gonkaLabel(m), style: const TextStyle(fontSize: 13)),
-                  ]),
+                  child: Row(
+                    children: [
+                      if (s.aiProvider == 'gonka' && m == s.gonkaModel)
+                        const Icon(Icons.check, size: 16),
+                      if (s.aiProvider == 'gonka' && m == s.gonkaModel)
+                        const SizedBox(width: 6),
+                      Text(
+                        _gonkaLabel(m),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ],
+                  ),
                 ),
               // User-added providers, each with its real models
               // from Test & Add time, then Add yours at the bottom.
@@ -2811,19 +3136,26 @@ class _AiChatState extends State<AiChatPage> {
                 ..._providerMenuItems(s, i),
               PopupMenuItem(
                 value: '__add__',
-                child: Row(children: [
-                  const Icon(Icons.add, size: 16),
-                  const SizedBox(width: 6),
-                  Text(s.t('aiaddmine'), style: const TextStyle(fontSize: 13)),
-                ]),
+                child: Row(
+                  children: [
+                    const Icon(Icons.add, size: 16),
+                    const SizedBox(width: 6),
+                    Text(
+                      s.t('aiaddmine'),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ),
               ),
             ],
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(children: [
-                Text(curLabel, style: const TextStyle(fontSize: 13)),
-                const Icon(Icons.arrow_drop_down, size: 18),
-              ]),
+              child: Row(
+                children: [
+                  Text(curLabel, style: const TextStyle(fontSize: 13)),
+                  const Icon(Icons.arrow_drop_down, size: 18),
+                ],
+              ),
             ),
           ),
           if (s.aiRemoteUrl.trim().isNotEmpty)
@@ -2846,437 +3178,681 @@ class _AiChatState extends State<AiChatPage> {
               stops: const [0, .55, 1],
               colors: [
                 Theme.of(context).scaffoldBackgroundColor,
-                Color.lerp(Theme.of(context).scaffoldBackgroundColor, Theme.of(context).colorScheme.surface, .55)!,
+                Color.lerp(
+                  Theme.of(context).scaffoldBackgroundColor,
+                  Theme.of(context).colorScheme.surface,
+                  .55,
+                )!,
                 Theme.of(context).colorScheme.surface,
               ],
             ),
           ),
-          child: Column(children: [
-          if (remoteNote != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(remoteNote!, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-              ),
-            ),
-          Expanded(
-            child: Builder(builder: (ctx) {
-              if (msgs.length != _lastMsgCount) {
-                _lastMsgCount = msgs.length;
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (_chatScroll.hasClients) _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
-                });
-              }
-              return ListView.builder(
-              controller: _chatScroll,
-              padding: const EdgeInsets.all(12),
-              itemCount: msgs.length +
-                  ((busy || actionProgress != null) ? 1 : 0),
-              itemBuilder: (_, i) {
-                if (i >= msgs.length) {
-                  // A real action-connect keeps its progress row
-                  // up until the verdict lands; a plain AI call
-                  // shows the thinking row instead.
-                  if (!busy && actionProgress != null) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Row(children: [
-                        const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            actionProgressTesting
-                                ? '${s.tLang('aitesting', actionProgressFa)} $actionProgress…'
-                                : '${s.tLang('aiconnecting', actionProgressFa)} $actionProgress…',
-                            style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withOpacity(.6), fontSize: 13),
-                          ),
-                        ),
-                        // Cancel: stops the test or the attempt
-                        // at any time, so the user can send the
-                        // next request instead of waiting it out.
-                        // Only a chat connect is cancellable.
-                        if (actionProgressCancellable)
-                          TextButton(
-                            onPressed: () {
-                              _connectCancelled = true;
-                              // v10.1.2: the Automatic engine run
-                              // only stops promptly when it is
-                              // actually stopped, not just
-                              // flagged — the loop then posts
-                              // "Cancelled" instead of hanging
-                              // on the verdict.
-                              s.disconnectAll();
-                            },
-                            child: Text(s.t('cancel')),
-                          ),
-                      ]),
-                    );
-                  }
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(children: [
-                      const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                      const SizedBox(width: 8),
-                      // v10.1.1: a model fallback announces
-                      // itself here ("Thinking… (Switched to …)")
-                      // so the switch is never silent.
-                      Expanded(
-                        child: Text(
-                          modelSwitchNote == null ? s.t('aithinking') : '${s.t('aithinking')} ($modelSwitchNote)',
-                          style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withOpacity(.6), fontSize: 13),
-                        ),
+          child: Column(
+            children: [
+              if (remoteNote != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      remoteNote!,
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 12,
                       ),
-                      // v10.1.2: Cancel on the thinking row too:
-                      // aborts the in-flight model call, so the
-                      // user can send the next request instead
-                      // of waiting out a slow model.
-                      TextButton(
-                        onPressed: () {
-                          _chatCancelled = true;
-                          _activeChatClient?.close(force: true);
-                        },
-                        child: Text(s.t('cancel')),
-                      ),
-                    ]),
-                  );
-                }
-                final m = msgs[i];
-                if (!m.user) {
-                  // Design 1 (Telegram style): the AI has a
-                  // profile — a sparkle avatar tinted with the
-                  // theme accent — and its own bubble on the
-                  // left, with the time underneath, so AI and
-                  // user messages never blend. Every color here
-                  // comes from the theme, so changing the app
-                  // theme recolors the chat too. Direction comes
-                  // from the message itself, so a Persian answer
-                  // with English terms inside lays out correctly
-                  // instead of scrambling.
-                  final cs = Theme.of(context).colorScheme;
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          width: 32,
-                          height: 32,
-                          decoration: _glassDeco(context, radius: 999, tint: Color.alphaBlend(cs.primary.withOpacity(.22), cs.surfaceContainerHigh)),
-                          child: Icon(Icons.auto_awesome, size: 16, color: cs.primary),
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                decoration: _glassDeco(context, corners: const BorderRadiusDirectional.only(topStart: Radius.circular(18), topEnd: Radius.circular(18), bottomStart: Radius.circular(6), bottomEnd: Radius.circular(18))),
-                                child: Directionality(
-                                  textDirection: _dirOf(m.text),
-                                  child: MarkdownBody(
-                                    data: m.text,
-                                    selectable: true,
-                                    styleSheet: MarkdownStyleSheet(
-                                      p: TextStyle(fontSize: 14, height: 1.45, color: cs.onSurface),
-                                      a: TextStyle(color: cs.primary, decoration: TextDecoration.underline),
-                                      code: TextStyle(fontSize: 13, color: cs.onSurface, backgroundColor: cs.onSurface.withOpacity(.10)),
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: Builder(
+                  builder: (ctx) {
+                    if (msgs.length != _lastMsgCount) {
+                      _lastMsgCount = msgs.length;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (_chatScroll.hasClients)
+                          _chatScroll.jumpTo(
+                            _chatScroll.position.maxScrollExtent,
+                          );
+                      });
+                    }
+                    return ListView.builder(
+                      controller: _chatScroll,
+                      padding: const EdgeInsets.all(12),
+                      itemCount:
+                          msgs.length +
+                          ((busy || actionProgress != null) ? 1 : 0),
+                      itemBuilder: (_, i) {
+                        if (i >= msgs.length) {
+                          // A real action-connect keeps its progress row
+                          // up until the verdict lands; a plain AI call
+                          // shows the thinking row instead.
+                          if (!busy && actionProgress != null) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                children: [
+                                  const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      actionProgressTesting
+                                          ? '${s.tLang('aitesting', actionProgressFa)} $actionProgress…'
+                                          : '${s.tLang('aiconnecting', actionProgressFa)} $actionProgress…',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface
+                                            .withOpacity(.6),
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                  // Cancel: stops the test or the attempt
+                                  // at any time, so the user can send the
+                                  // next request instead of waiting it out.
+                                  // Only a chat connect is cancellable.
+                                  if (actionProgressCancellable)
+                                    TextButton(
+                                      onPressed: () {
+                                        _connectCancelled = true;
+                                        // v10.1.2: the Automatic engine run
+                                        // only stops promptly when it is
+                                        // actually stopped, not just
+                                        // flagged — the loop then posts
+                                        // "Cancelled" instead of hanging
+                                        // on the verdict.
+                                        s.disconnectAll();
+                                      },
+                                      child: Text(s.t('cancel')),
+                                    ),
+                                ],
+                              ),
+                            );
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Row(
+                              children: [
+                                const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                // v10.1.1: a model fallback announces
+                                // itself here ("Thinking… (Switched to …)")
+                                // so the switch is never silent.
+                                Expanded(
+                                  child: Text(
+                                    modelSwitchNote == null
+                                        ? s.t('aithinking')
+                                        : '${s.t('aithinking')} ($modelSwitchNote)',
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withOpacity(.6),
+                                      fontSize: 13,
                                     ),
                                   ),
                                 ),
-                              ),
-                              Row(children: [
-                                IconButton(
-                                  icon: const Icon(Icons.copy, size: 16),
-                                  tooltip: s.t('copied'),
-                                  padding: const EdgeInsets.all(4),
-                                  constraints: const BoxConstraints(),
-                                  onPressed: () async {
-                                    await Clipboard.setData(ClipboardData(text: m.text));
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text(s.t('copied')), duration: const Duration(seconds: 1)),
-                                      );
-                                    }
+                                // v10.1.2: Cancel on the thinking row too:
+                                // aborts the in-flight model call, so the
+                                // user can send the next request instead
+                                // of waiting out a slow model.
+                                TextButton(
+                                  onPressed: () {
+                                    _chatCancelled = true;
+                                    _activeChatClient?.close(force: true);
                                   },
+                                  child: Text(s.t('cancel')),
                                 ),
-                                // Retry: a fresh answer (or the
-                                // next server) for the same
-                                // question, even on old messages.
-                                IconButton(
-                                  icon: const Icon(Icons.refresh, size: 16),
-                                  tooltip: s.t('airetry'),
-                                  padding: const EdgeInsets.all(4),
-                                  constraints: const BoxConstraints(),
-                                  onPressed: (busy || actionProgress != null)
-                                      ? null
-                                      : () => _retryAt(i),
-                                ),
-                                // Reply: quote this answer into
-                                // the next send, so the follow-up
-                                // stays on this message's topic.
-                                IconButton(
-                                  icon: const Icon(Icons.reply, size: 16),
-                                  tooltip: s.t('aireply'),
-                                  padding: const EdgeInsets.all(4),
-                                  constraints: const BoxConstraints(),
-                                  onPressed: () => setState(() {
-                                    final t = m.text;
-                                    replyQuote = t.length > 500
-                                        ? '${t.substring(0, 500)}…'
-                                        : t;
-                                  }),
-                                ),
-                                if (m.time != null)
-                                  Text(
-                                    _fmtTime(m.time!),
-                                    style: TextStyle(fontSize: 11, color: cs.onSurface.withOpacity(.55)),
+                              ],
+                            ),
+                          );
+                        }
+                        final m = msgs[i];
+                        if (!m.user) {
+                          // Design 1 (Telegram style): the AI has a
+                          // profile — a sparkle avatar tinted with the
+                          // theme accent — and its own bubble on the
+                          // left, with the time underneath, so AI and
+                          // user messages never blend. Every color here
+                          // comes from the theme, so changing the app
+                          // theme recolors the chat too. Direction comes
+                          // from the message itself, so a Persian answer
+                          // with English terms inside lays out correctly
+                          // instead of scrambling.
+                          final cs = Theme.of(context).colorScheme;
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 32,
+                                  height: 32,
+                                  decoration: _glassDeco(
+                                    context,
+                                    radius: 999,
+                                    tint: Color.alphaBlend(
+                                      cs.primary.withOpacity(.22),
+                                      cs.surfaceContainerHigh,
+                                    ),
                                   ),
-                              ]),
-                              // v10.1.3: three small shortcuts
-                              // under the LATEST connection
-                              // message, while still connected
-                              // to that same link. Later messages
-                              // and page returns keep them; a
-                              // disconnect or a newer connection
-                              // hides them again.
-                              if (connShortcutsVisible(
-                                connected: s.engine.state.phase ==
-                                    Phase.connected,
-                                currentLink: s.engine.currentLink,
-                                msgLink: m.connLink,
-                                isLastConn: i ==
-                                    lastConnectedMessageIndex(msgs
-                                        .map((x) => x.connLink)
-                                        .toList()),
-                              ))
-                                _connectedShortcuts(s, m.connLink!),
+                                  child: Icon(
+                                    Icons.auto_awesome,
+                                    size: 16,
+                                    color: cs.primary,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 8,
+                                        ),
+                                        decoration: _glassDeco(
+                                          context,
+                                          corners:
+                                              const BorderRadiusDirectional.only(
+                                                topStart: Radius.circular(18),
+                                                topEnd: Radius.circular(18),
+                                                bottomStart: Radius.circular(6),
+                                                bottomEnd: Radius.circular(18),
+                                              ),
+                                        ),
+                                        child: Directionality(
+                                          textDirection: _dirOf(m.text),
+                                          child: MarkdownBody(
+                                            data: m.text,
+                                            selectable: true,
+                                            styleSheet: MarkdownStyleSheet(
+                                              p: TextStyle(
+                                                fontSize: 14,
+                                                height: 1.45,
+                                                color: cs.onSurface,
+                                              ),
+                                              a: TextStyle(
+                                                color: cs.primary,
+                                                decoration:
+                                                    TextDecoration.underline,
+                                              ),
+                                              code: TextStyle(
+                                                fontSize: 13,
+                                                color: cs.onSurface,
+                                                backgroundColor: cs.onSurface
+                                                    .withOpacity(.10),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Row(
+                                        children: [
+                                          IconButton(
+                                            icon: const Icon(
+                                              Icons.copy,
+                                              size: 16,
+                                            ),
+                                            tooltip: s.t('copied'),
+                                            padding: const EdgeInsets.all(4),
+                                            constraints: const BoxConstraints(),
+                                            onPressed: () async {
+                                              await Clipboard.setData(
+                                                ClipboardData(text: m.text),
+                                              );
+                                              if (context.mounted) {
+                                                ScaffoldMessenger.of(
+                                                  context,
+                                                ).showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      s.t('copied'),
+                                                    ),
+                                                    duration: const Duration(
+                                                      seconds: 1,
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                            },
+                                          ),
+                                          // Retry: a fresh answer (or the
+                                          // next server) for the same
+                                          // question, even on old messages.
+                                          IconButton(
+                                            icon: const Icon(
+                                              Icons.refresh,
+                                              size: 16,
+                                            ),
+                                            tooltip: s.t('airetry'),
+                                            padding: const EdgeInsets.all(4),
+                                            constraints: const BoxConstraints(),
+                                            onPressed:
+                                                (busy || actionProgress != null)
+                                                ? null
+                                                : () => _retryAt(i),
+                                          ),
+                                          // Reply: quote this answer into
+                                          // the next send, so the follow-up
+                                          // stays on this message's topic.
+                                          IconButton(
+                                            icon: const Icon(
+                                              Icons.reply,
+                                              size: 16,
+                                            ),
+                                            tooltip: s.t('aireply'),
+                                            padding: const EdgeInsets.all(4),
+                                            constraints: const BoxConstraints(),
+                                            onPressed: () => setState(() {
+                                              final t = m.text;
+                                              replyQuote = t.length > 500
+                                                  ? '${t.substring(0, 500)}…'
+                                                  : t;
+                                            }),
+                                          ),
+                                          if (m.time != null)
+                                            Text(
+                                              _fmtTime(m.time!),
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: cs.onSurface.withOpacity(
+                                                  .55,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      // v10.1.3: three small shortcuts
+                                      // under the LATEST connection
+                                      // message, while still connected
+                                      // to that same link. Later messages
+                                      // and page returns keep them; a
+                                      // disconnect or a newer connection
+                                      // hides them again.
+                                      if (connShortcutsVisible(
+                                        connected:
+                                            s.engine.state.phase ==
+                                            Phase.connected,
+                                        currentLink: s.engine.currentLink,
+                                        msgLink: m.connLink,
+                                        isLastConn:
+                                            i ==
+                                            lastConnectedMessageIndex(
+                                              msgs
+                                                  .map((x) => x.connLink)
+                                                  .toList(),
+                                            ),
+                                      ))
+                                        _connectedShortcuts(s, m.connLink!),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                        // Design 1 user bubble: solid accent blue, onPrimary
+                        // text, on the right; the time sits inside the
+                        // bubble's bottom, Telegram style. Only the text
+                        // inside takes the message's own direction.
+                        final cs = Theme.of(context).colorScheme;
+                        return Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Container(
+                                margin: const EdgeInsets.symmetric(vertical: 4),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      MediaQuery.of(context).size.width * 0.85,
+                                ),
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: AlignmentDirectional.topStart,
+                                    end: AlignmentDirectional.bottomEnd,
+                                    colors: [
+                                      Color.lerp(
+                                        cs.primary,
+                                        Colors.white,
+                                        .16,
+                                      )!,
+                                      cs.primary,
+                                      Color.lerp(
+                                        cs.primary,
+                                        Colors.black,
+                                        .14,
+                                      )!,
+                                    ],
+                                  ),
+                                  border: Border.all(
+                                    color: Colors.white.withOpacity(.22),
+                                  ),
+                                  borderRadius:
+                                      const BorderRadiusDirectional.only(
+                                        topStart: Radius.circular(18),
+                                        topEnd: Radius.circular(18),
+                                        bottomStart: Radius.circular(18),
+                                        bottomEnd: Radius.circular(6),
+                                      ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: cs.primary.withOpacity(.32),
+                                      blurRadius: 14,
+                                      offset: const Offset(0, 4),
+                                    ),
+                                  ],
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    SelectableText(
+                                      m.text,
+                                      textDirection: _dirOf(m.text),
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: cs.onPrimary,
+                                      ),
+                                    ),
+                                    if (m.time != null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 4),
+                                        child: Text(
+                                          _fmtTime(m.time!),
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: cs.onPrimary.withOpacity(
+                                              .75,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              if (m.attach != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.attach_file,
+                                        size: 12,
+                                        color: cs.onSurface.withOpacity(.55),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        m.attach!,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: cs.onSurface.withOpacity(.55),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              // Retry on user messages too: resend the
+                              // same question for a fresh answer.
+                              IconButton(
+                                icon: const Icon(Icons.refresh, size: 16),
+                                tooltip: s.t('airetry'),
+                                padding: const EdgeInsets.all(4),
+                                constraints: const BoxConstraints(),
+                                onPressed: (busy || actionProgress != null)
+                                    ? null
+                                    : () => _retryAt(i),
+                              ),
                             ],
                           ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+              if (attached != null && attached!.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Chip(
+                    backgroundColor: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHigh
+                        .withOpacity(.8),
+                    side: BorderSide(
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withOpacity(.13),
+                    ),
+                    avatar: const Icon(Icons.attach_file, size: 16),
+                    label: Text(attachLabel ?? s.t('aiattach')),
+                    deleteIcon: const Icon(Icons.close, size: 16),
+                    onDeleted: () => setState(() {
+                      attached = null;
+                      attachLabel = null;
+                    }),
+                  ),
+                ),
+              if (pendingImage != null && pendingImageName != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Chip(
+                    backgroundColor: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHigh
+                        .withOpacity(.8),
+                    side: BorderSide(
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withOpacity(.13),
+                    ),
+                    avatar: const Icon(Icons.photo, size: 16),
+                    label: Text(pendingImageName!),
+                    deleteIcon: const Icon(Icons.close, size: 16),
+                    onDeleted: () => setState(() {
+                      pendingImage = null;
+                      pendingImageName = null;
+                      pendingImageMime = null;
+                    }),
+                  ),
+                ),
+              // Ready questions: ONE horizontal scrollable row above
+              // the composer, like every professional chat app — never
+              // a multi-row block eating the conversation.
+              SizedBox(
+                height: 40,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemCount: readyQuestions.length,
+                  itemBuilder: (_, i) {
+                    final q = readyQuestions[i];
+                    final flag = qFlags[i];
+                    return ActionChip(
+                      // Real sprite flag (FlagChip), never an emoji.
+                      avatar: flag != null
+                          ? FlagChip(flag, width: 24)
+                          : Icon(
+                              _qIcons[i],
+                              size: 16,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                      backgroundColor: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHigh
+                          .withOpacity(.78),
+                      side: BorderSide(
+                        color: Theme.of(context).colorScheme.onSurface
+                            .withOpacity(.13),
+                      ),
+                      label: Text(
+                        fa ? q[1] : q[0],
+                        textDirection: fa
+                            ? TextDirection.rtl
+                            : TextDirection.ltr,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      onPressed: busy ? null : () => _send(fa ? q[1] : q[0]),
+                    );
+                  },
+                ),
+              ),
+              // Reply bar: what the next message answers, with a
+              // cancel ×. The quote rides in the API history only.
+              if (replyQuote != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                  child: Container(
+                    padding: const EdgeInsetsDirectional.only(start: 10),
+                    decoration: _glassDeco(context, radius: 14),
+                    child: Row(
+                      children: [
+                        Icon(Icons.reply, size: 16, color: mutedColor(context)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '${s.t('aireplying')}: ${replyQuote!.length > 80 ? '${replyQuote!.substring(0, 80)}…' : replyQuote!}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: mutedColor(context),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 16),
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(),
+                          onPressed: () => setState(() => replyQuote = null),
                         ),
                       ],
                     ),
-                  );
-                }
-                // Design 1 user bubble: solid accent blue, onPrimary
-                // text, on the right; the time sits inside the
-                // bubble's bottom, Telegram style. Only the text
-                // inside takes the message's own direction.
-                final cs = Theme.of(context).colorScheme;
-                return Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                child: Container(
+                  padding: const EdgeInsetsDirectional.only(
+                    start: 4,
+                    end: 6,
+                    top: 5,
+                    bottom: 5,
+                  ),
+                  decoration: _glassDeco(context, radius: 30),
+                  child: Row(
                     children: [
-                      Container(
-                        margin: const EdgeInsets.symmetric(vertical: 4),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.85),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: AlignmentDirectional.topStart,
-                            end: AlignmentDirectional.bottomEnd,
-                            colors: [Color.lerp(cs.primary, Colors.white, .16)!, cs.primary, Color.lerp(cs.primary, Colors.black, .14)!],
-                          ),
-                          border: Border.all(color: Colors.white.withOpacity(.22)),
-                          borderRadius: const BorderRadiusDirectional.only(topStart: Radius.circular(18), topEnd: Radius.circular(18), bottomStart: Radius.circular(18), bottomEnd: Radius.circular(6)),
-                          boxShadow: [BoxShadow(color: cs.primary.withOpacity(.32), blurRadius: 14, offset: const Offset(0, 4))],
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            SelectableText(
-                              m.text,
-                              textDirection: _dirOf(m.text),
-                              style: TextStyle(fontSize: 14, color: cs.onPrimary),
+                      // Design 1's + button: opens the attach menu —
+                      // Photos, Files, or the current Logs (the old
+                      // one-tap logs attach lives there now).
+                      IconButton(
+                        icon: const Icon(Icons.add, size: 22),
+                        tooltip: s.t('aiattachmenu'),
+                        onPressed: _showAttachMenu,
+                      ),
+                      Expanded(
+                        child: TextField(
+                          controller: ctl,
+                          minLines: 1,
+                          maxLines: 4,
+                          // Persian UI: the field itself is RTL (hint,
+                          // caret and alignment start from the right);
+                          // Latin words inside still lay out by bidi.
+                          textDirection: fa
+                              ? TextDirection.rtl
+                              : TextDirection.ltr,
+                          textAlign: TextAlign.start,
+                          decoration: InputDecoration(
+                            hintText: s.t('aiask'),
+                            hintTextDirection: fa
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
+                            filled: false,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
                             ),
-                            if (m.time != null)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Text(
-                                  _fmtTime(m.time!),
-                                  style: TextStyle(fontSize: 11, color: cs.onPrimary.withOpacity(.75)),
-                                ),
-                              ),
-                          ],
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                          ),
+                          onSubmitted: (_) => _submit(),
                         ),
                       ),
-                      if (m.attach != null)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.attach_file, size: 12, color: cs.onSurface.withOpacity(.55)),
-                              const SizedBox(width: 4),
-                              Text(m.attach!, style: TextStyle(fontSize: 11, color: cs.onSurface.withOpacity(.55))),
-                            ],
+                      const SizedBox(width: 8),
+                      // Design 1's circular blue send button.
+                      InkWell(
+                        onTap: busy ? null : _submit,
+                        customBorder: const CircleBorder(),
+                        child: Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: busy
+                                ? null
+                                : LinearGradient(
+                                    begin: AlignmentDirectional.topStart,
+                                    end: AlignmentDirectional.bottomEnd,
+                                    colors: [
+                                      Color.lerp(
+                                        Theme.of(context).colorScheme.primary,
+                                        Colors.white,
+                                        .18,
+                                      )!,
+                                      Theme.of(context).colorScheme.primary,
+                                    ],
+                                  ),
+                            color: busy ? mutedColor(context) : null,
+                            border: Border.all(
+                              color: Colors.white.withOpacity(.22),
+                            ),
+                            boxShadow: busy
+                                ? null
+                                : [
+                                    BoxShadow(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary
+                                          .withOpacity(.38),
+                                      blurRadius: 12,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
+                          ),
+                          child: Icon(
+                            Icons.send,
+                            size: 20,
+                            color: Theme.of(context).colorScheme.onPrimary,
                           ),
                         ),
-                      // Retry on user messages too: resend the
-                      // same question for a fresh answer.
-                      IconButton(
-                        icon: const Icon(Icons.refresh, size: 16),
-                        tooltip: s.t('airetry'),
-                        padding: const EdgeInsets.all(4),
-                        constraints: const BoxConstraints(),
-                        onPressed: (busy || actionProgress != null)
-                            ? null
-                            : () => _retryAt(i),
                       ),
                     ],
                   ),
-                );
-              },
-            );
-            }),
+                ),
+              ),
+            ],
           ),
-          if (attached != null && attached!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Chip(
-                backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh.withOpacity(.8),
-                side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.13)),
-                avatar: const Icon(Icons.attach_file, size: 16),
-                label: Text(attachLabel ?? s.t('aiattach')),
-                deleteIcon: const Icon(Icons.close, size: 16),
-                onDeleted: () => setState(() {
-                  attached = null;
-                  attachLabel = null;
-                }),
-              ),
-            ),
-          if (pendingImage != null && pendingImageName != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Chip(
-                backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh.withOpacity(.8),
-                side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.13)),
-                avatar: const Icon(Icons.photo, size: 16),
-                label: Text(pendingImageName!),
-                deleteIcon: const Icon(Icons.close, size: 16),
-                onDeleted: () => setState(() {
-                  pendingImage = null;
-                  pendingImageName = null;
-                  pendingImageMime = null;
-                }),
-              ),
-            ),
-          // Ready questions: ONE horizontal scrollable row above
-          // the composer, like every professional chat app — never
-          // a multi-row block eating the conversation.
-          SizedBox(
-            height: 40,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              separatorBuilder: (_, __) => const SizedBox(width: 6),
-              itemCount: readyQuestions.length,
-              itemBuilder: (_, i) {
-                final q = readyQuestions[i];
-                final flag = qFlags[i];
-                return ActionChip(
-                  // Real sprite flag (FlagChip), never an emoji.
-                  avatar: flag != null ? FlagChip(flag, width: 24) : Icon(_qIcons[i], size: 16, color: Theme.of(context).colorScheme.primary),
-                  backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh.withOpacity(.78),
-                  side: BorderSide(color: Theme.of(context).colorScheme.onSurface.withOpacity(.13)),
-                  label: Text(fa ? q[1] : q[0], textDirection: fa ? TextDirection.rtl : TextDirection.ltr, style: const TextStyle(fontSize: 12)),
-                  onPressed: busy ? null : () => _send(fa ? q[1] : q[0]),
-                );
-              },
-            ),
-          ),
-          // Reply bar: what the next message answers, with a
-          // cancel ×. The quote rides in the API history only.
-          if (replyQuote != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-              child: Container(
-                padding: const EdgeInsetsDirectional.only(start: 10),
-                decoration: _glassDeco(context, radius: 14),
-                child: Row(children: [
-                const Icon(Icons.reply, size: 16, color: Colors.grey),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '${s.t('aireplying')}: ${replyQuote!.length > 80 ? '${replyQuote!.substring(0, 80)}…' : replyQuote!}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close, size: 16),
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(),
-                  onPressed: () => setState(() => replyQuote = null),
-                ),
-                ]),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-            child: Container(
-              padding: const EdgeInsetsDirectional.only(start: 4, end: 6, top: 5, bottom: 5),
-              decoration: _glassDeco(context, radius: 30),
-              child: Row(children: [
-              // Design 1's + button: opens the attach menu —
-              // Photos, Files, or the current Logs (the old
-              // one-tap logs attach lives there now).
-              IconButton(
-                icon: const Icon(Icons.add, size: 22),
-                tooltip: s.t('aiattachmenu'),
-                onPressed: _showAttachMenu,
-              ),
-              Expanded(
-                child: TextField(
-                  controller: ctl,
-                  minLines: 1,
-                  maxLines: 4,
-                  // Persian UI: the field itself is RTL (hint,
-                  // caret and alignment start from the right);
-                  // Latin words inside still lay out by bidi.
-                  textDirection: fa ? TextDirection.rtl : TextDirection.ltr,
-                  textAlign: TextAlign.start,
-                  decoration: InputDecoration(
-                    hintText: s.t('aiask'),
-                    hintTextDirection: fa ? TextDirection.rtl : TextDirection.ltr,
-                    filled: false,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                  ),
-                  onSubmitted: (_) => _submit(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              // Design 1's circular blue send button.
-              InkWell(
-                onTap: busy ? null : _submit,
-                customBorder: const CircleBorder(),
-                child: Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: busy
-                        ? null
-                        : LinearGradient(begin: AlignmentDirectional.topStart, end: AlignmentDirectional.bottomEnd, colors: [Color.lerp(Theme.of(context).colorScheme.primary, Colors.white, .18)!, Theme.of(context).colorScheme.primary]),
-                    color: busy ? Colors.grey : null,
-                    border: Border.all(color: Colors.white.withOpacity(.22)),
-                    boxShadow: busy ? null : [BoxShadow(color: Theme.of(context).colorScheme.primary.withOpacity(.38), blurRadius: 12, offset: const Offset(0, 3))],
-                  ),
-                  child: Icon(Icons.send, size: 20, color: Theme.of(context).colorScheme.onPrimary),
-                ),
-              ),
-              ]),
-            ),
-          ),
-          ]),
         ),
       ),
     );

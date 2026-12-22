@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import '../app/store.dart';
 import '../engine/routing_profile.dart';
 import 'share_links.dart' show shareTr, showShareLinkSheet;
+import 'theme_colors.dart';
 
 BoxDecoration _glass(BuildContext context, {double radius = 20}) {
   final cs = Theme.of(context).colorScheme;
@@ -78,7 +79,7 @@ class _SmartToolsState extends State<SmartToolsPage> {
                 Text(
                   '${links.length} ${_tr('configs', 'کانفیگ')}'
                   '${best == null ? '' : ' · ${_tr('best known', 'بهترین شناخته‌شده')} $best ms'}',
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  style: TextStyle(color: mutedColor(context), fontSize: 12),
                 ),
               ],
             ),
@@ -147,7 +148,10 @@ class _SmartToolsState extends State<SmartToolsPage> {
                         'Real-delay tests the stale configs in the group (up to 80), ranks by the measured ping, connects the fastest and falls over to the next ones if a connect fails. Fresh results are reused, proven-dead configs are skipped.',
                         'کانفیگ‌های کهنه گروه را با تست واقعی تأخیر می‌سنجد (تا ۸۰ تا)، بر اساس پینگ اندازه‌گیری‌شده مرتب می‌کند، سریع‌ترین را وصل می‌کند و اگر اتصالی fail شد سراغ بعدی‌ها می‌رود. نتیجه‌های تازه دوباره استفاده می‌شوند و کانفیگ‌های مرده رد می‌شوند.',
                       ),
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 12,
+                      ),
                     ),
                     if (s.smartGroupBusy || s.smartGroupStatus.isNotEmpty) ...[
                       const SizedBox(height: 10),
@@ -203,7 +207,10 @@ class _SmartToolsState extends State<SmartToolsPage> {
                         'One link carrying only your routing settings: Iran-direct, DNS, QUIC block, IPv6, per-app mode and bypass apps. No config and no key inside. Importing applies it from the next connect.',
                         'یک لینک که فقط تنظیمات مسیریابی تو را دارد: مستقیم ایران، DNS، بستن QUIC، IPv6، حالت برنامه‌ها و برنامه‌های دورزننده. هیچ کانفیگ و کلیدی داخلش نیست. وارد کردنش از اتصال بعدی اعمال می‌شود.',
                       ),
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 12,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(

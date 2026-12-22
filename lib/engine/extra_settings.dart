@@ -49,6 +49,10 @@ class ExtraSettings {
   String tlsProfile = 'chrome'; // uTLS fingerprint name or '' (none)
 
   // Routing / DNS / geo.
+  // Live traffic (speed + session total) in an ongoing
+  // notification while connected. Default on.
+  bool notifTraffic = true;
+
   bool blockAds = false;
   bool blockMalicious = false;
   String customDns = '';
@@ -98,6 +102,7 @@ class ExtraSettings {
     'noSni': noSni,
     'sniName': sniName,
     'tlsProfile': tlsProfile,
+    'notifTraffic': notifTraffic,
     'blockAds': blockAds,
     'blockMalicious': blockMalicious,
     'customDns': customDns,
@@ -149,6 +154,7 @@ class ExtraSettings {
     s.sniName = str('sniName', '').trim();
     s.tlsProfile = str('tlsProfile', 'chrome');
     if (!kTlsProfiles.contains(s.tlsProfile)) s.tlsProfile = 'chrome';
+    s.notifTraffic = boolean('notifTraffic', true);
     s.blockAds = boolean('blockAds', false);
     s.blockMalicious = boolean('blockMalicious', false);
     s.customDns = str('customDns', '').trim();

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'app/store.dart';
 import 'engine/flutter_vless_core.dart';
+import 'engine/log_filter.dart' show poolStatusLog;
 import 'engine/native.dart';
 import 'ui/pages.dart';
 
@@ -13,15 +14,26 @@ const kPoolUrl = String.fromEnvironment('POOL_URL');
 const kPoolList = String.fromEnvironment('POOL_LIST');
 
 Future<List<String>> loadPool() async {
-  final fixed = kPoolList.split(',').where((e) => e.startsWith('http')).toList();
+  final fixed = kPoolList
+      .split(',')
+      .where((e) => e.startsWith('http'))
+      .toList();
   if (fixed.isNotEmpty) return fixed;
   if (kPoolUrl.isEmpty) return [];
   final c = HttpClient()..connectionTimeout = const Duration(seconds: 5);
   try {
     // v10.1.12: bounded — a blackholed pool URL must never hold
     // the first frame hostage (permanent black screen).
-    final r = await (await c.getUrl(Uri.parse(kPoolUrl)).timeout(const Duration(seconds: 5))).close().timeout(const Duration(seconds: 5));
-    final body = await r.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+    final r =
+        await (await c
+                .getUrl(Uri.parse(kPoolUrl))
+                .timeout(const Duration(seconds: 5)))
+            .close()
+            .timeout(const Duration(seconds: 5));
+    final body = await r
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 5));
     return List<String>.from(jsonDecode(body));
   } catch (_) {
     return [];
@@ -43,9 +55,11 @@ Future<void> main() async {
   await s.load();
   await s.restoreSession();
   s.prewarmBackground(); // immediate, on cached configs
-  s.initAllProviders().then((_) => s.prewarmBackground()); // again after refresh
+  s.initAllProviders().then(
+    (_) => s.prewarmBackground(),
+  ); // again after refresh
   s.checkUpdateSilent(); // fire-and-forget: raises the red update badge when GitHub has a newer release
-  s.log(s.pool.isEmpty ? 'Pool is EMPTY: the POOL_LIST secret was not included in this build' : 'Pool loaded: ${s.pool.length} subscriptions');
+  s.log(poolStatusLog(s.pool.length)!);
   runApp(V2rayAgApp(s));
   // v10.1.8: Quick Settings tile action, after session
   // restore so it has the last word. Connect uses the
@@ -67,7 +81,7 @@ class V2rayAgApp extends StatefulWidget {
   State<V2rayAgApp> createState() => _V2rayAgAppState();
 }
 
-class _V2rayAgAppState extends State<V2rayAgApp> {
+class _V2rayAgAppState extends State<V2rayAgApp> with WidgetsBindingObserver {
   Store get s => widget.s;
 
   // Stage 5: MaterialApp rebuilds only when what it reads
@@ -93,21 +107,38 @@ class _V2rayAgAppState extends State<V2rayAgApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     s.addListener(_onStore);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Closing the app window while connected must not lose the
+    // session snapshot or the last log lines: flush both to disk
+    // as soon as the window goes away (the tunnel keeps running).
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      s.flushPersist();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     s.removeListener(_onStore);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'V2rayAG',
-        debugShowCheckedModeBanner: false,
-        theme: s.themeData,
-        builder: (c, w) => Directionality(textDirection: s.fa ? TextDirection.rtl : TextDirection.ltr, child: w!),
-        home: _shell,
-      );
+    title: 'V2rayAG',
+    debugShowCheckedModeBanner: false,
+    theme: s.themeData,
+    builder: (c, w) => Directionality(
+      textDirection: s.fa ? TextDirection.rtl : TextDirection.ltr,
+      child: w!,
+    ),
+    home: _shell,
+  );
 }

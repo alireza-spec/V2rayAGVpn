@@ -27,6 +27,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../app/store.dart';
 import '../engine/chain.dart';
 import '../engine/pool_engine.dart' show decodeJsonLink, normalizeJsonConfig;
+import 'theme_colors.dart';
 
 /// EN/FA literal for strings with no key in the store table.
 String shareTr(Store s, String en, String fa) => s.fa ? fa : en;
@@ -774,7 +775,7 @@ Future<void> showShareLinkSheet(
                     'Anyone with this link can use what is inside it. Keep it private.',
                     'هر کسی این لینک را داشته باشد می‌تواند از محتوایش استفاده کند. خصوصی نگهش دار.',
                   ),
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  style: TextStyle(color: mutedColor(context), fontSize: 12),
                 ),
                 const SizedBox(height: 12),
                 Container(
@@ -818,7 +819,7 @@ Future<void> showShareLinkSheet(
                       'Too long for a QR code — copy the link instead.',
                       'برای کد QR زیادی بلند است — لینک را کپی کن.',
                     ),
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    style: TextStyle(color: mutedColor(context), fontSize: 12),
                   ),
                 ],
                 const SizedBox(height: 14),
@@ -934,8 +935,8 @@ Future<void> showMoveConfigSheet(
                           'Moving out of a subscription hides the config there until the next refresh brings the server list back.',
                           'انتقال از اشتراک، کانفیگ را آنجا پنهان می‌کند تا به‌روزرسانی بعدی فهرست سرور را برگرداند.',
                         ),
-                        style: const TextStyle(
-                          color: Colors.grey,
+                        style: TextStyle(
+                          color: mutedColor(context),
                           fontSize: 12,
                         ),
                       ),
@@ -1127,10 +1128,7 @@ class _TgProxyState extends State<TelegramProxyPage> {
                   const SizedBox(height: 10),
                   Text(
                     error,
-                    style: const TextStyle(
-                      color: Colors.redAccent,
-                      fontSize: 12,
-                    ),
+                    style: TextStyle(color: dangerColor(context), fontSize: 12),
                   ),
                 ],
               ],
@@ -1230,7 +1228,10 @@ class _TgProxyState extends State<TelegramProxyPage> {
                         'Your own MTProto proxies only — this app ships no proxy list. Add one by hand or paste a t.me/proxy link. The test is a real TCP connect; only Telegram itself can prove the secret works.',
                         'فقط پروکسی‌های MTProto خودت — این اپ هیچ فهرست پروکسی‌ای ندارد. دستی اضافه کن یا لینک t.me/proxy را بچسبان. تست، اتصال واقعی TCP است؛ درستی سکرت را فقط خود تلگرام ثابت می‌کند.',
                       ),
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 12,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Wrap(
@@ -1275,7 +1276,7 @@ class _TgProxyState extends State<TelegramProxyPage> {
                             'هنوز پروکسی تلگرامی نیست. پروکسی خودت را بالا اضافه کن.',
                           ),
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.grey),
+                          style: TextStyle(color: mutedColor(context)),
                         ),
                       ),
                     )
@@ -1313,7 +1314,7 @@ class _TgProxyState extends State<TelegramProxyPage> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: ms != null && ms < 0
-                                      ? Colors.redAccent
+                                      ? dangerColor(context)
                                       : null,
                                 ),
                               ),
@@ -1373,14 +1374,14 @@ class _TgProxyState extends State<TelegramProxyPage> {
                                   ),
                                   ReorderableDragStartListener(
                                     index: i,
-                                    child: const Padding(
+                                    child: Padding(
                                       padding: EdgeInsets.symmetric(
                                         horizontal: 4,
                                       ),
                                       child: Icon(
                                         Icons.drag_handle,
                                         size: 20,
-                                        color: Colors.grey,
+                                        color: mutedColor(context),
                                       ),
                                     ),
                                   ),
@@ -1463,7 +1464,7 @@ class _ShareLinksState extends State<ShareLinksPage> {
           ],
         ),
         const SizedBox(height: 4),
-        Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        Text(desc, style: TextStyle(color: mutedColor(context), fontSize: 12)),
         const SizedBox(height: 12),
         ...children,
       ],

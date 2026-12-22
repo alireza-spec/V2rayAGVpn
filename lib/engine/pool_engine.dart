@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show compute;
 
 import 'extra_settings.dart' show blockRules, isValidIpv4;
 import 'fronting.dart';
+import 'log_filter.dart';
 import 'speed_test.dart';
 import 'native.dart';
 import 'providers.dart';
@@ -17,6 +18,7 @@ import 'vpn_core.dart';
 // carries each config's origin sub); re-exported so existing
 // imports of pool_engine.dart keep working.
 export 'providers.dart' show SubInfo;
+export 'log_filter.dart';
 
 class Candidate {
   final String link, remark, config;
@@ -51,6 +53,45 @@ List<Candidate> orderByRealDelay(List<Candidate> ranked) {
     return 0;
   });
   return out;
+}
+
+/// Same link sampled twice (duplicate rows in a bundle/sub) must
+/// be tried once per run: phone log tried IPV 4 twice in 1s.
+List<Candidate> dedupeCandidatesByLink(List<Candidate> cands) {
+  final seen = <String>{};
+  return [for (final c in cands) if (seen.add(c.link)) c];
+}
+
+/// Bounded attempt set for one connect run: reachable / real-proven
+/// first (input order is already ranked), then the rest, at most
+/// [maxAttempts]. A real-delay timeout is unknown, never a reason
+/// to stop at one candidate (CDN: 17 reachable, 1 timeout, gave up).
+List<Candidate> selectAttemptCandidates(
+  List<Candidate> ranked, {
+  int maxAttempts = 8,
+  Set<String> rejected = const {},
+  Set<String> alreadyTried = const {},
+}) {
+  final pool = dedupeCandidatesByLink(ranked)
+      .where((c) => !rejected.contains(c.link) && !alreadyTried.contains(c.link))
+      .toList();
+  final proven = pool.where((c) => (c.realMs ?? -1) > 0 || c.delayMs != null);
+  final rest = pool.where((c) => !((c.realMs ?? -1) > 0 || c.delayMs != null));
+  return [...proven, ...rest].take(maxAttempts).toList();
+}
+
+/// CONNECTED line with no empty-field colon: location and ping
+/// segments appear only when measured.
+String connectedLogLine(String remark, String? location, int? pingMs,
+    {bool pingMeasured = true}) {
+  final parts = <String>[
+    if (location != null && location.trim().isNotEmpty) location.trim(),
+    if (pingMs != null && pingMs > 0) 'ping $pingMs ms',
+    if (!pingMeasured) 'traffic NOT measured (strict check is off)',
+  ];
+  if (parts.isEmpty) return 'CONNECTED via $remark';
+  final hasLoc = location != null && location.trim().isNotEmpty;
+  return 'CONNECTED via $remark${hasLoc ? ': ' : ', '}${parts.join(', ')}';
 }
 
 /// v10.1.6: structural pre-check for a parsed config JSON. The
@@ -896,6 +937,18 @@ class PoolEngine {
   String Function(String) transform = _same;
   bool Function(String) linkFilter = _all;
   void Function(String) log = _noop;
+  final LogDeduper _deduper = LogDeduper();
+  void _emitLog(String m) {
+    for (final line in _deduper.add(m)) {
+      _emitLog(line);
+    }
+  }
+
+  void _flushLog() {
+    for (final line in _deduper.flush()) {
+      _emitLog(line);
+    }
+  }
   final int maxCandidates;
   final Duration probeBudget;
 
@@ -913,6 +966,13 @@ class PoolEngine {
 
   /// True while a single-config real test is using the core.
   bool testingReal = false;
+  bool _realTestCancelled = false;
+
+  /// Cancel an in-flight single-config real test (store/UI hook).
+  /// Cancellation is the user acting, never a config failure.
+  void cancelRealTest() {
+    if (testingReal) _realTestCancelled = true;
+  }
 
   /// Show a connecting state immediately (e.g. while Smart/Auto is
   /// still refreshing providers, before any server is tried), so the
@@ -941,6 +1001,10 @@ class PoolEngine {
   // the core failed to start, how many started but carried no
   // traffic, and how many had no local proxy at all to test through.
   int _cTried = 0, _cStartFail = 0, _cNoTraffic = 0, _cNoProxy = 0;
+  int _cUnknown = 0; // real-delay timeouts: unknown, not failed
+  int _gen = 0; // connect generation: stale async work dies
+  bool _alive(int gen) => _wanted && gen == _gen;
+  final Set<String> _triedThisRun = {};
   bool _lastProveNoProxy = false;
   final Set<String> _bad = {};
   // v10.1.6: links the core itself rejected with INVALID_CONFIG.
@@ -1016,8 +1080,24 @@ class PoolEngine {
   void _emit() => _ctrl.add(state);
 
   Future<void> connect() async {
-    if (_wanted) return;
+    if (_wanted) return; // serialized: one connect op at a time
+    final gen = ++_gen;
     _wanted = true;
+    // A plain connect must not inherit Automatic's per-bundle cap:
+    // phone log 2026-12-22, WARP/CDN after an auto run gave up with
+    // "Diagnosis: tried 0" because _maxTriesPerBundle/_triesThisBundle
+    // (and _fastAuto/_bundles) were left over and the candidate loop
+    // never ran. Reset every bundle-scoped field here.
+    _bundles = null;
+    _bundleIdx = 0;
+    _bundleFetcher = null;
+    _bundleName = null;
+    _maxTriesPerBundle = 0;
+    _triesThisBundle = 0;
+    _fastAuto = false;
+    _preferredTried.clear();
+    _probedBundles.clear();
+    _triedThisRun.clear();
     _listen();
     try {
       _phase = Phase.searching;
@@ -1025,11 +1105,12 @@ class PoolEngine {
       _msg = 'Fetching servers';
       _emit();
       if (!proxyOnly && !await core.requestPermission()) {
-        await _fail('VPN permission was not granted');
+        await _fail('VPN permission was not granted', gen: gen);
         return;
       }
+      if (!_alive(gen)) return;
       _bad.clear();
-      _cTried = _cStartFail = _cNoTraffic = _cNoProxy = 0;
+      _cTried = _cStartFail = _cNoTraffic = _cNoProxy = _cUnknown = 0;
       _ranked = [];
       _linkOrigin = const {};
       _cur = null;
@@ -1041,10 +1122,12 @@ class PoolEngine {
       _ipMeasured = false;
       _socksPort = null;
       await _hardStop();
-      await _select(first: true);
+      if (!_alive(gen)) return;
+      await _select(first: true, gen: gen);
     } catch (e) {
-      log('Error: $e');
-      await _fail('Could not connect: $e');
+      if (!_alive(gen)) return;
+      _emitLog('Error: $e');
+      await _fail('Could not connect: $e', gen: gen);
     }
   }
 
@@ -1071,11 +1154,14 @@ class PoolEngine {
     bool keepBad = false,
     bool fastAuto = false,
   }) async {
-    if (_wanted) return;
+    if (_wanted) return; // serialized: one connect op at a time
+    final gen = ++_gen;
     _maxTriesPerBundle = maxTriesPerBundle;
     _fastAuto = fastAuto;
+    _triesThisBundle = 0;
     _preferredTried.clear();
     _probedBundles.clear();
+    _triedThisRun.clear();
     _wanted = true;
     _bundleFetcher = refetch;
     _bundles = bundles;
@@ -1086,15 +1172,16 @@ class PoolEngine {
       _msg = 'Fetching servers';
       _emit();
       if (!proxyOnly && !await core.requestPermission()) {
-        await _fail('VPN permission was not granted');
+        await _fail('VPN permission was not granted', gen: gen);
         return;
       }
+      if (!_alive(gen)) return;
       // v10.1.6: keepBad lets the AI chat run a fresh round over
       // the same bundles without re-grinding the configs the
       // previous round already failed on. _badInvalid is never
       // cleared here (see its declaration).
       if (!keepBad) _bad.clear();
-      _cTried = _cStartFail = _cNoTraffic = _cNoProxy = 0;
+      _cTried = _cStartFail = _cNoTraffic = _cNoProxy = _cUnknown = 0;
       _ranked = [];
       _cur = null;
       // v10.1.4: same stale-location clearing as connect().
@@ -1102,17 +1189,20 @@ class PoolEngine {
       _ipMeasured = false;
       _socksPort = null;
       await _hardStop();
+      if (!_alive(gen)) return;
       if (bundles.isEmpty) {
         await _fail(
           'No enabled provider has usable configs. Enable a provider or refresh it.',
+          gen: gen,
         );
         return;
       }
       _enterBundle(0);
-      await _select(first: true);
+      await _select(first: true, gen: gen);
     } catch (e) {
-      log('Error: $e');
-      await _fail('Could not connect: $e');
+      if (!_alive(gen)) return;
+      _emitLog('Error: $e');
+      await _fail('Could not connect: $e', gen: gen);
     }
   }
 
@@ -1129,14 +1219,14 @@ class PoolEngine {
     fallbackFilter = null;
     _ranked = [];
     _triesThisBundle = 0;
-    log(
+    _emitLog(
       'Provider ${i + 1}/${_bundles!.length}: ${b.name} (${b.links.length} configs)',
     );
   }
 
   void _listen() {
     _st ??= core.status.listen((s) {
-      if (s.state != _traffic.state) log('Core state: ${s.state}');
+      if (s.state != _traffic.state) _emitLog('Core state: ${s.state}');
       _traffic = s;
     });
   }
@@ -1181,7 +1271,7 @@ class PoolEngine {
     _off = 0;
     _phase = Phase.connected;
     _msg = 'Connected';
-    log('Reopened: the connection to $_name is still active');
+    _emitLog('Reopened: the connection to $_name is still active');
     _startWatch();
     _emit();
     // Re-verify the exit IP through the restored tunnel. If the lookup
@@ -1205,7 +1295,9 @@ class PoolEngine {
   }
 
   Future<void> disconnect() async {
+    _gen++; // any in-flight connect/probe from before is now stale
     _wanted = false;
+    _flushLog();
     _stopTimers();
     _bundles = null;
     _bundleIdx = 0;
@@ -1270,16 +1362,19 @@ class PoolEngine {
   Future<void> _restart(String why) async {
     if (_restarting || !_wanted) return;
     _restarting = true;
+    final gen = _gen;
     try {
-      log('Restarting from scratch: $why');
+      _emitLog('Restarting from scratch: $why');
       _stopTimers();
       _phase = Phase.switching;
       _step = 0;
       _msg = 'Refreshing the pool';
       _emit();
       await _hardStop();
+      if (!_alive(gen)) return; // superseded by disconnect/reconnect
       _ranked = [];
       _bad.clear();
+      _triedThisRun.clear();
       _cur = null;
       _live = null;
       _sub = null;
@@ -1293,15 +1388,17 @@ class PoolEngine {
       _off = 0;
       if (_bundleFetcher != null) {
         _bundles = await _bundleFetcher!();
+        if (!_alive(gen)) return;
         if (_bundles!.isEmpty) {
           await _fail(
             'No enabled provider has usable configs. Enable a provider or refresh it.',
+            gen: gen,
           );
           return;
         }
         _enterBundle(0);
       }
-      if (_wanted) await _select();
+      if (_alive(gen)) await _select(gen: gen);
     } finally {
       _restarting = false;
     }
@@ -1313,7 +1410,9 @@ class PoolEngine {
     _tick?.cancel();
   }
 
-  Future<void> _fail(String m) async {
+  Future<void> _fail(String m, {int? gen}) async {
+    if (gen != null && gen != _gen) return; // stale op must not fail a new session
+    _flushLog();
     _wanted = false;
     _stopTimers();
     _bad.clear();
@@ -1361,11 +1460,13 @@ class PoolEngine {
     return _ranked.removeAt(0);
   }
 
-  Future<void> _select({bool first = false}) async {
+  Future<void> _select({bool first = false, int? gen}) async {
+    final g = gen ?? _gen;
     _phase = first ? Phase.searching : Phase.switching;
     _step = 0;
     _msg = first ? 'Fetching servers' : 'Switching server';
     _emit();
+    var sampled = 0, reachable = 0;
     if (_ranked.isEmpty) {
       final bundle = _bundles != null && _bundleIdx < _bundles!.length
           ? _bundles![_bundleIdx]
@@ -1374,14 +1475,16 @@ class PoolEngine {
           (_fastAuto &&
               bundle?.preferredLink != null &&
               !_preferredTried.contains(bundle!.id) &&
-              !_deadSession.contains(bundle.preferredLink))
+              !_deadSession.contains(bundle.preferredLink) &&
+              !_badInvalid.contains(bundle.preferredLink) &&
+              !_triedThisRun.contains(bundle.preferredLink))
           ? bundle.preferredLink
           : null;
       if (pref != null) {
         _preferredTried.add(bundle!.id);
         final parsed = core.parse(pref);
         if (parsed != null) {
-          log(
+          _emitLog(
             'Automatic: trying fresh prewarm winner first (${bundle.name}), no re-test',
           );
           _ranked = [
@@ -1397,94 +1500,117 @@ class PoolEngine {
       if (_ranked.isEmpty) {
         if (bundle != null) _probedBundles.add(bundle.id);
         final c = await _gather();
-        if (!_wanted) return;
+        if (!_alive(g)) return;
         _phase = Phase.testing;
         _step = 1;
         _msg = 'Testing servers on your network';
         _emit();
         _ranked = await _probe(
-          c
+          dedupeCandidatesByLink(c)
               .where(
                 (x) =>
                     !_bad.contains(x.link) &&
                     !_badInvalid.contains(x.link) &&
+                    !_triedThisRun.contains(x.link) &&
                     !(_fastAuto && _deadSession.contains(x.link)),
               )
               .toList(),
+          gen: g,
         );
-        if (!_wanted) return;
+        if (!_alive(g)) return;
         _msg = 'Testing real delay';
         _emit();
-        _ranked = await _realRank(_ranked);
-        if (!_wanted) return;
-        // Fast Automatic: real-delay proved 0 traffic on tested
-        // configs -> this provider is handshake-only; move on now
-        // instead of long serial no-traffic connects.
+        _ranked = await _realRank(_ranked, gen: g);
+        if (!_alive(g)) return;
+        // Fast Automatic: several configs PROVED no traffic (real
+        // failures, not timeouts) -> handshake-only provider, move
+        // on. One timeout/failure never skips a provider.
+        final realFails = _ranked.where((x) => x.realMs == -1).length;
         if (_fastAuto &&
             bundle != null &&
             _ranked.isNotEmpty &&
-            _ranked.every((x) => (x.realMs ?? 0) <= 0) &&
-            _ranked.any((x) => x.realMs == -1)) {
-          log(
-            'Automatic: ${bundle.name} real-delay 0 traffic, skipping to next provider',
+            realFails >= 3 &&
+            !_ranked.any((x) => (x.realMs ?? -1) > 0)) {
+          _emitLog(
+            'Automatic: ${bundle.name} real-delay 0 traffic on $realFails configs, skipping to next provider',
           );
           _ranked = [];
           if (_bundleIdx < _bundles!.length - 1) {
             _enterBundle(_bundleIdx + 1);
-            return _select(first: first);
+            return _select(first: first, gen: g);
           }
           return _fail(
             'No enabled provider has a working server right now. Enable another provider or try again.',
+            gen: g,
           );
         }
       }
     }
+    sampled = _ranked.length;
+    reachable = _ranked
+        .where((c) => (c.realMs ?? -1) > 0 || c.delayMs != null)
+        .length;
+    // Bounded multi-candidate attempt set: up to 8 (or the bundle
+    // cap), reachable first. Never one-and-done after a timeout.
+    final cap = _maxTriesPerBundle > 0
+        ? (_maxTriesPerBundle - _triesThisBundle).clamp(0, 8)
+        : 8;
+    final rankedBeforeCap = _ranked;
+    _ranked = selectAttemptCandidates(
+      _ranked,
+      maxAttempts: cap,
+      rejected: _badInvalid,
+      alreadyTried: _triedThisRun,
+    );
+    if (_ranked.isEmpty && rankedBeforeCap.length == 1) {
+      // A sole personal config stays attemptable even if the core
+      // rejected it earlier this session (the user may have fixed
+      // the account); the rejection is re-proven or cleared by use.
+      _ranked = rankedBeforeCap;
+    }
+    if (sampled > _ranked.length && _ranked.isNotEmpty) {
+      _emitLog(
+        'Attempt plan: trying up to ${_ranked.length} of $sampled sampled configs ($reachable reachable), best first',
+      );
+    }
     var tries = 0;
-    while (_ranked.isNotEmpty &&
-        _wanted &&
-        (_maxTriesPerBundle == 0 || _triesThisBundle < _maxTriesPerBundle)) {
+    while (_ranked.isNotEmpty && _alive(g)) {
+      final c = _next();
+      if (!_triedThisRun.add(c.link)) continue; // same config once per run
       tries++;
       _triesThisBundle++;
       _cTried++;
-      final c = _next();
       _phase = Phase.connecting;
       _step = 2;
       _msg = 'Connecting ($tries/${tries + _ranked.length})';
       _emit();
-      log(
+      _emitLog(
         'Trying ${c.remark}${(c.realMs ?? -1) > 0 ? ' (real ${c.realMs} ms)' : (c.delayMs == null ? '' : ' (${c.delayMs} ms handshake)')}',
       );
       String wrap(String x) => cdnFragment
           ? applyFragment(x, length: fragLen, interval: fragInt)
           : x;
-      // v10.1.13: tuned variant first, then the raw parsed
-      // config. If our tuning/runtime transform is what the core
-      // rejects, the raw config still connects instead of the
-      // candidate being given up on.
       final cfgs = <String>{
         wrap(c.cfg),
         c.cfg,
         if (c.ipConfig != null) wrap(c.config),
         if (c.ipConfig != null) c.config,
       }.toList();
-      // v10.1.6: a core rejection (INVALID_CONFIG) is
-      // deterministic for a given config — remember it for the
-      // whole app session so no later connect re-grinds it. The
-      // attempt loop already breaks on a non-stopping failure,
-      // so a rejected config costs at most one start per
-      // variant, never a retry spiral.
-      // v10.1.12: each variant is also traffic-proven before the
-      // candidate is given up on. The resolved-IP variant goes
-      // first, but phone DNS can be poisoned: that variant then
-      // starts cleanly and carries nothing, and the old code
-      // marked the whole config bad without ever trying the
-      // hostname config, which resolves inside the core.
       var invalid = false;
       var everStarted = false;
       final cfgDeadline = DateTime.now().add(verifyBudget);
+      // Wait for the previous session to really stop before
+      // starting: "previous session still stopping" is a wait,
+      // never a config failure.
+      final prevUp = proxyOnly
+          ? await _portOpen(10809)
+          : (await Native.vpnActive() == true);
+      if (!_alive(g)) return;
+      if (prevUp) await _hardStop();
+      if (!_alive(g)) return;
       for (final x in cfgs) {
         var started = false;
-        for (var a = 0; a < 2 && !started; a++) {
+        for (var a = 0; a < 3 && !started; a++) {
           try {
             await core.start(
               c.remark,
@@ -1508,27 +1634,38 @@ class PoolEngine {
             started = true;
             everStarted = true;
           } catch (e) {
+            if (!_alive(g)) return;
             final stopping = proxyOnly
                 ? await _portOpen(10809)
                 : (await Native.vpnActive() == true);
+            if (stopping && a < 2) {
+              _emitLog(
+                '${c.remark}: previous session still stopping; waiting and retrying the same config',
+              );
+              await _hardStop();
+              if (!_alive(g)) return;
+              continue;
+            }
             if ('$e'.contains('INVALID_CONFIG')) invalid = true;
-            log(
-              'Start failed (${c.remark}): ${stopping ? 'the previous session was still stopping' : ('$e'.contains('INVALID_CONFIG') ? 'the core rejected this config' : e)}',
+            // Name the config actually attempted (c), never a
+            // stale session name.
+            _emitLog(
+              'Start failed (${c.remark}): ${'$e'.contains('INVALID_CONFIG') ? 'the core rejected this config' : e}',
             );
-            if (!stopping) break;
-            await _hardStop();
+            break;
           }
         }
         if (!started) continue;
-        if (!_wanted) return;
+        if (!_alive(g)) return;
         _step = 3;
         _msg = 'Verifying real traffic';
         _emit();
         final p = await _prove(c, x, deadline: cfgDeadline);
-        if (!_wanted) return;
+        if (!_alive(g)) return;
         if (p.ok) {
           _b0 = await Native.bytes();
           _bl = _b0;
+          if (!_alive(g)) return; // stop probing/starting once superseded
           _finish(c, p);
           return;
         }
@@ -1539,7 +1676,7 @@ class PoolEngine {
         _socksPort = null;
         if (_fastAuto && DateTime.now().isAfter(cfgDeadline)) break;
         if (x != cfgs.last) {
-          log(
+          _emitLog(
             '${c.remark}: no traffic via resolved IP, trying the hostname config',
           );
         }
@@ -1552,14 +1689,16 @@ class PoolEngine {
             : '';
         if (bid.isNotEmpty) _providerDead[bid] = (_providerDead[bid] ?? 0) + 1;
       }
-      // v10.1.13: INVALID_CONFIG is a catch-all (validation,
-      // policy, runtime transform, native test, session state),
-      // not proof the link is dead. Never session-exclude on it:
-      // that shrank a healthy 5-config personal sub to 1 config.
-      if (invalid && !everStarted)
-        log(
-          '${c.remark}: start rejected; will retry on the next connect, not excluded',
+      // Core-rejected (every variant): remember for the rest of
+      // the session so IPV 4 / Tun PRO are not re-ground on every
+      // connect. _gather keeps a sole personal config attemptable
+      // (filtering never empties a non-empty pool).
+      if (invalid && !everStarted) {
+        _badInvalid.add(c.link);
+        _emitLog(
+          '${c.remark}: start rejected; skipping it for the rest of this session',
         );
+      }
       if (everStarted) {
         _cNoTraffic++;
         if (_lastProveNoProxy) _cNoProxy++;
@@ -1567,57 +1706,58 @@ class PoolEngine {
         _cStartFail++;
       }
     }
-    if (!_wanted) return;
+    if (!_alive(g)) return;
     if (_fastAuto &&
         _bundles != null &&
         _bundleIdx < _bundles!.length &&
         !_probedBundles.contains(_bundles![_bundleIdx].id) &&
         (_maxTriesPerBundle == 0 || _triesThisBundle < _maxTriesPerBundle)) {
-      log(
+      _emitLog(
         'Automatic: prewarm winner failed, quick probe of ${_bundles![_bundleIdx].name}',
       );
-      return _select(first: first);
+      return _select(first: first, gen: g);
     }
     if (_maxTriesPerBundle > 0 &&
         _triesThisBundle >= _maxTriesPerBundle &&
         _bundles != null &&
         _bundleIdx < _bundles!.length - 1) {
-      log(
+      _emitLog(
         '${_bundles![_bundleIdx].name}: $tries best configs tried, none carried traffic, trying the next provider',
       );
       _enterBundle(_bundleIdx + 1);
-      return _select(first: first);
+      return _select(first: first, gen: g);
     }
-    if (!_wanted) return;
     if (_bundles != null && _bundleIdx < _bundles!.length - 1) {
-      log(
+      _emitLog(
         '${_bundles![_bundleIdx].name}: no working server, trying the next provider',
       );
       _enterBundle(_bundleIdx + 1);
-      return _select(first: first);
+      return _select(first: first, gen: g);
     }
     if (first) {
-      log('Gave up: every config was tried and none carried traffic');
-      // One-line diagnosis so the next "nothing connects" report is
-      // answerable from the log instead of a mystery: which stage
-      // failed, and what to try first.
-      log(
-        'Diagnosis: tried $_cTried, core failed to start $_cStartFail, no traffic $_cNoTraffic, no local proxy $_cNoProxy. ${diagnosisHint(_cTried, _cStartFail, _cNoTraffic, _cNoProxy)}',
+      _emitLog(
+        _cTried == 0
+            ? 'Gave up: no config could be tried ($sampled sampled, $reachable reachable; all were already tried, core-rejected, or filtered out)'
+            : 'Gave up: tried $_cTried config${_cTried == 1 ? '' : 's'} ($sampled sampled, $reachable reachable) and none carried traffic',
+      );
+      _emitLog(
+        'Diagnosis: tried $_cTried, core failed to start $_cStartFail, no traffic $_cNoTraffic, no local proxy $_cNoProxy, unknown (timed out) $_cUnknown. ${diagnosisHint(_cTried, _cStartFail, _cNoTraffic, _cNoProxy)}',
       );
       final msg = _bundles != null
           ? 'No enabled provider has a working server right now. Enable another provider or try again.'
           : (_usableSubs == 0 && _skipped > 0
                 ? 'All subscriptions are expired or out of data.'
                 : 'No server carried real traffic. Open Logs for details.');
-      return _fail(msg);
+      return _fail(msg, gen: g);
     }
     // Mid-session recovery never gives up: wrap back to the first provider and keep trying.
     if (_bundles != null) _enterBundle(0);
     _bad.clear();
+    _triedThisRun.clear();
     _msg = 'Looking for a working server';
     _emit();
     await Future.delayed(const Duration(seconds: 6));
-    if (_wanted) await _select();
+    if (_alive(g)) await _select(gen: g);
   }
 
   void _finish(Candidate c, _Proof p) {
@@ -1636,8 +1776,8 @@ class PoolEngine {
     _connectedAt = DateTime.now();
     _phase = Phase.connected;
     _msg = 'Connected';
-    log(
-      'CONNECTED via ${c.remark}: ${_loc ?? ''}, ping $_delay ms${_pingOk ? '' : ', traffic NOT measured (strict check is off)'}',
+    _emitLog(
+      connectedLogLine(c.remark, _loc, _delay, pingMeasured: _pingOk),
     );
     _startWatch();
     _emit();
@@ -1715,17 +1855,17 @@ class PoolEngine {
     }
     if (proxyOnly) {
       _lastProveNoProxy = _proxyPort == null && _socksPort == null;
-      log(
+      _emitLog(
         _lastProveNoProxy
             ? '${c.remark}: no local proxy answered (neither HTTP nor SOCKS) — the core is up but there is nothing to test through'
             : '${c.remark}: the local proxy did not answer or the server carried no traffic',
       );
     } else if (vpn == false) {
-      log(
+      _emitLog(
         'Android never reported an active VPN. The VPN service did not start (permission, another VPN app, or app setup).',
       );
     } else {
-      log('${c.remark}: the VPN is up but this server carried no traffic');
+      _emitLog('${c.remark}: the VPN is up but this server carried no traffic');
     }
     return _Proof(false, vpn != false, null, -1);
   }
@@ -1773,7 +1913,7 @@ class PoolEngine {
     _emit();
     var (geo, measured) = await fetch();
     if (geo == null) {
-      log('Location lookup failed, retrying in 20s');
+      _emitLog('Location lookup failed, retrying in 20s');
       await Future.delayed(const Duration(seconds: 20));
       if (!_wanted || _phase != Phase.connected || _cur?.link != link) {
         clear();
@@ -1793,7 +1933,7 @@ class PoolEngine {
     _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc'] ?? ''}'.trim();
     _cc = _normCc(geo['cc']);
     _geoLoading = false;
-    log('Location: $_loc');
+    _emitLog('Location: $_loc');
     _emit();
   }
 
@@ -2100,6 +2240,7 @@ class PoolEngine {
     final p = core.parse(link);
     if (p == null) return -1;
     testingReal = true;
+    _realTestCancelled = false;
     try {
       await _hardStop();
       final cfg = cdnFragment
@@ -2123,9 +2264,22 @@ class PoolEngine {
         ),
         proxyOnly: true,
       );
+      if (_realTestCancelled) {
+        _emitLog('Real test cancelled by user (unknown, not failed)');
+        return -2;
+      }
       _proxyPort = await _findProxy(cfg);
+      if (_realTestCancelled) {
+        _emitLog('Real test cancelled by user (unknown, not failed)');
+        return -2;
+      }
       if (_proxyPort == null) return -1;
-      return await measurePing();
+      final ms = await measurePing();
+      if (_realTestCancelled) {
+        _emitLog('Real test cancelled by user (unknown, not failed)');
+        return -2;
+      }
+      return ms;
     } catch (_) {
       return -1;
     } finally {
@@ -2219,8 +2373,9 @@ class PoolEngine {
         out.add(Candidate(tl, p.remark, p.config, _linkOrigin[l] ?? none));
       }
     }
-    log(
-      'Sources: ${urls.length} subscriptions, ${directLinks.length} direct configs',
+    final staged = out.length;
+    _emitLog(
+      'Sources: ${urls.length} subscriptions, ${directLinks.length} direct configs${directLinks.length > staged ? '; staged sample of $staged for testing (cap 60, not all ${directLinks.length})' : ''}',
     );
     var ok = 0, skipped = 0, failed = 0;
     if (urls.isNotEmpty) {
@@ -2238,7 +2393,7 @@ class PoolEngine {
         }
         if (!r.info.usable) {
           skipped++;
-          log('Ignored (expired or out of data): ${_short(r.info.url)}');
+          _emitLog('Ignored (expired or out of data): ${_short(r.info.url)}');
           continue;
         }
         ok++;
@@ -2264,20 +2419,20 @@ class PoolEngine {
     }
     _skipped = skipped;
     _usableSubs = ok;
-    log(
-      'Pool refreshed. Subscriptions: $ok usable, $skipped expired or out of data, $failed unreachable. ${out.length} configs to test',
+    _emitLog(
+      'Pool refreshed. Subscriptions: $ok usable, $skipped expired or out of data, $failed unreachable. ${out.length} configs to test${directLinks.length > staged ? ' (sampled from ${directLinks.length} direct configs)' : ''}',
     );
     if (invalidSkipped > 0)
-      log('Skipped $invalidSkipped configs the core rejected before');
+      _emitLog('Skipped $invalidSkipped configs the core rejected before');
     if (invalidFields > 0)
-      log(
+      _emitLog(
         'Skipped $invalidFields configs with incomplete fields (the core would reject them)',
       );
     if (out.isEmpty && fallbackFilter != null) {
       final saved = linkFilter;
       linkFilter = fallbackFilter!;
       fallbackFilter = null;
-      log('No CDN configs found: trying TLS configs with fragment instead');
+      _emitLog('No CDN configs found: trying TLS configs with fragment instead');
       final r = await _gather();
       linkFilter = saved;
       return r;
@@ -2285,7 +2440,7 @@ class PoolEngine {
     return out;
   }
 
-  Future<List<Candidate>> _probe(List<Candidate> cands) async {
+  Future<List<Candidate>> _probe(List<Candidate> cands, {int? gen}) async {
     final jsonCands = cands.where((c) => c.link.startsWith('json:')).toList();
     final rest = cands.where((c) => !c.link.startsWith('json:')).toList()
       ..shuffle(_rng);
@@ -2297,7 +2452,9 @@ class PoolEngine {
       while (idx < cands.length &&
           done.length < 60 &&
           sw.elapsed < probeBudget &&
-          _wanted) {
+          _wanted &&
+          (gen == null || gen == _gen) &&
+          _phase != Phase.connected) {
         final c = cands[idx++];
         final r = await probeLink(c.link);
         tested++;
@@ -2314,7 +2471,7 @@ class PoolEngine {
 
     await Future.wait(List.generate(24, (_) => worker()));
     done.sort((a, b) => a.delayMs!.compareTo(b.delayMs!));
-    log(
+    _emitLog(
       'Server check: tested $tested, reachable ${done.length}${done.isEmpty ? '' : ', best ${done.first.delayMs} ms'}',
     );
     final unmeasured = cands.where((c) => c.delayMs == null).toList();
@@ -2337,7 +2494,7 @@ class PoolEngine {
   /// parallel standalone core instances can collide on local ports
   /// and report false failures. Early exit once an excellent delay
   /// is found, and a hard time budget so connecting never stalls.
-  Future<List<Candidate>> _realRank(List<Candidate> ranked) async {
+  Future<List<Candidate>> _realRank(List<Candidate> ranked, {int? gen}) async {
     if (ranked.isEmpty) return ranked;
     final testSet = <Candidate>[];
     for (final c in ranked) {
@@ -2356,9 +2513,12 @@ class PoolEngine {
     String wrap(String x) =>
         cdnFragment ? applyFragment(x, length: fragLen, interval: fragInt) : x;
     final sw = Stopwatch()..start();
-    var tested = 0;
+    var tested = 0, unknown = 0;
     for (final c in testSet) {
-      if (!_wanted) break;
+      if (!_wanted || (gen != null && gen != _gen) || _phase == Phase.connected) {
+        _emitLog('Real-delay ranking cancelled (superseded or already connected)');
+        break;
+      }
       if (tested >= 6 && testSet.any((x) => (x.realMs ?? 99999) <= 300)) break;
       if (sw.elapsed > Duration(seconds: _fastAuto ? 18 : 40)) break;
       if (_fastAuto && tested >= 3 && !testSet.any((x) => (x.realMs ?? -1) > 0))
@@ -2374,20 +2534,32 @@ class PoolEngine {
       );
       tested++;
       if (c.realMs == -2) {
+        // Timeout = unknown, not failed, and never a reason to
+        // stop ranking at one candidate (CDN log: 17 reachable,
+        // 1 timeout, gave up). Mark unknown, try the next; only
+        // a run of timeouts ends ranking early.
         c.realMs = null;
-        log(
-          'Real delay ${c.remark}: timed out (unknown, not failed); ranking by handshake',
+        unknown++;
+        _cUnknown++;
+        _emitLog(
+          'Real delay ${c.remark}: timed out (unknown, not failed); trying the next candidate',
         );
-        break;
+        if (unknown >= 3) {
+          _emitLog(
+            'Real-delay ranking: $unknown timeouts in a row, ranking the rest by handshake',
+          );
+          break;
+        }
+        continue;
       }
-      log(
+      _emitLog(
         'Real delay ${c.remark}: ${c.realMs! > 0 ? '${c.realMs} ms' : 'failed'}',
       );
     }
     final out = orderByRealDelay(ranked);
     final ok = out.where((c) => (c.realMs ?? -1) > 0).length;
-    log(
-      'Real-delay ranking: $ok of $tested tested configs carried traffic${ok > 0 ? ', best ${out.first.realMs} ms (${out.first.remark})' : ''}',
+    _emitLog(
+      'Real-delay ranking: $ok of $tested tested configs carried traffic${unknown > 0 ? ', $unknown unknown (timed out)' : ''}${ok > 0 ? ', best ${out.first.realMs} ms (${out.first.remark})' : ''}',
     );
     return out;
   }
@@ -2409,7 +2581,7 @@ class PoolEngine {
       final up = await Native.vpnActive();
       if (up == false) {
         if (++_off >= 10) {
-          log(
+          _emitLog(
             'The VPN was stopped (notification button, Android or another VPN app)',
           );
           await disconnect();
@@ -2523,6 +2695,55 @@ class PoolEngine {
     return r == null ? null : {'info': r.info, 'links': r.links};
   }
 
+  /// Headers-only subscription usage fetch for the Home card
+  /// refresh icon: GET, read subscription-userinfo, close
+  /// without consuming the body. Never touches the connection.
+  Future<SubInfo?> fetchSubInfoOnly(
+    String url, {
+    int? viaProxyPort,
+    bool lenientTls = false,
+  }) async {
+    for (final lenient in lenientTls ? [false, true] : [false]) {
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      if (viaProxyPort != null)
+        c.findProxy = (_) => 'PROXY 127.0.0.1:$viaProxyPort';
+      if (lenient) c.badCertificateCallback = (cert, host, port) => true;
+      try {
+        final req = await c.getUrl(Uri.parse(url));
+        req.headers.set('User-Agent', 'v2rayNG/1.9.0');
+        req.headers.set('Cache-Control', 'no-cache');
+        req.headers.set('Pragma', 'no-cache');
+        final res = await req.close().timeout(const Duration(seconds: 12));
+        if (res.statusCode != 200) return null;
+        final info = SubInfo.parse(
+          url,
+          res.headers.value('subscription-userinfo'),
+        );
+        return info.known ? info : null;
+      } catch (_) {
+        if (!lenient && lenientTls) continue;
+        return null;
+      } finally {
+        c.close(force: true);
+      }
+    }
+    return null;
+  }
+
+  Future<SubInfo?> fetchSubInfoOnlyViaTunnel(String url) async {
+    final port = _proxyPort;
+    if (port == null) return null;
+    return fetchSubInfoOnly(url, viaProxyPort: port);
+  }
+
+  /// Manual card refresh result: update shown usage only.
+  /// Deliberately no failover/disconnect here.
+  void updateConnectedSubInfo(SubInfo info) {
+    if (_subUrl == null || _subUrl!.isEmpty || info.url != _subUrl) return;
+    _sub = info;
+    _emit();
+  }
+
   /// [lenientTls]: retry accepting any TLS certificate. Only
   /// for the user's own personal panel subs (small reseller
   /// panels with broken certs); provider sources stay strict
@@ -2552,7 +2773,7 @@ class PoolEngine {
         final res = await req.close().timeout(const Duration(seconds: 12));
         if (res.statusCode != 200) {
           if (!quiet)
-            log('Subscription HTTP ${res.statusCode}: ${_short(url)}');
+            _emitLog('Subscription HTTP ${res.statusCode}: ${_short(url)}');
           return null;
         }
         // v10.1.12: body read is timed and size-capped; a
@@ -2565,13 +2786,13 @@ class PoolEngine {
                 .timeout(const Duration(seconds: 20))) {
           buf.write(chunk);
           if (buf.length > 8 * 1024 * 1024) {
-            if (!quiet) log('Subscription too large, ignored: ${_short(url)}');
+            if (!quiet) _emitLog('Subscription too large, ignored: ${_short(url)}');
             return null;
           }
         }
         final body = buf.toString();
         if (lenient)
-          log(
+          _emitLog(
             'Warning: accepted an invalid TLS certificate for ${_short(url)} (personal sub)',
           );
         // Large feeds (1000+ configs, seen on some providers) are parsed on a background
@@ -2580,16 +2801,16 @@ class PoolEngine {
             ? await compute(extractLinks, body)
             : extractLinks(body);
         if (links.isEmpty && !quiet)
-          log('Subscription has no configs: ${_short(url)}');
+          _emitLog('Subscription has no configs: ${_short(url)}');
         return _Fetched(
           SubInfo.parse(url, res.headers.value('subscription-userinfo')),
           links,
         );
       } on HandshakeException {
-        if (lenient && !quiet) log('TLS error: ${_short(url)}');
+        if (lenient && !quiet) _emitLog('TLS error: ${_short(url)}');
       } catch (e) {
         if (!quiet)
-          log('Subscription fetch failed (${e.runtimeType}): ${_short(url)}');
+          _emitLog('Subscription fetch failed (${e.runtimeType}): ${_short(url)}');
         if (!lenient) continue;
         return null;
       } finally {

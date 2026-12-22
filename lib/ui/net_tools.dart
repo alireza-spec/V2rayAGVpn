@@ -23,6 +23,7 @@ import '../engine/native.dart';
 import '../engine/pool_engine.dart';
 import '../engine/psiphon_engine.dart';
 import 'share_links.dart';
+import 'theme_colors.dart';
 
 void _copy(BuildContext c, String text, String done) {
   Clipboard.setData(ClipboardData(text: text));
@@ -62,7 +63,11 @@ bool isValidIpv4(String v) {
   for (final part in parts) {
     if (part.isEmpty || part.length > 3) return false;
     final n = int.tryParse(part);
-    if (n == null || n < 0 || n > 255 || '$n' != part.replaceFirst(RegExp(r'^0+(?=\d)'), '')) return false;
+    if (n == null ||
+        n < 0 ||
+        n > 255 ||
+        '$n' != part.replaceFirst(RegExp(r'^0+(?=\d)'), ''))
+      return false;
   }
   return true;
 }
@@ -83,7 +88,8 @@ String? normalizeDomainInput(String raw) {
   if (isValidIpv4(v)) return v;
   for (final label in v.split('.')) {
     if (label.isEmpty || label.length > 63) return null;
-    if (!RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?$').hasMatch(label)) return null;
+    if (!RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?$').hasMatch(label))
+      return null;
   }
   // The last label of a real domain is never all-numeric.
   if (RegExp(r'^\d+$').hasMatch(v.split('.').last)) return null;
@@ -92,7 +98,11 @@ String? normalizeDomainInput(String raw) {
 
 /// Runs [job] over [items] with at most [width] in flight, so a
 /// 60-domain check does not open 60 sockets at once on a phone.
-Future<void> _runPool<T>(List<T> items, int width, Future<void> Function(T) job) async {
+Future<void> _runPool<T>(
+  List<T> items,
+  int width,
+  Future<void> Function(T) job,
+) async {
   var i = 0;
   Future<void> worker() async {
     while (i < items.length) {
@@ -100,7 +110,9 @@ Future<void> _runPool<T>(List<T> items, int width, Future<void> Function(T) job)
     }
   }
 
-  await Future.wait(List.generate(math.min(width, items.length), (_) => worker()));
+  await Future.wait(
+    List.generate(math.min(width, items.length), (_) => worker()),
+  );
 }
 
 const dnsProviderDefaults = [
@@ -146,11 +158,33 @@ Future<int?> _dnsQuery(String ip) async {
 Future<int?> _dnsOnce(String ip) async {
   RawDatagramSocket? sock;
   try {
-    sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0).timeout(const Duration(seconds: 3));
+    sock = await RawDatagramSocket.bind(
+      InternetAddress.anyIPv4,
+      0,
+    ).timeout(const Duration(seconds: 3));
     final id = math.Random().nextInt(65536);
     final q = <int>[
-      id >> 8, id & 0xFF, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      7, ...utf8.encode('example'), 3, ...utf8.encode('com'), 0, 0x00, 0x01, 0x00, 0x01,
+      id >> 8,
+      id & 0xFF,
+      0x01,
+      0x00,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      7,
+      ...utf8.encode('example'),
+      3,
+      ...utf8.encode('com'),
+      0,
+      0x00,
+      0x01,
+      0x00,
+      0x01,
     ];
     final sw = Stopwatch()..start();
     sock.send(q, InternetAddress(ip), 53);
@@ -237,87 +271,141 @@ class _DnsTestState extends State<DnsTestPage> {
     });
     return Scaffold(
       appBar: AppBar(title: Text(s.t('dnstest'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text(s.t('dnstest_d'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: TextField(controller: customCtl, decoration: InputDecoration(labelText: s.t('customdns'), border: const OutlineInputBorder()))),
-          const SizedBox(width: 8),
-          FilledButton(
-            onPressed: () {
-              final v = customCtl.text.trim();
-              if (v.isEmpty || entries.any((e) => e.ip == v)) return;
-              if (!isValidIpv4(v)) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('invalidip'))));
-                return;
-              }
-              setState(() {
-                entries.add(DnsEntry(v, v));
-                customCtl.clear();
-              });
-            },
-            child: Text(s.t('addcustom')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            s.t('dnstest_d'),
+            style: TextStyle(color: mutedColor(context), fontSize: 12),
           ),
-        ]),
-        const SizedBox(height: 12),
-        FilledButton.icon(icon: const Icon(Icons.speed), label: Text(testing ? '...' : s.t('test')), onPressed: testing ? null : _testAll),
-        const SizedBox(height: 8),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          OutlinedButton.icon(
-            icon: const Icon(Icons.file_upload_outlined, size: 18),
-            label: Text(s.t('importdns')),
-            onPressed: () async {
-              final text = await _pickTxt();
-              if (text == null || !mounted) return;
-              var added = 0;
-              for (final raw in text.split(RegExp(r'[\r\n]+'))) {
-                final line = raw.trim();
-                if (line.isEmpty) continue;
-                final parts = line.split(RegExp(r'\s+'));
-                String name, ip;
-                if (parts.length >= 2 && isValidIpv4(parts[1])) {
-                  name = parts[0];
-                  ip = parts[1];
-                } else if (isValidIpv4(parts[0])) {
-                  name = parts[0];
-                  ip = parts[0];
-                } else {
-                  continue;
-                }
-                if (entries.any((e) => e.ip == ip)) continue;
-                entries.add(DnsEntry(name, ip));
-                added++;
-                if (added >= 100) break;
-              }
-              if (mounted) setState(() {});
-              if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${s.t('added')}: $added')));
-            },
-          ),
-          if (results.values.any((v) => v >= 0))
-            OutlinedButton.icon(
-              icon: const Icon(Icons.copy, size: 18),
-              label: Text(s.t('copyworking')),
-              onPressed: () {
-                final working = entries.where((e) => (results[e.ip] ?? -1) >= 0).toList()..sort((a, b) => results[a.ip]!.compareTo(results[b.ip]!));
-                _copy(context, working.map((e) => '${e.name} ${e.ip} ${results[e.ip]} ms').join('\n'), s.t('copy'));
-              },
-            ),
-        ]),
-        const SizedBox(height: 12),
-        for (final e in rows)
-          ListTile(
-            dense: true,
-            title: Text(e.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text(e.ip),
-            trailing: results[e.ip] == null
-                ? null
-                : Text(
-                    results[e.ip]! < 0 ? s.t('noreply') : '${results[e.ip]} ms',
-                    style: TextStyle(color: results[e.ip]! < 0 ? Colors.redAccent : (results[e.ip]! < 200 ? const Color(0xFF2BD67B) : (results[e.ip]! < 500 ? Colors.amber : Colors.orange))),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: customCtl,
+                  decoration: InputDecoration(
+                    labelText: s.t('customdns'),
+                    border: const OutlineInputBorder(),
                   ),
-            onTap: () => _copy(context, e.ip, s.t('copy')),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () {
+                  final v = customCtl.text.trim();
+                  if (v.isEmpty || entries.any((e) => e.ip == v)) return;
+                  if (!isValidIpv4(v)) {
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(s.t('invalidip'))));
+                    return;
+                  }
+                  setState(() {
+                    entries.add(DnsEntry(v, v));
+                    customCtl.clear();
+                  });
+                },
+                child: Text(s.t('addcustom')),
+              ),
+            ],
           ),
-      ]),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            icon: const Icon(Icons.speed),
+            label: Text(testing ? '...' : s.t('test')),
+            onPressed: testing ? null : _testAll,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                icon: const Icon(Icons.file_upload_outlined, size: 18),
+                label: Text(s.t('importdns')),
+                onPressed: () async {
+                  final text = await _pickTxt();
+                  if (text == null || !mounted) return;
+                  var added = 0;
+                  for (final raw in text.split(RegExp(r'[\r\n]+'))) {
+                    final line = raw.trim();
+                    if (line.isEmpty) continue;
+                    final parts = line.split(RegExp(r'\s+'));
+                    String name, ip;
+                    if (parts.length >= 2 && isValidIpv4(parts[1])) {
+                      name = parts[0];
+                      ip = parts[1];
+                    } else if (isValidIpv4(parts[0])) {
+                      name = parts[0];
+                      ip = parts[0];
+                    } else {
+                      continue;
+                    }
+                    if (entries.any((e) => e.ip == ip)) continue;
+                    entries.add(DnsEntry(name, ip));
+                    added++;
+                    if (added >= 100) break;
+                  }
+                  if (mounted) setState(() {});
+                  if (mounted)
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('${s.t('added')}: $added')),
+                    );
+                },
+              ),
+              if (results.values.any((v) => v >= 0))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: Text(s.t('copyworking')),
+                  onPressed: () {
+                    final working =
+                        entries
+                            .where((e) => (results[e.ip] ?? -1) >= 0)
+                            .toList()
+                          ..sort(
+                            (a, b) => results[a.ip]!.compareTo(results[b.ip]!),
+                          );
+                    _copy(
+                      context,
+                      working
+                          .map((e) => '${e.name} ${e.ip} ${results[e.ip]} ms')
+                          .join('\n'),
+                      s.t('copy'),
+                    );
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (final e in rows)
+            ListTile(
+              dense: true,
+              title: Text(
+                e.name,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: Text(e.ip),
+              trailing: results[e.ip] == null
+                  ? null
+                  : Text(
+                      results[e.ip]! < 0
+                          ? s.t('noreply')
+                          : '${results[e.ip]} ms',
+                      style: TextStyle(
+                        color: results[e.ip]! < 0
+                            ? dangerColor(context)
+                            : (results[e.ip]! < 200
+                                  ? connectedGreenColor(context)
+                                  : (results[e.ip]! < 500
+                                        ? amberColor(context)
+                                        : warningColor(context))),
+                      ),
+                    ),
+              onTap: () => _copy(context, e.ip, s.t('copy')),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -413,8 +501,14 @@ Future<_DomResult> _checkDomain(String d) async {
   try {
     final req = await c.getUrl(Uri.parse('https://$d/'));
     req.followRedirects = false;
-    req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36');
-    req.headers.set(HttpHeaders.acceptHeader, 'text/html,application/xhtml+xml');
+    req.headers.set(
+      HttpHeaders.userAgentHeader,
+      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
+    );
+    req.headers.set(
+      HttpHeaders.acceptHeader,
+      'text/html,application/xhtml+xml',
+    );
     final res = await req.close().timeout(const Duration(seconds: 6));
     // v10.1.12: headers only (ms = time to first response, not
     // full homepage download), and status-aware: an ISP block
@@ -473,81 +567,126 @@ class _DomainCheckState extends State<DomainCheckPage> {
       if (ra.ok != rb.ok) return ra.ok ? -1 : 1;
       if (ra.ok) return ra.ms.compareTo(rb.ms);
       // Blocked rows: an HTTP answer (403/451) before silence.
-      if ((ra.code == null) != (rb.code == null)) return ra.code == null ? 1 : -1;
+      if ((ra.code == null) != (rb.code == null))
+        return ra.code == null ? 1 : -1;
       return 0;
     });
     return Scaffold(
       appBar: AppBar(title: Text(s.t('domaincheck'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text(s.t('domaincheck_d'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: TextField(controller: customCtl, decoration: InputDecoration(labelText: s.t('customdomain'), border: const OutlineInputBorder()))),
-          const SizedBox(width: 8),
-          FilledButton(
-            onPressed: () {
-              final v = normalizeDomainInput(customCtl.text);
-              if (v == null) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('invaliddomain'))));
-                return;
-              }
-              if (domains.contains(v)) return;
-              setState(() {
-                domains.add(v);
-                customCtl.clear();
-              });
-            },
-            child: Text(s.t('addcustom')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            s.t('domaincheck_d'),
+            style: TextStyle(color: mutedColor(context), fontSize: 12),
           ),
-        ]),
-        const SizedBox(height: 12),
-        FilledButton.icon(icon: const Icon(Icons.language_outlined), label: Text(testing ? '...' : s.t('test')), onPressed: testing ? null : _testAll),
-        const SizedBox(height: 8),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          OutlinedButton.icon(
-            icon: const Icon(Icons.file_upload_outlined, size: 18),
-            label: Text(s.t('importdomains')),
-            onPressed: () async {
-              final text = await _pickTxt();
-              if (text == null || !mounted) return;
-              var added = 0;
-              for (final raw in text.split(RegExp(r'[\s,;]+'))) {
-                final v = normalizeDomainInput(raw);
-                if (v == null || domains.contains(v)) continue;
-                domains.add(v);
-                added++;
-                if (added >= 200) break;
-              }
-              if (mounted) setState(() {});
-              if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${s.t('added')}: $added')));
-            },
-          ),
-          if (results.values.any((r) => r.ok))
-            OutlinedButton.icon(
-              icon: const Icon(Icons.copy, size: 18),
-              label: Text(s.t('copyhealthy')),
-              onPressed: () {
-                final ok = domains.where((d) => results[d]?.ok == true).toList()..sort((a, b) => results[a]!.ms.compareTo(results[b]!.ms));
-                _copy(context, ok.map((d) => '$d ${results[d]!.ms} ms').join('\n'), s.t('copy'));
-              },
-            ),
-        ]),
-        const SizedBox(height: 12),
-        for (final d in rows)
-          ListTile(
-            dense: true,
-            title: Text(d, style: const TextStyle(fontWeight: FontWeight.w700)),
-            trailing: results[d] == null
-                ? null
-                : Text(
-                    results[d]!.ok
-                        ? '${s.t('reachable')} ${results[d]!.ms} ms (${results[d]!.code})'
-                        : '${s.t('blocked')} (${results[d]!.code ?? s.t('noreply')})',
-                    style: TextStyle(color: results[d]!.ok ? const Color(0xFF2BD67B) : Colors.redAccent),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: customCtl,
+                  decoration: InputDecoration(
+                    labelText: s.t('customdomain'),
+                    border: const OutlineInputBorder(),
                   ),
-            onTap: () => _copy(context, d, s.t('copy')),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () {
+                  final v = normalizeDomainInput(customCtl.text);
+                  if (v == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(s.t('invaliddomain'))),
+                    );
+                    return;
+                  }
+                  if (domains.contains(v)) return;
+                  setState(() {
+                    domains.add(v);
+                    customCtl.clear();
+                  });
+                },
+                child: Text(s.t('addcustom')),
+              ),
+            ],
           ),
-      ]),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            icon: const Icon(Icons.language_outlined),
+            label: Text(testing ? '...' : s.t('test')),
+            onPressed: testing ? null : _testAll,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                icon: const Icon(Icons.file_upload_outlined, size: 18),
+                label: Text(s.t('importdomains')),
+                onPressed: () async {
+                  final text = await _pickTxt();
+                  if (text == null || !mounted) return;
+                  var added = 0;
+                  for (final raw in text.split(RegExp(r'[\s,;]+'))) {
+                    final v = normalizeDomainInput(raw);
+                    if (v == null || domains.contains(v)) continue;
+                    domains.add(v);
+                    added++;
+                    if (added >= 200) break;
+                  }
+                  if (mounted) setState(() {});
+                  if (mounted)
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('${s.t('added')}: $added')),
+                    );
+                },
+              ),
+              if (results.values.any((r) => r.ok))
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: Text(s.t('copyhealthy')),
+                  onPressed: () {
+                    final ok =
+                        domains.where((d) => results[d]?.ok == true).toList()
+                          ..sort(
+                            (a, b) => results[a]!.ms.compareTo(results[b]!.ms),
+                          );
+                    _copy(
+                      context,
+                      ok.map((d) => '$d ${results[d]!.ms} ms').join('\n'),
+                      s.t('copy'),
+                    );
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (final d in rows)
+            ListTile(
+              dense: true,
+              title: Text(
+                d,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              trailing: results[d] == null
+                  ? null
+                  : Text(
+                      results[d]!.ok
+                          ? '${s.t('reachable')} ${results[d]!.ms} ms (${results[d]!.code})'
+                          : '${s.t('blocked')} (${results[d]!.code ?? s.t('noreply')})',
+                      style: TextStyle(
+                        color: results[d]!.ok
+                            ? connectedGreenColor(context)
+                            : dangerColor(context),
+                      ),
+                    ),
+              onTap: () => _copy(context, d, s.t('copy')),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -565,14 +704,17 @@ List<String> expandIps(String input) {
     return (p[0]! << 24) | (p[1]! << 16) | (p[2]! << 8) | p[3]!;
   }
 
-  String fmt(int v) => '${(v >> 24) & 0xFF}.${(v >> 16) & 0xFF}.${(v >> 8) & 0xFF}.${v & 0xFF}';
-  for (final token in input.split(RegExp(r'[\s,;]+')).where((e) => e.isNotEmpty)) {
+  String fmt(int v) =>
+      '${(v >> 24) & 0xFF}.${(v >> 16) & 0xFF}.${(v >> 8) & 0xFF}.${v & 0xFF}';
+  for (final token
+      in input.split(RegExp(r'[\s,;]+')).where((e) => e.isNotEmpty)) {
     if (out.length >= 256) break;
     if (token.contains('/')) {
       final parts = token.split('/');
       final base = parseIp(parts[0]);
       final prefix = parts.length > 1 ? int.tryParse(parts[1]) : null;
-      if (base == null || prefix == null || prefix < 24 || prefix > 32) continue;
+      if (base == null || prefix == null || prefix < 24 || prefix > 32)
+        continue;
       final count = 1 << (32 - prefix);
       final mask = 0xFFFFFFFF << (32 - prefix);
       final net = base & mask;
@@ -623,7 +765,11 @@ class _VlessModifierState extends State<VlessModifierPage> {
     final s = widget.s;
     final cfg = cfgCtl.text.trim();
     final u = Uri.tryParse(cfg);
-    if (cfg.isEmpty || u == null || (u.scheme != 'vless' && u.scheme != 'trojan') || u.host.isEmpty || u.userInfo.isEmpty) {
+    if (cfg.isEmpty ||
+        u == null ||
+        (u.scheme != 'vless' && u.scheme != 'trojan') ||
+        u.host.isEmpty ||
+        u.userInfo.isEmpty) {
       setState(() {
         outputs = [];
         note = s.t('invalidconfig');
@@ -634,7 +780,10 @@ class _VlessModifierState extends State<VlessModifierPage> {
     setState(() {
       // applyFronting preserves SNI/Host; a naive host swap
       // generated dead links when the host was a domain.
-      outputs = ips.map((ip) => applyFronting(cfg, ip: ip, host: '')).toSet().toList();
+      outputs = ips
+          .map((ip) => applyFronting(cfg, ip: ip, host: ''))
+          .toSet()
+          .toList();
       note = '${outputs.length} ${s.t('configs')}';
     });
   }
@@ -644,29 +793,66 @@ class _VlessModifierState extends State<VlessModifierPage> {
     final s = widget.s;
     return Scaffold(
       appBar: AppBar(title: Text(s.t('vlessmod'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text(s.t('vlessmod_d'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-        const SizedBox(height: 12),
-        TextField(controller: cfgCtl, minLines: 3, maxLines: 6, decoration: InputDecoration(labelText: s.t('pasteconfig'), border: const OutlineInputBorder())),
-        const SizedBox(height: 12),
-        TextField(controller: ipsCtl, minLines: 3, maxLines: 6, decoration: InputDecoration(labelText: s.t('iplist'), border: const OutlineInputBorder())),
-        const SizedBox(height: 12),
-        FilledButton.icon(icon: const Icon(Icons.swap_horiz_outlined), label: Text(s.t('generate')), onPressed: _generate),
-        if (note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(note, style: const TextStyle(fontWeight: FontWeight.w700))),
-        if (outputs.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.copy, size: 18),
-            label: Text(s.t('copy')),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: outputs.join('\n')));
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('copy'))));
-            },
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            s.t('vlessmod_d'),
+            style: TextStyle(color: mutedColor(context), fontSize: 12),
           ),
-          const SizedBox(height: 8),
-          SelectableText(outputs.join('\n'), style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: cfgCtl,
+            minLines: 3,
+            maxLines: 6,
+            decoration: InputDecoration(
+              labelText: s.t('pasteconfig'),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: ipsCtl,
+            minLines: 3,
+            maxLines: 6,
+            decoration: InputDecoration(
+              labelText: s.t('iplist'),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            icon: const Icon(Icons.swap_horiz_outlined),
+            label: Text(s.t('generate')),
+            onPressed: _generate,
+          ),
+          if (note.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                note,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          if (outputs.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.copy, size: 18),
+              label: Text(s.t('copy')),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: outputs.join('\n')));
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(s.t('copy'))));
+              },
+            ),
+            const SizedBox(height: 8),
+            SelectableText(
+              outputs.join('\n'),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
         ],
-      ]),
+      ),
     );
   }
 }
@@ -734,54 +920,110 @@ class _CodecState extends State<CodecPage> {
     final s = widget.s;
     return Scaffold(
       appBar: AppBar(title: Text(s.t('cat_codec'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Row(children: [
-          Expanded(
-            child: decode
-                ? FilledButton.icon(icon: const Icon(Icons.lock_open_outlined, size: 18), label: Text(s.t('codec_decode')), onPressed: () => setState(() => decode = true))
-                : OutlinedButton.icon(icon: const Icon(Icons.lock_open_outlined, size: 18), label: Text(s.t('codec_decode')), onPressed: () => setState(() => decode = true)),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: !decode
-                ? FilledButton.icon(icon: const Icon(Icons.lock_outlined, size: 18), label: Text(s.t('codec_encode')), onPressed: () => setState(() => decode = false))
-                : OutlinedButton.icon(icon: const Icon(Icons.lock_outlined, size: 18), label: Text(s.t('codec_encode')), onPressed: () => setState(() => decode = false)),
-          ),
-        ]),
-        const SizedBox(height: 12),
-        TextField(
-          controller: inCtl,
-          minLines: 4,
-          maxLines: 12,
-          decoration: InputDecoration(labelText: s.t('codec_input'), border: const OutlineInputBorder(), alignLabelWithHint: true),
-        ),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: FilledButton.icon(icon: const Icon(Icons.swap_horiz_outlined, size: 18), label: Text(decode ? s.t('codec_decode') : s.t('codec_encode')), onPressed: _run)),
-          const SizedBox(width: 8),
-          OutlinedButton.icon(icon: const Icon(Icons.clear, size: 18), label: Text(s.t('codec_clear')), onPressed: _clear),
-        ]),
-        if (err.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(err, style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w700))),
-        if (out.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          Text(s.t('codec_output'), style: const TextStyle(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(border: Border.all(color: Colors.grey), borderRadius: BorderRadius.circular(8)),
-            child: SelectableText(out, style: const TextStyle(fontSize: 13)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: decode
+                    ? FilledButton.icon(
+                        icon: const Icon(Icons.lock_open_outlined, size: 18),
+                        label: Text(s.t('codec_decode')),
+                        onPressed: () => setState(() => decode = true),
+                      )
+                    : OutlinedButton.icon(
+                        icon: const Icon(Icons.lock_open_outlined, size: 18),
+                        label: Text(s.t('codec_decode')),
+                        onPressed: () => setState(() => decode = true),
+                      ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: !decode
+                    ? FilledButton.icon(
+                        icon: const Icon(Icons.lock_outlined, size: 18),
+                        label: Text(s.t('codec_encode')),
+                        onPressed: () => setState(() => decode = false),
+                      )
+                    : OutlinedButton.icon(
+                        icon: const Icon(Icons.lock_outlined, size: 18),
+                        label: Text(s.t('codec_encode')),
+                        onPressed: () => setState(() => decode = false),
+                      ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.copy, size: 18),
-            label: Text(s.t('codec_copy')),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: out));
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('copied'))));
-            },
+          TextField(
+            controller: inCtl,
+            minLines: 4,
+            maxLines: 12,
+            decoration: InputDecoration(
+              labelText: s.t('codec_input'),
+              border: const OutlineInputBorder(),
+              alignLabelWithHint: true,
+            ),
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.swap_horiz_outlined, size: 18),
+                  label: Text(
+                    decode ? s.t('codec_decode') : s.t('codec_encode'),
+                  ),
+                  onPressed: _run,
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.clear, size: 18),
+                label: Text(s.t('codec_clear')),
+                onPressed: _clear,
+              ),
+            ],
+          ),
+          if (err.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                err,
+                style: TextStyle(
+                  color: dangerColor(context),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          if (out.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text(
+              s.t('codec_output'),
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                border: Border.all(color: mutedColor(context)),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SelectableText(out, style: const TextStyle(fontSize: 13)),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.copy, size: 18),
+              label: Text(s.t('codec_copy')),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: out));
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(s.t('copied'))));
+              },
+            ),
+          ],
         ],
-      ]),
+      ),
     );
   }
 }
@@ -819,15 +1061,23 @@ class _LeakState extends State<LeakTestPage> {
     if (fetching) return;
     setState(() => fetching = true);
     var ip = '';
-    for (final url in ['https://ipwho.is/', 'https://api.ipify.org?format=json']) {
+    for (final url in [
+      'https://ipwho.is/',
+      'https://api.ipify.org?format=json',
+    ]) {
       final c = HttpClient();
       try {
-        final r = await (await c.getUrl(Uri.parse(url))).close().timeout(const Duration(seconds: 8));
+        final r = await (await c.getUrl(Uri.parse(url)))
+            .close()
+            .timeout(const Duration(seconds: 8));
         final j = jsonDecode(await r.transform(utf8.decoder).join());
         // ipwho.is reports failure as HTTP 200 + success:false;
         // only a real ip field counts, anything else falls
         // through to the next endpoint instead of posing as data.
-        if (r.statusCode == 200 && j is Map && j['success'] != false && '${j['ip'] ?? ''}'.isNotEmpty) {
+        if (r.statusCode == 200 &&
+            j is Map &&
+            j['success'] != false &&
+            '${j['ip'] ?? ''}'.isNotEmpty) {
           ip = '${j['ip']}';
           break;
         }
@@ -857,84 +1107,173 @@ class _LeakState extends State<LeakTestPage> {
           final engOn = e.phase == Phase.connected;
           final psiOn = s.psiphon.state.phase == PsiphonPhase.connected;
           final connected = engOn || psiOn;
-          final exitIp = engOn ? (e.exitIp ?? '') : (psiOn ? (s.psiphon.state.exitIp ?? '') : '');
-          final exitLoc = engOn ? (e.location ?? '') : (psiOn ? (s.psiphon.state.location ?? '') : '');
+          final exitIp = engOn
+              ? (e.exitIp ?? '')
+              : (psiOn ? (s.psiphon.state.exitIp ?? '') : '');
+          final exitLoc = engOn
+              ? (e.location ?? '')
+              : (psiOn ? (s.psiphon.state.location ?? '') : '');
           // v10.1.12: only an exit IP measured THROUGH the tunnel
           // can pass. Server-host geo (fallback) proves nothing
           // about what other apps' traffic exits as, so the
           // verdict stays unknown instead of a fake pass.
-          final measuredExit = engOn ? (e.exitIpMeasured ? exitIp : '') : exitIp;
-          final verdict = leakVerdict(connected: connected, realIp: realIp, exitIp: measuredExit);
+          final measuredExit = engOn
+              ? (e.exitIpMeasured ? exitIp : '')
+              : exitIp;
+          final verdict = leakVerdict(
+            connected: connected,
+            realIp: realIp,
+            exitIp: measuredExit,
+          );
           final vColor = verdict == 'leak_ok'
               ? Colors.green
               : verdict == 'leak_warn'
-                  ? Colors.redAccent
-                  : verdict == 'leak_off'
-                      ? Colors.grey
-                      : Colors.amber;
+              ? dangerColor(context)
+              : verdict == 'leak_off'
+              ? mutedColor(context)
+              : amberColor(context);
           final dns = s.connectedDnsServers();
-          return ListView(padding: const EdgeInsets.all(16), children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    Expanded(child: Text(s.t('leak_realip'), style: const TextStyle(color: Colors.grey))),
-                    if (fetching)
-                      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                    else
-                      TextButton(onPressed: _fetchRealIp, child: Text(s.t('leak_refresh'))),
-                  ]),
-                  const SizedBox(height: 4),
-                  Text(realIp.isEmpty ? '-' : realIp, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                  const SizedBox(height: 12),
-                  Text(s.t('leak_exitip'), style: const TextStyle(color: Colors.grey)),
-                  const SizedBox(height: 4),
-                  Text(exitIp.isEmpty ? '-' : exitIp, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                  if (exitLoc.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(exitLoc, style: const TextStyle(color: Colors.grey))),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: vColor.withOpacity(.15), borderRadius: BorderRadius.circular(8)),
-                    child: Text(s.t(verdict), style: TextStyle(color: vColor, fontWeight: FontWeight.w700)),
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              s.t('leak_realip'),
+                              style: TextStyle(color: mutedColor(context)),
+                            ),
+                          ),
+                          if (fetching)
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          else
+                            TextButton(
+                              onPressed: _fetchRealIp,
+                              child: Text(s.t('leak_refresh')),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        realIp.isEmpty ? '-' : realIp,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        s.t('leak_exitip'),
+                        style: TextStyle(color: mutedColor(context)),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        exitIp.isEmpty ? '-' : exitIp,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                      if (exitLoc.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            exitLoc,
+                            style: TextStyle(color: mutedColor(context)),
+                          ),
+                        ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: vColor.withOpacity(.15),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          s.t(verdict),
+                          style: TextStyle(
+                            color: vColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ]),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.t('leak_dns'), style: const TextStyle(fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 8),
-                  Text(connected ? (dns.isEmpty ? s.t('leak_dns_none') : dns.join(', ')) : s.t('leak_noconfig'), style: const TextStyle(color: Colors.grey)),
-                ]),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(s.t('kill_title'), style: const TextStyle(fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 8),
-                  Text(s.t('kill_d')),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    icon: const Icon(Icons.shield_outlined, size: 18),
-                    label: Text(s.t('kill_open')),
-                    onPressed: () async {
-                      final ok = await Native.openVpnSettings();
-                      if (!ok && context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('kill_openfail'))));
-                    },
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.t('leak_dns'),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        connected
+                            ? (dns.isEmpty
+                                  ? s.t('leak_dns_none')
+                                  : dns.join(', '))
+                            : s.t('leak_noconfig'),
+                        style: TextStyle(color: mutedColor(context)),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(s.t('kill_note'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                ]),
+                ),
               ),
-            ),
-          ]);
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s.t('kill_title'),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(s.t('kill_d')),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        icon: const Icon(Icons.shield_outlined, size: 18),
+                        label: Text(s.t('kill_open')),
+                        onPressed: () async {
+                          final ok = await Native.openVpnSettings();
+                          if (!ok && context.mounted)
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(s.t('kill_openfail'))),
+                            );
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        s.t('kill_note'),
+                        style: TextStyle(
+                          color: mutedColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
         },
       ),
     );
@@ -957,24 +1296,44 @@ class _PortCheckState extends State<PortCheckPage> {
 
   Future<void> _run() async {
     final host = normalizeDomainInput(hostCtl.text) ?? hostCtl.text.trim();
-    final ports = portsCtl.text.split(RegExp(r'[^0-9]+')).map(int.tryParse).whereType<int>().where((p) => p > 0 && p < 65536).toSet().take(32).toList();
+    final ports = portsCtl.text
+        .split(RegExp(r'[^0-9]+'))
+        .map(int.tryParse)
+        .whereType<int>()
+        .where((p) => p > 0 && p < 65536)
+        .toSet()
+        .take(32)
+        .toList();
     if (host.isEmpty || ports.isEmpty || busy) return;
-    setState(() { busy = true; results.clear(); });
-    await Future.wait(ports.map((port) async {
-      final sw = Stopwatch()..start();
-      try {
-        final sock = await Socket.connect(host, port, timeout: const Duration(seconds: 4));
-        sock.destroy();
-        if (mounted) setState(() => results[port] = sw.elapsedMilliseconds);
-      } catch (_) {
-        if (mounted) setState(() => results[port] = -1);
-      }
-    }));
+    setState(() {
+      busy = true;
+      results.clear();
+    });
+    await Future.wait(
+      ports.map((port) async {
+        final sw = Stopwatch()..start();
+        try {
+          final sock = await Socket.connect(
+            host,
+            port,
+            timeout: const Duration(seconds: 4),
+          );
+          sock.destroy();
+          if (mounted) setState(() => results[port] = sw.elapsedMilliseconds);
+        } catch (_) {
+          if (mounted) setState(() => results[port] = -1);
+        }
+      }),
+    );
     if (mounted) setState(() => busy = false);
   }
 
   @override
-  void dispose() { hostCtl.dispose(); portsCtl.dispose(); super.dispose(); }
+  void dispose() {
+    hostCtl.dispose();
+    portsCtl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -982,22 +1341,53 @@ class _PortCheckState extends State<PortCheckPage> {
     final ports = results.keys.toList()..sort();
     return Scaffold(
       appBar: AppBar(title: Text(s.t('portcheck'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text(s.t('portcheck_d'), style: const TextStyle(color: Colors.grey)),
-        const SizedBox(height: 12),
-        TextField(controller: hostCtl, decoration: InputDecoration(labelText: s.t('host'))),
-        const SizedBox(height: 8),
-        TextField(controller: portsCtl, decoration: InputDecoration(labelText: s.t('ports'))),
-        const SizedBox(height: 12),
-        FilledButton.icon(onPressed: busy ? null : _run, icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.radar), label: Text(s.t('check'))),
-        const SizedBox(height: 12),
-        for (final port in ports)
-          Card(child: ListTile(
-            leading: Icon(results[port]! >= 0 ? Icons.check_circle : Icons.cancel, color: results[port]! >= 0 ? Colors.green : Colors.red),
-            title: Text('$port'),
-            trailing: Text(results[port]! >= 0 ? '${s.t('open')} · ${results[port]} ms' : s.t('closed')),
-          )),
-      ]),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            s.t('portcheck_d'),
+            style: TextStyle(color: mutedColor(context)),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: hostCtl,
+            decoration: InputDecoration(labelText: s.t('host')),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: portsCtl,
+            decoration: InputDecoration(labelText: s.t('ports')),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: busy ? null : _run,
+            icon: busy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.radar),
+            label: Text(s.t('check')),
+          ),
+          const SizedBox(height: 12),
+          for (final port in ports)
+            Card(
+              child: ListTile(
+                leading: Icon(
+                  results[port]! >= 0 ? Icons.check_circle : Icons.cancel,
+                  color: results[port]! >= 0 ? Colors.green : Colors.red,
+                ),
+                title: Text('$port'),
+                trailing: Text(
+                  results[port]! >= 0
+                      ? '${s.t('open')} · ${results[port]} ms'
+                      : s.t('closed'),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -1017,7 +1407,10 @@ class _ChainState extends State<ChainPage> {
   List<String> get links {
     final seen = <String>{};
     final out = <String>[];
-    for (final l in [...widget.s.personalLinks, for (final v in widget.s.subLinks.values) ...v]) {
+    for (final l in [
+      ...widget.s.personalLinks,
+      for (final v in widget.s.subLinks.values) ...v,
+    ]) {
       if (seen.add(l)) out.add(l);
     }
     return out;
@@ -1031,15 +1424,27 @@ class _ChainState extends State<ChainPage> {
     final r = widget.s.core.parse(l)?.remark ?? '';
     if (r.isNotEmpty) return r;
     final u = Uri.tryParse(l);
-    if (u != null && u.host.isNotEmpty) return '${u.scheme} ${u.host}:${u.port}';
+    if (u != null && u.host.isNotEmpty)
+      return '${u.scheme} ${u.host}:${u.port}';
     return l.split('://').first;
   }
 
-  Widget picker(String title, String? value, ValueChanged<String?> onChanged) => DropdownButtonFormField<String>(
+  Widget picker(String title, String? value, ValueChanged<String?> onChanged) =>
+      DropdownButtonFormField<String>(
         initialValue: value,
         isExpanded: true,
-        decoration: InputDecoration(labelText: title, border: const OutlineInputBorder()),
-        items: links.map((l) => DropdownMenuItem(value: l, child: Text(label(l), overflow: TextOverflow.ellipsis))).toList(),
+        decoration: InputDecoration(
+          labelText: title,
+          border: const OutlineInputBorder(),
+        ),
+        items: links
+            .map(
+              (l) => DropdownMenuItem(
+                value: l,
+                child: Text(label(l), overflow: TextOverflow.ellipsis),
+              ),
+            )
+            .toList(),
         onChanged: onChanged,
       );
 
@@ -1048,83 +1453,140 @@ class _ChainState extends State<ChainPage> {
     final s = widget.s;
     return Scaffold(
       appBar: AppBar(title: Text(s.t('chain'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text(s.t('chain_d')),
-        const SizedBox(height: 16),
-        if (links.length < 2)
-          Text(s.t('chain_bad'))
-        else ...[
-          picker(s.t('chain_entry'), entry, (v) => setState(() => entry = v)),
-          const SizedBox(height: 12),
-          const Icon(Icons.arrow_downward),
-          const SizedBox(height: 12),
-          picker(s.t('chain_exit'), exit, (v) => setState(() => exit = v)),
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
-            label: Text(s.t('chain_connect')),
-            onPressed: busy || entry == null || exit == null || entry == exit
-                ? null
-                : () async {
-                    setState(() => busy = true);
-                    final ok = await s.connectChain(entry!, exit!);
-                    if (mounted) {
-                      setState(() => busy = false);
-                      if (!ok && context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('chain_bad'))));
-                    }
-                  },
-          ),
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            OutlinedButton.icon(
-              icon: const Icon(Icons.share_outlined, size: 18),
-              label: Text(shareTr(s, 'Export chain link', 'خروجی لینک زنجیره')),
-              onPressed: entry == null || exit == null || entry == exit
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(s.t('chain_d')),
+          const SizedBox(height: 16),
+          if (links.length < 2)
+            Text(s.t('chain_bad'))
+          else ...[
+            picker(s.t('chain_entry'), entry, (v) => setState(() => entry = v)),
+            const SizedBox(height: 12),
+            const Icon(Icons.arrow_downward),
+            const SizedBox(height: 12),
+            picker(s.t('chain_exit'), exit, (v) => setState(() => exit = v)),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              icon: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.link),
+              label: Text(s.t('chain_connect')),
+              onPressed: busy || entry == null || exit == null || entry == exit
                   ? null
-                  : () {
-                      final link = s.chainShareLink(entry!, exit!, name: '${label(entry!)} → ${label(exit!)}');
-                      if (link == null) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('chain_bad'))));
-                      } else {
-                        showShareLinkSheet(context, s, title: s.t('chain'), link: link);
+                  : () async {
+                      setState(() => busy = true);
+                      final ok = await s.connectChain(entry!, exit!);
+                      if (mounted) {
+                        setState(() => busy = false);
+                        if (!ok && context.mounted)
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(s.t('chain_bad'))),
+                          );
                       }
                     },
             ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.bookmark_add_outlined, size: 18),
-              label: Text(shareTr(s, 'Save chain to Servers', 'ذخیره زنجیره در سرورها')),
-              onPressed: entry == null || exit == null || entry == exit
-                  ? null
-                  : () {
-                      final r = s.saveChainConfig(entry!, exit!);
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content: Text(r < 0
-                            ? s.t('chain_bad')
-                            : r == 0
-                                ? shareTr(s, 'Already in Servers', 'از قبل در سرورها هست')
-                                : '${s.t('added')}: 1'),
-                      ));
-                    },
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.share_outlined, size: 18),
+                  label: Text(
+                    shareTr(s, 'Export chain link', 'خروجی لینک زنجیره'),
+                  ),
+                  onPressed: entry == null || exit == null || entry == exit
+                      ? null
+                      : () {
+                          final link = s.chainShareLink(
+                            entry!,
+                            exit!,
+                            name: '${label(entry!)} → ${label(exit!)}',
+                          );
+                          if (link == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(s.t('chain_bad'))),
+                            );
+                          } else {
+                            showShareLinkSheet(
+                              context,
+                              s,
+                              title: s.t('chain'),
+                              link: link,
+                            );
+                          }
+                        },
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                  label: Text(
+                    shareTr(
+                      s,
+                      'Save chain to Servers',
+                      'ذخیره زنجیره در سرورها',
+                    ),
+                  ),
+                  onPressed: entry == null || exit == null || entry == exit
+                      ? null
+                      : () {
+                          final r = s.saveChainConfig(entry!, exit!);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                r < 0
+                                    ? s.t('chain_bad')
+                                    : r == 0
+                                    ? shareTr(
+                                        s,
+                                        'Already in Servers',
+                                        'از قبل در سرورها هست',
+                                      )
+                                    : '${s.t('added')}: 1',
+                              ),
+                            ),
+                          );
+                        },
+                ),
+              ],
             ),
-          ]),
+          ],
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.content_paste, size: 18),
+            label: Text(
+              shareTr(
+                s,
+                'Import chain link from clipboard',
+                'وارد کردن لینک زنجیره از کلیپ‌بورد',
+              ),
+            ),
+            onPressed: () async {
+              final text = (await Clipboard.getData('text/plain'))?.text ?? '';
+              final r = s.importShareText(text);
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    r.configs > 0
+                        ? '${s.t('added')}: ${r.configs}'
+                        : shareTr(
+                            s,
+                            'No chain link imported',
+                            'لینک زنجیره‌ای وارد نشد',
+                          ),
+                  ),
+                ),
+              );
+              if (mounted) setState(() {});
+            },
+          ),
         ],
-        const SizedBox(height: 16),
-        OutlinedButton.icon(
-          icon: const Icon(Icons.content_paste, size: 18),
-          label: Text(shareTr(s, 'Import chain link from clipboard', 'وارد کردن لینک زنجیره از کلیپ‌بورد')),
-          onPressed: () async {
-            final text = (await Clipboard.getData('text/plain'))?.text ?? '';
-            final r = s.importShareText(text);
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(r.configs > 0
-                  ? '${s.t('added')}: ${r.configs}'
-                  : shareTr(s, 'No chain link imported', 'لینک زنجیره‌ای وارد نشد')),
-            ));
-            if (mounted) setState(() {});
-          },
-        ),
-      ]),
+      ),
     );
   }
 }

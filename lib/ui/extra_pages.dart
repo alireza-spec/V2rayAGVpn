@@ -21,7 +21,15 @@ import '../engine/extra_settings.dart';
 import '../engine/ip_scanner.dart';
 import '../engine/psiphon_engine.dart';
 import '../engine/psiphon_wild.dart';
-import 'pages.dart' show FlagChip, GlassCard, PsiphonSetupPage, copyText, toast;
+import 'pages.dart'
+    show
+        FlagChip,
+        GlassCard,
+        PsiphonSetupPage,
+        copyText,
+        startWildToHome,
+        toast;
+import 'theme_colors.dart';
 
 String _tr(Store s, String en, String fa) => s.fa ? fa : en;
 
@@ -79,11 +87,13 @@ Widget _section(
   );
 }
 
-Widget _hint(Store s, String en, String fa) => Padding(
-  padding: const EdgeInsets.only(bottom: 8),
-  child: Text(
-    _tr(s, en, fa),
-    style: const TextStyle(color: Colors.grey, fontSize: 12),
+Widget _hint(Store s, String en, String fa) => Builder(
+  builder: (context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(
+      _tr(s, en, fa),
+      style: TextStyle(color: mutedColor(context), fontSize: 12),
+    ),
   ),
 );
 
@@ -297,12 +307,16 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
               ],
               _switch(
                 s,
-                'Wild وحشی on connect',
+                'Wild on connect',
                 'وحشی هنگام اتصال',
                 x.psiWild,
                 (v) {
                   x.psiWild = v;
                   _save();
+                  // Enabling Wild goes straight Home in the
+                  // connecting state and starts the sweep;
+                  // turning it off just saves the preference.
+                  if (v && !s.wildRunning) startWildToHome(ctx, s);
                 },
                 subEn: 'A Psiphon connect sweeps protocol families x regions; first real traffic wins.',
                 subFa: 'اتصال سایفون خانواده‌های پروتکل و منطقه‌ها را یکی‌یکی امتحان می‌کند؛ اولین ترافیک واقعی برنده است.',
@@ -323,12 +337,7 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                     label: Text(_tr(s, 'Start Wild now', 'وحشی را شروع کن')),
                     onPressed: s.wildRunning
                         ? null
-                        : () {
-                            s.mode = 'psiphon';
-                            s.single = null;
-                            s.save();
-                            unawaited(s.connectWild());
-                          },
+                        : () => startWildToHome(ctx, s),
                   ),
                   if (s.wildRunning)
                     OutlinedButton.icon(
@@ -1303,10 +1312,10 @@ class _DnsScannerState extends State<DnsScannerPage> {
                                 : Icons.cancel_outlined),
                       size: 18,
                       color: r.ok
-                          ? const Color(0xFF2BD67B)
+                          ? connectedGreenColor(context)
                           : (r.suspicious
-                                ? Colors.orangeAccent
-                                : Colors.redAccent),
+                                ? warningColor(context)
+                                : dangerColor(context)),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -1321,9 +1330,9 @@ class _DnsScannerState extends State<DnsScannerPage> {
                             Text(
                               '${r.answers.join(', ')}'
                               '${r.suspicious ? ' · ${_tr(s, 'suspicious answer', 'پاسخ مشکوک')}' : ''}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
-                                color: Colors.grey,
+                                color: mutedColor(context),
                               ),
                             ),
                         ],
@@ -1765,10 +1774,10 @@ class _IpScannerState extends State<IpScannerPage> {
                                 : Icons.cancel_outlined),
                       size: 18,
                       color: r.matched
-                          ? const Color(0xFF2BD67B)
+                          ? connectedGreenColor(context)
                           : (r.certStatus == 'invalid'
-                                ? Colors.orangeAccent
-                                : Colors.redAccent),
+                                ? warningColor(context)
+                                : dangerColor(context)),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -1786,9 +1795,9 @@ class _IpScannerState extends State<IpScannerPage> {
                               if (r.detail.isNotEmpty) r.detail,
                               if (r.certSubject.isNotEmpty) r.certSubject,
                             ].join(' · '),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
-                              color: Colors.grey,
+                              color: mutedColor(context),
                             ),
                           ),
                         ],

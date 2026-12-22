@@ -18,6 +18,7 @@ import '../engine/psiphon_wild.dart';
 import '../engine/edge_scanner.dart';
 import '../engine/extra_settings.dart';
 import '../engine/ip_scanner.dart' show LanRelay, fetchBunnyEdgeIps;
+import '../engine/log_filter.dart';
 import '../engine/routing_profile.dart';
 import '../engine/smart_group.dart';
 import '../engine/providers.dart';
@@ -34,7 +35,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.22';
+const kAppVersion = '10.1.23';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -127,7 +128,7 @@ const _tr = <String, List<String>>{
   'time': ['Time', 'زمان'],
   'down': ['Download', 'دانلود'],
   'up': ['Upload', 'آپلود'],
-  'total': ['Total volume', 'حجم کل'],
+  'total': ['Total usage', 'مصرف کل'],
   'remain': ['Remaining', 'باقیمانده'],
   'expires': ['Expires', 'انقضا'],
   'left': ['Time left', 'زمان باقیمانده'],
@@ -429,7 +430,7 @@ const _tr = <String, List<String>>{
   'delsub': ['Delete subscription', 'حذف اشتراک'],
   'testsub': ['Test ping', 'تست پینگ'],
   'usesub': ['Use this subscription', 'استفاده از این اشتراک'],
-  'volume': ['Volume', 'حجم'],
+  'volume': ['Usage', 'مصرف'],
   'inuse': ['In use', 'در حال استفاده'],
   'nocfg': [
     'No configs yet. Tap refresh.',
@@ -516,6 +517,7 @@ const _tr = <String, List<String>>{
   ],
   'addsub': ['Add subscription', 'افزودن اشتراک'],
   'refresh': ['Refresh', 'به‌روزرسانی'],
+  'refreshsubinfo': ['Refresh remaining usage and time', 'به‌روزرسانی مصرف و زمان باقی‌مانده'],
   'import': ['Import configs', 'وارد کردن کانفیگ‌ها'],
   'profiles': ['Profiles', 'پروفایل‌ها'],
   'mkprofile': [
@@ -580,9 +582,18 @@ const _tr = <String, List<String>>{
 
   'about': ['About', 'درباره'],
   'dev': [
-    'Developer: Alireza Ahmadi (HashtagAlireza)',
-    'توسعه‌دهنده: علیرضا احمدی (HashtagAlireza)',
+    'Developer: HashtagAlireza',
+    'توسعه‌دهنده: HashtagAlireza',
   ],
+  'aboutdesc': [
+    'A fast, reliable proxy client built for filtered networks: automatic connection picks the strongest working server, with Psiphon and WARP built in.',
+    'کلاینت پروکسی سریع و مطمئن برای شبکه‌های فیلترشده: اتصال خودکار قوی‌ترین سرور سالم را انتخاب می‌کند و سایفون و WARP هم داخلش هست.',
+  ],
+  'aboutfeatures': [
+    'Automatic / Smart connect with real-traffic testing\nPsiphon (Wild mode) and WARP\nSubscriptions, favorites and share links\nClean-IP, host and edge scanners\nPer-app routing, ads and malicious-link blocking\nLive traffic, speed test and AI assistant',
+    'اتصال خودکار و هوشمند با تست ترافیک واقعی\nسایفون (حالت وحشی) و WARP\nاشتراک‌ها، موردعلاقه‌ها و لینک اشتراک‌گذاری\nاسکنر آی‌پی تمیز، هاست و لبه\nمسیریابی per-app و بلاک تبلیغات و لینک مخرب\nترافیک زنده، تست سرعت و دستیار هوش مصنوعی',
+  ],
+  'github': ['GitHub', 'گیت‌هاب'],
   'reset': ['Reset all data', 'بازنشانی همه داده‌ها'],
   'clear': ['Clear', 'پاک کردن'],
   'cancel': ['Cancel', 'انصراف'],
@@ -1150,6 +1161,11 @@ const _tr = <String, List<String>>{
     'If the connected server stops carrying traffic, move to the next working server automatically.',
     'اگر سرور متصل دیگر ترافیک نداد، خودکار به سرور سالم بعدی برو.',
   ],
+  'notiftraffic': ['Live traffic notification', 'اعلان ترافیک زنده'],
+  'notiftrafficdesc': [
+    'Show download/upload speed and the session total in an ongoing notification while connected.',
+    'سرعت دانلود و آپلود و مجموع ترافیک این اتصال را وقتی وصل هستی در یک اعلان ثابت نشان بده.',
+  ],
   'fragpreset': ['Fragment preset', 'پیش‌تنظیم فرگمنت'],
   'frag_balanced': ['Balanced', 'متعادل'],
   'frag_strong': ['Strong', 'قوی'],
@@ -1323,10 +1339,18 @@ Map<String, dynamic> stripBackupStoreSecrets(Map<String, dynamic> storeJson) {
   ]) {
     if (s.containsKey(k)) s[k] = '';
   }
-  for (final k in const ['warpAccount', 'masqueAccount', 'session']) {
+  for (final k in const [
+    'warpAccount',
+    'masqueAccount',
+    'session',
+    'psiSession',
+  ]) {
     if (s.containsKey(k)) s[k] = null;
   }
   if (s.containsKey('mySubs')) s['mySubs'] = <String>[];
+  // Persisted log lines name servers/IPs; they never ride a
+  // secret-free backup.
+  if (s.containsKey('logs')) s['logs'] = <String>[];
   for (final k in const [
     'subNames',
     'subLinks',
@@ -1436,12 +1460,177 @@ Map<String, dynamic>? parseBackup(String text) {
   }
 }
 
+/// How many log lines survive an app-window close / restart.
+/// The in-memory list stays capped at 300; only the newest
+/// [kPersistedLogLimit] are written to disk.
+const kPersistedLogLimit = 200;
+
+/// Byte formatting shared by the traffic notification (same
+/// units/precision as the Home speed cards).
+String fmtTrafficBytes(num b) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var i = 0;
+  var v = b.toDouble();
+  if (v < 0) v = 0;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return '${v.toStringAsFixed(i == 0 ? 0 : 1)} ${u[i]}';
+}
+
+/// Two-line live-traffic notification body: speeds first (the
+/// collapsed line), then the session totals.
+String trafficNotificationText({
+  required num downSpeed,
+  required num upSpeed,
+  required num downTotal,
+  required num upTotal,
+  bool fa = false,
+}) {
+  final total = fa ? 'مجموع این اتصال' : 'Session';
+  return '↓ ${fmtTrafficBytes(downSpeed)}/s   ↑ ${fmtTrafficBytes(upSpeed)}/s\n'
+      '$total  ↓ ${fmtTrafficBytes(downTotal)}   ↑ ${fmtTrafficBytes(upTotal)}';
+}
+
+/// System-log noise that says nothing about the tunnel:
+/// SELinux AVC denials and socket-option chatter the plugin /
+/// Android emit on every start. Dropped wherever they appear.
+bool isNoiseLogLine(String m) {
+  final l = m.toLowerCase();
+  return isNoiseLog(m) ||
+      l.contains('avc denied') ||
+      (l.contains('audit(') && l.contains('avc'));
+}
+
+/// Store-side log filter: returns the line to keep (possibly
+/// rewritten to a neutral form), or null to drop it. Provider
+/// secret diagnostics are summarised into one neutral line at
+/// load (see [summarizeProviderSecretDiagnostics]), so the
+/// per-secret lines never reach the log individually.
+String? filterLogMessage(String m) {
+  final t = m.trim();
+  if (t.isEmpty) return null;
+  if (t.contains('Pool is EMPTY') || t.contains('POOL_LIST secret')) {
+    return 'Pool: no subscriptions included in this build';
+  }
+  if (t.startsWith('Provider secret ')) return null;
+  if (isNoiseLogLine(t)) return null;
+  return m;
+}
+
+/// One neutral line for the per-provider secret diagnostics,
+/// keeping the dead-source skip count (the only part that ever
+/// needed action). Names/counts only, exactly like the input.
+String summarizeProviderSecretDiagnostics(List<String> lines) {
+  var ok = 0, builtin = 0, unset = 0, skipped = 0;
+  final skipRe = RegExp(r'skipped (\d+) dead');
+  for (final line in lines) {
+    if (line.contains(': ok')) {
+      ok++;
+    } else if (line.contains('using built-in')) {
+      builtin++;
+    } else if (line.contains('not set')) {
+      unset++;
+    }
+    final m = skipRe.firstMatch(line);
+    if (m != null) skipped += int.tryParse(m.group(1)!) ?? 0;
+  }
+  final parts = <String>[
+    if (ok > 0) '$ok configured',
+    if (builtin > 0) '$builtin built-in',
+    if (unset > 0) '$unset not set',
+  ];
+  final head = parts.isEmpty
+      ? 'Providers: none'
+      : 'Providers: ${parts.join(', ')}';
+  return skipped > 0 ? '$head; skipped $skipped dead sources' : head;
+}
+
+/// The log lines written to disk: newest first, bounded.
+List<String> boundedPersistedLogs(
+  List<String> logs, [
+  int limit = kPersistedLogLimit,
+]) => logs.take(limit).toList();
+
+/// Log lines read back from disk: strings only, bounded, with
+/// noise / per-secret lines from older builds filtered out.
+List<String> decodePersistedLogs(
+  Object? raw, [
+  int limit = kPersistedLogLimit,
+]) {
+  if (raw is! List) return [];
+  final out = <String>[];
+  for (final e in raw) {
+    if (e is! String || e.isEmpty) continue;
+    final body = e.length > 10 ? e.substring(10) : e;
+    if (filterLogMessage(body) == null) continue;
+    // Startup lines are re-emitted on every launch; restoring
+    // yesterday's copy would stack one duplicate per reopen.
+    if (body.startsWith('Providers: ') ||
+        body.startsWith('Providers in order:') ||
+        body.startsWith('Pool loaded:') ||
+        body.startsWith('Pool: no')) {
+      continue;
+    }
+    out.add(e);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/// Session snapshot written while connected, so reopening the
+/// app window restores server, exit IP, location, ping, sub
+/// usage, traffic totals and the timer. [base] is the engine's
+/// own sessionJson (link/name/ip/loc/cc/delay/at/b0/subUrl);
+/// this layers the live fields that only exist on EngineState.
+Map<String, dynamic> buildSessionSnapshot({
+  required Map<String, dynamic> base,
+  String? providerName,
+  String? mode,
+  String? connType,
+  int? connectedViaTab,
+  num downSpeed = 0,
+  num upSpeed = 0,
+  num downTotal = 0,
+  num upTotal = 0,
+  int durationSec = 0,
+  Map<String, dynamic>? subInfo,
+}) => {
+  ...base,
+  'v': 2,
+  'provider': providerName,
+  'mode': mode,
+  'connType': connType,
+  'connectedViaTab': connectedViaTab,
+  'traffic': {
+    'downSpeed': downSpeed.toInt(),
+    'upSpeed': upSpeed.toInt(),
+    'downTotal': downTotal.toInt(),
+    'upTotal': upTotal.toInt(),
+    'durationSec': durationSec,
+  },
+  'subInfo': subInfo,
+};
+
+/// A snapshot read back from disk, or null when it is not one.
+/// Old (v1) snapshots without the layered fields still decode:
+/// restore only requires the engine's own keys.
+Map<String, dynamic>? decodeSessionSnapshot(Object? raw) {
+  if (raw is! Map) return null;
+  final j = Map<String, dynamic>.from(raw);
+  if (j['at'] is! num && j['link'] == null && j['name'] == null) return null;
+  return j;
+}
+
 class Store extends ChangeNotifier {
   Store(this.core, this.pool) {
     engine = PoolEngine(core, poolUrls: pool)..log = log;
     psiphon = PsiphonEngine()..log = log;
     psiphon.states.listen((e) {
       notifyListeners();
+      _maybeSnapshotPsiSession();
+      _syncTrafficNotification();
       // v48: persist the Psiphon session on phase transitions only
       // (never on the 1s live ticks), so reopening the app can
       // restore it. Connecting keeps the last saved session: it is
@@ -1482,8 +1671,10 @@ class Store extends ChangeNotifier {
         pulse = false;
       }
       if (changed) notifyListeners();
+      if (e.phase == Phase.connected) _maybeSnapshotSession(e);
+      _syncTrafficNotification();
       if (changed && e.phase == Phase.connected) {
-        sessionData = engine.sessionJson();
+        _snapshotSession(e, force: true);
         final pn = e.providerName;
         if (pn != null) {
           for (final p in kProviders) {
@@ -1506,6 +1697,7 @@ class Store extends ChangeNotifier {
           (e.phase == Phase.idle || e.phase == Phase.failed) &&
           sessionData != null) {
         sessionData = null;
+        _lastSnapshotJson = '';
         save();
       }
       if (changed && e.phase == Phase.failed) captureSystemLog();
@@ -1540,9 +1732,27 @@ class Store extends ChangeNotifier {
   /// v48: write (or clear) the saved Psiphon session from the current
   /// engine state and layer flags. Called on phase transitions and
   /// whenever a layer flag flips (VPN/combo layer up).
-  void _syncPsiSession() {
+  // Traffic totals carried over a window close: the Psiphon
+  // engine re-baselines its UID counters on restore, so the
+  // saved totals ride as a base offset for the same session
+  // (same connectedAt) instead of restarting from zero.
+  int _psiBaseDown = 0, _psiBaseUp = 0;
+  DateTime _lastPsiSnapshotAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastPsiSnapshotJson = '';
+
+  void _syncPsiSession({bool saveIt = true}) {
     if (psiphon.state.phase == PsiphonPhase.connected) {
       final e = psiphon.state;
+      final prev = psiSessionData;
+      // Same session reopened: keep the saved totals as the base
+      // the fresh counters add onto. A genuinely new session
+      // (different connectedAt) starts from zero.
+      if (prev != null &&
+          prev['at'] == e.connectedAt?.millisecondsSinceEpoch &&
+          e.downTotal + e.upTotal == 0) {
+        _psiBaseDown = (prev['downTotal'] as num?)?.toInt() ?? _psiBaseDown;
+        _psiBaseUp = (prev['upTotal'] as num?)?.toInt() ?? _psiBaseUp;
+      }
       psiSessionData = {
         'vpnActive': psiphonVpnActive,
         'comboActive': psiComboActive,
@@ -1550,14 +1760,208 @@ class Store extends ChangeNotifier {
         'location': e.location,
         'region': e.region,
         'at': e.connectedAt?.millisecondsSinceEpoch,
+        'pingMs': e.pingMs,
+        'mode': mode,
+        'psiMode': psiMode,
+        'downSpeed': e.downSpeed.round(),
+        'upSpeed': e.upSpeed.round(),
+        'downTotal': _psiBaseDown + e.downTotal,
+        'upTotal': _psiBaseUp + e.upTotal,
       };
+      _lastPsiSnapshotAt = DateTime.now();
+      _lastPsiSnapshotJson = _snapshotKey(psiSessionData!);
     } else if (psiphon.state.phase == PsiphonPhase.idle ||
         psiphon.state.phase == PsiphonPhase.failed) {
       psiSessionData = null;
+      _psiBaseDown = 0;
+      _psiBaseUp = 0;
+      _lastPsiSnapshotJson = '';
     } else {
       return;
     }
+    if (saveIt) save();
+  }
+
+  /// While Psiphon stays connected its exit IP / location / ping
+  /// / traffic keep moving after the phase transition that saved
+  /// the session; refresh the snapshot at most every 5 s, and
+  /// only when something in it actually changed.
+  void _maybeSnapshotPsiSession() {
+    if (psiphon.state.phase != PsiphonPhase.connected) return;
+    if (DateTime.now().difference(_lastPsiSnapshotAt) <
+        const Duration(seconds: 5)) {
+      return;
+    }
+    final before = _lastPsiSnapshotJson;
+    _syncPsiSession(saveIt: false);
+    if (_lastPsiSnapshotJson != before) save();
+  }
+
+  // ---- live traffic notification + session snapshot ----
+
+  /// Settings toggle (default ON, persisted in ExtraSettings).
+  /// UI: bind a switch to [notifTraffic] / [setNotifTraffic]
+  /// with labels t('notiftraffic') / t('notiftrafficdesc').
+  bool get notifTraffic => extra.notifTraffic;
+
+  void setNotifTraffic(bool v) {
+    if (extra.notifTraffic == v) return;
+    extra.notifTraffic = v;
     save();
+    _syncTrafficNotification();
+  }
+
+  Timer? _notifT;
+  bool _notifShown = false;
+
+  bool get _trafficConnected =>
+      engine.state.phase == Phase.connected ||
+      psiphon.state.phase == PsiphonPhase.connected;
+
+  /// Starts/stops the ~1 s notification update loop. The loop
+  /// exists only while the toggle is on AND something is
+  /// connected; every tick re-checks, so a disconnect that
+  /// arrives without a phase event still stops it and cancels
+  /// the notification instead of leaking a timer.
+  /// Public re-sync for launch/restore paths: cancels a stale
+  /// traffic notification left by a window that closed before
+  /// a disconnect, or (re)starts the loop after a restore.
+  void syncTrafficNotification() => _syncTrafficNotification();
+
+  void _syncTrafficNotification() {
+    if (!extra.notifTraffic || !_trafficConnected) {
+      _notifT?.cancel();
+      _notifT = null;
+      if (_notifShown) {
+        _notifShown = false;
+        unawaited(Native.cancelTrafficNotification());
+      }
+      return;
+    }
+    if (_notifT != null) return;
+    _pushTrafficNotification();
+    _notifT = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!extra.notifTraffic || !_trafficConnected) {
+        _syncTrafficNotification();
+        return;
+      }
+      _pushTrafficNotification();
+    });
+  }
+
+  void _pushTrafficNotification() {
+    final String title;
+    final String text;
+    if (engine.state.phase == Phase.connected) {
+      final e = engine.state;
+      final name = (e.configName ?? '').trim();
+      title = name.isEmpty ? 'V2rayAG' : 'V2rayAG — $name';
+      text = trafficNotificationText(
+        downSpeed: e.traffic.downSpeed,
+        upSpeed: e.traffic.upSpeed,
+        downTotal: e.traffic.downTotal,
+        upTotal: e.traffic.upTotal,
+        fa: fa,
+      );
+    } else {
+      final e = psiphon.state;
+      final loc = (e.location ?? '').trim();
+      title = loc.isEmpty ? 'V2rayAG — Psiphon' : 'V2rayAG — Psiphon $loc';
+      text = trafficNotificationText(
+        downSpeed: e.downSpeed,
+        upSpeed: e.upSpeed,
+        downTotal: _psiBaseDown + e.downTotal,
+        upTotal: _psiBaseUp + e.upTotal,
+        fa: fa,
+      );
+    }
+    _notifShown = true;
+    unawaited(Native.trafficNotification(title, text));
+  }
+
+  DateTime _lastSnapshotAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastSnapshotJson = '';
+
+  /// Writes the connected-session snapshot (server, exit IP,
+  /// location, ping, sub usage, traffic totals, connectedAt via
+  /// the engine's sessionJson) so reopening the app window
+  /// restores the same card. Throttled: at most one save per
+  /// 5 s while connected, none when nothing changed; [force]
+  /// on the connect transition and on window close.
+  void _snapshotSession(EngineState e, {bool force = false}) {
+    if (e.phase != Phase.connected) return;
+    final sub = e.sub;
+    if (sub != null && sub.known && sub.url.isNotEmpty) {
+      // Keep the persisted sub-usage map current too, so the
+      // remaining/info rows are right immediately on reopen.
+      subInfo[sub.url] = sub;
+    }
+    final snap = buildSessionSnapshot(
+      base: engine.sessionJson(),
+      providerName: e.providerName,
+      mode: mode,
+      connType: connType,
+      connectedViaTab: connectedViaTab,
+      downSpeed: e.traffic.downSpeed,
+      upSpeed: e.traffic.upSpeed,
+      downTotal: e.traffic.downTotal,
+      upTotal: e.traffic.upTotal,
+      durationSec: e.traffic.durationSec,
+      subInfo: sub == null
+          ? null
+          : {
+              'url': sub.url,
+              'u': sub.upload,
+              'd': sub.download,
+              't': sub.total,
+              'e': sub.expire,
+              'k': sub.known,
+            },
+    );
+    final encoded = _snapshotKey(snap);
+    if (!force && encoded == _lastSnapshotJson) return;
+    sessionData = snap;
+    _lastSnapshotJson = encoded;
+    _lastSnapshotAt = DateTime.now();
+    save();
+  }
+
+  /// Change-detection key for a snapshot: speeds and the timer
+  /// move every second, so they never justify a store write on
+  /// their own; totals/identity/sub changes do.
+  String _snapshotKey(Map<String, dynamic> snap) {
+    final copy = Map<String, dynamic>.from(snap);
+    final t = snap['traffic'];
+    if (t is Map) {
+      copy['traffic'] = {'downTotal': t['downTotal'], 'upTotal': t['upTotal']};
+    }
+    copy.remove('downSpeed');
+    copy.remove('upSpeed');
+    return jsonEncode(copy);
+  }
+
+  void _maybeSnapshotSession(EngineState e) {
+    if (DateTime.now().difference(_lastSnapshotAt) <
+        const Duration(seconds: 5)) {
+      return;
+    }
+    _snapshotSession(e);
+  }
+
+  /// Window closing / app pausing: persist snapshot + logs now
+  /// instead of waiting out the throttles. Safe to call anytime.
+  void flushPersist() {
+    _flushLogDeduper();
+    if (engine.state.phase == Phase.connected) {
+      _snapshotSession(engine.state, force: true);
+    }
+    if (psiphon.state.phase == PsiphonPhase.connected) {
+      _syncPsiSession();
+    }
+    _logSaveT?.cancel();
+    _logSaveT = null;
+    _saveTimer?.cancel();
+    unawaited(_writeStore());
   }
 
   final VpnCore core;
@@ -1859,20 +2263,62 @@ class Store extends ChangeNotifier {
     go(kTabServers);
   }
 
+  Timer? _logSaveT;
+  // Set once load() has read (or proven absent) the store file.
+  // Log-triggered saves wait for it, so a line logged during
+  // startup can never overwrite the saved store with defaults.
+  bool _logsPersistOk = false;
+
+  final LogDeduper _deduper = LogDeduper();
+
   void log(String m) {
+    final kept = filterLogMessage(m);
+    if (kept == null) return;
+    // System-log lines repeat verbatim across captures; the same
+    // [sys] line already anywhere in the list adds nothing.
+    if (kept.startsWith('[sys] ') &&
+        logs.any((l) => l.length >= 10 && l.substring(10) == kept)) {
+      return;
+    }
+    // Repeat runs collapse to first occurrence + one
+    // "(repeated N more times)" summary (log_filter.LogDeduper).
+    final emitted = _deduper.add(kept);
+    if (emitted.isEmpty) return;
+    for (final e in emitted) {
+      _insertLog(e);
+    }
+    notifyListeners();
+    _scheduleLogPersist();
+  }
+
+  void _insertLog(String m) {
     final n = DateTime.now();
     String z(int v) => v.toString().padLeft(2, '0');
-    final line = '${z(n.hour)}:${z(n.minute)}:${z(n.second)}  $m';
-    // v46: logs are for important events. An identical message
-    // repeating back-to-back is spam, not information: skip it.
-    if (logs.isNotEmpty &&
-        logs.first.length >= 10 &&
-        line.length >= 10 &&
-        logs.first.substring(10) == line.substring(10))
-      return;
-    logs.insert(0, line);
+    logs.insert(0, '${z(n.hour)}:${z(n.minute)}:${z(n.second)}  $m');
     if (logs.length > 300) logs.removeLast();
+  }
+
+  /// Emit any pending repeat summary (disconnect / window close),
+  /// so a suppressed run is never silently lost.
+  void _flushLogDeduper() {
+    final out = _deduper.flush();
+    if (out.isEmpty) return;
+    for (final e in out) {
+      _insertLog(e);
+    }
     notifyListeners();
+    _scheduleLogPersist();
+  }
+
+  /// Persist logs (bounded, in _storeJson) on change, coalesced:
+  /// a burst of lines costs one store write after 2 s of quiet,
+  /// never one write per line.
+  void _scheduleLogPersist() {
+    if (!_logsPersistOk || _logSaveT != null) return;
+    _logSaveT = Timer(const Duration(seconds: 2), () {
+      _logSaveT = null;
+      save();
+    });
   }
 
   File get _file {
@@ -1886,6 +2332,7 @@ class Store extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    final storeExisted = _file.existsSync();
     try {
       Map<String, dynamic> j;
       try {
@@ -1898,6 +2345,21 @@ class Store extends ChangeNotifier {
           await File('${_file.path}.bak').readAsString(),
         ) as Map<String, dynamic>;
         log('Store file was damaged; restored from backup copy');
+      }
+      // Restore persisted logs first (newest first), below any
+      // line already logged this launch, so the Logs page shows
+      // the previous window's history after a reopen.
+      final restoredLogs = decodePersistedLogs(j['logs']);
+      if (restoredLogs.isNotEmpty) {
+        final seen = logs
+            .map((l) => l.length >= 10 ? l.substring(10) : l)
+            .toSet();
+        logs.addAll(
+          restoredLogs.where(
+            (l) => !seen.contains(l.length >= 10 ? l.substring(10) : l),
+          ),
+        );
+        if (logs.length > 300) logs.removeRange(300, logs.length);
       }
       lang = j['lang'] ?? lang;
       theme = j['theme'] ?? theme;
@@ -2064,12 +2526,10 @@ class Store extends ChangeNotifier {
       for (final p in kProviders) {
         if (!providerOrder.contains(p.id)) providerOrder.add(p.id);
       }
-      // One line per per-provider secret (names and counts only, never
-      // values), so a silently ignored secret is visible in Logs instead
-      // of showing up as a mysteriously missing provider.
-      for (final line in providerSecretDiagnostics()) {
-        log(line);
-      }
+      // One neutral summary line for the per-provider secrets
+      // (names/counts only, never values; dead-source skips
+      // kept), instead of one line per secret.
+      log(summarizeProviderSecretDiagnostics(providerSecretDiagnostics()));
       // v1.0.6: one line naming the final provider order, so a
       // "missing provider" report is diagnosable from Logs alone.
       log(
@@ -2096,12 +2556,10 @@ class Store extends ChangeNotifier {
         (k, v) => MapEntry(k, Map<String, dynamic>.from(v)),
       );
       providersExpanded = j['providersExpanded'] == true;
-      sessionData = j['session'] == null
-          ? null
-          : Map<String, dynamic>.from(j['session']);
-      psiSessionData = j['psiSession'] == null
-          ? null
-          : Map<String, dynamic>.from(j['psiSession']);
+      sessionData = decodeSessionSnapshot(j['session']);
+      psiSessionData = j['psiSession'] is Map
+          ? Map<String, dynamic>.from(j['psiSession'])
+          : null;
       connType = j['connType'] ?? 'vpn';
       appMode = j['appMode'] ?? 'all';
       appSet = Set<String>.from(j['appSet'] ?? []);
@@ -2219,8 +2677,12 @@ class Store extends ChangeNotifier {
         migrated = true;
       }
       if (migrated && !_loadFailed) save();
+      _logsPersistOk = true;
     } catch (_) {
       _loadFailed = true;
+      // A fresh install has no file to protect; a damaged one
+      // keeps log-triggered saves off so defaults never clobber it.
+      _logsPersistOk = !storeExisted;
     }
   }
 
@@ -2263,6 +2725,7 @@ class Store extends ChangeNotifier {
     'speedHistory': speedHistory,
     'session': sessionData,
     'psiSession': psiSessionData,
+    'logs': boundedPersistedLogs(logs),
     'strict': strict,
     'psiCountry': psiCountry,
     'extra': extra.toJson(),
@@ -2380,6 +2843,7 @@ class Store extends ChangeNotifier {
 
   Future<void> disconnectAll() async {
     _connectToken++;
+    _flushLogDeduper();
     connectedViaTab = -1;
     // v1.0.7: sharing only ever lives while connected. Stop the
     // relay first: a relay with no tunnel behind it would hand
@@ -2398,8 +2862,14 @@ class Store extends ChangeNotifier {
     // Psiphon session, or the next launch would try to restore a
     // session the user deliberately ended.
     psiSessionData = null;
+    sessionData = null;
+    _lastSnapshotJson = '';
+    _psiBaseDown = 0;
+    _psiBaseUp = 0;
     save();
+    _syncTrafficNotification();
     if (psiphon.state.phase != PsiphonPhase.idle) await psiphon.disconnect();
+    _syncTrafficNotification();
     notifyListeners();
   }
 
@@ -4797,6 +5267,44 @@ class Store extends ChangeNotifier {
     log('Subscriptions updated');
   }
 
+  bool subInfoRefreshing = false;
+
+  /// Home card refresh icon: headers-only usage refresh for the
+  /// connected subscription. Never disconnects, never re-fetches
+  /// configs; updates card + persisted snapshot in place.
+  Future<bool> refreshSubInfoOnly(String u) async {
+    if (u.isEmpty || subInfoRefreshing) return false;
+    subInfoRefreshing = true;
+    notifyListeners();
+    try {
+      var info = await engine.fetchSubInfoOnly(u, lenientTls: true);
+      if (info == null) {
+        final psiPort = psiphon.state.httpPort;
+        if (psiphon.state.phase == PsiphonPhase.connected &&
+            psiPort != null &&
+            psiPort > 0) {
+          info = await engine.fetchSubInfoOnly(u, viaProxyPort: psiPort);
+        }
+      }
+      if (info == null && engine.state.phase == Phase.connected) {
+        info = await engine.fetchSubInfoOnlyViaTunnel(u);
+      }
+      if (info == null) return false;
+      subInfo[u] = info;
+      subError.remove(u);
+      subUpdated[u] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      engine.updateConnectedSubInfo(info);
+      if (engine.state.phase == Phase.connected) {
+        _snapshotSession(engine.state, force: true);
+      }
+      save();
+      return true;
+    } finally {
+      subInfoRefreshing = false;
+      notifyListeners();
+    }
+  }
+
   /// Manual refresh of ONE subscription only (v34): the per-sub Refresh button
   /// in the Subs tab no longer re-fetches every subscription.
   Future<void> refreshOneSub(String u) async {
@@ -5510,7 +6018,12 @@ class Store extends ChangeNotifier {
     await connect();
   }
 
+  String _lastSysDumpKey = '';
+
   /// This app's own Android system log (the VPN plugin writes its errors there).
+  /// Noise lines (AVC denials, somaxconn) are filtered, repeats
+  /// inside one dump collapse, and a dump identical to the last
+  /// capture is a single line instead of the same 60 again.
   Future<void> captureSystemLog() async {
     try {
       final r = await Process.run('logcat', ['-d', '-t', '800']);
@@ -5518,10 +6031,25 @@ class Store extends ChangeNotifier {
         r'vpn|xray|v2ray|vless|AndroidRuntime|FATAL|ForegroundService|v2rayag|tun2socks|libv2ray',
         caseSensitive: false,
       );
-      final lines = '${r.stdout}'.split('\n').where(re.hasMatch).toList();
-      if (lines.isEmpty) log('[sys] nothing relevant in the system log');
-      for (final l in lines.reversed.take(60).toList().reversed) {
-        log('[sys] ${l.length > 230 ? l.substring(0, 230) : l}');
+      final lines = filterSystemLogLines(
+        '${r.stdout}'
+            .split('\n')
+            .where(re.hasMatch)
+            .map((l) => l.length > 230 ? l.substring(0, 230) : l),
+      );
+      if (lines.isEmpty) {
+        log('[sys] nothing relevant in the system log');
+        return;
+      }
+      final tail = lines.length > 60 ? lines.sublist(lines.length - 60) : lines;
+      final key = tail.join('\n').hashCode.toString();
+      if (key == _lastSysDumpKey) {
+        log('[sys] system log unchanged since the last capture');
+        return;
+      }
+      _lastSysDumpKey = key;
+      for (final l in tail) {
+        log('[sys] $l');
       }
     } catch (e) {
       log('[sys] could not read the system log: $e');
@@ -5538,12 +6066,20 @@ class Store extends ChangeNotifier {
   /// restore; the saved session survives for the next launch and is
   /// cleared by the next real connect/disconnect.
   Future<void> restoreSession() async {
-    if (mode == 'psiphon') {
-      if (await _restorePsiphonSession()) return;
-      await _restoreEngineSession();
-    } else {
-      if (await _restoreEngineSession()) return;
-      await _restorePsiphonSession();
+    try {
+      if (mode == 'psiphon') {
+        if (await _restorePsiphonSession()) return;
+        await _restoreEngineSession();
+      } else {
+        if (await _restoreEngineSession()) return;
+        await _restorePsiphonSession();
+      }
+    } finally {
+      // Neither session alive (e.g. disconnected from the plugin
+      // notification while the window was closed): the traffic
+      // notification must not linger with stale numbers.
+      _notifShown = true;
+      _syncTrafficNotification();
     }
   }
 
@@ -5580,8 +6116,26 @@ class Store extends ChangeNotifier {
     final j = sessionData;
     if (j == null) return false;
     if (!await _aliveCheck()) return false;
+    // Sub remaining/info and the originating tab ride the
+    // snapshot, so the restored card is complete before the
+    // first background refresh lands.
+    final si = j['subInfo'];
+    if (si is Map && '${si['url'] ?? ''}'.isNotEmpty) {
+      subInfo['${si['url']}'] = SubInfo(
+        url: '${si['url']}',
+        upload: (si['u'] as num?)?.toInt() ?? 0,
+        download: (si['d'] as num?)?.toInt() ?? 0,
+        total: (si['t'] as num?)?.toInt() ?? 0,
+        expire: (si['e'] as num?)?.toInt() ?? 0,
+        known: si['k'] == true,
+      );
+    }
+    final via = (j['connectedViaTab'] as num?)?.toInt();
+    if (via != null) connectedViaTab = via;
     await _prepare();
-    return await engine.restore(j);
+    final ok = await engine.restore(j);
+    if (ok) _syncTrafficNotification();
+    return ok;
   }
 
   /// v48: restore a saved Psiphon session when the native tunnel is
@@ -5618,6 +6172,7 @@ class Store extends ChangeNotifier {
     psiphon.init();
     mode = 'psiphon';
     log('Reopened: the Psiphon connection is still active');
+    _syncTrafficNotification();
     notifyListeners();
     return true;
   }
@@ -6061,7 +6616,7 @@ class Store extends ChangeNotifier {
     'black': [0xFF000000, 0xFF0D0D0D],
     'graphite': [0xFF1B1C1E, 0xFF26282B],
     'midnight': [0xFF080D1A, 0xFF101A30],
-    'light': [0xFFF3F6F6, 0xFFFFFFFF],
+    'light': [0xFFE7EDF1, 0xFFFFFFFF],
   };
   static const themes = ['forest', 'black', 'graphite', 'midnight', 'light'];
   static const accents = [
@@ -6095,7 +6650,7 @@ class Store extends ChangeNotifier {
       seedColor: acc,
       brightness: light ? Brightness.light : Brightness.dark,
     );
-    final hair = seed.onSurface.withOpacity(light ? .10 : .14);
+    final hair = seed.onSurface.withOpacity(light ? .20 : .14);
     final cs = seed.copyWith(
       primary: acc,
       onPrimary: onAcc,
@@ -6107,7 +6662,7 @@ class Store extends ChangeNotifier {
       surfaceContainer: glass,
       surfaceContainerHigh: glassHi,
       surfaceContainerHighest: glassHi,
-      outline: seed.onSurface.withOpacity(.28),
+      outline: seed.onSurface.withOpacity(light ? .42 : .28),
       outlineVariant: hair,
     );
     final shape20 = RoundedRectangleBorder(
@@ -6281,8 +6836,8 @@ class Store extends ChangeNotifier {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: glass,
-        hintStyle: TextStyle(color: cs.onSurface.withOpacity(.5)),
+        fillColor: light ? glassHi : glass,
+        hintStyle: TextStyle(color: cs.onSurface.withOpacity(light ? .62 : .5)),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: hair),

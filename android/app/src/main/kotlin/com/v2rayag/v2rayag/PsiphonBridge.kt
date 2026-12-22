@@ -24,6 +24,15 @@ import java.util.concurrent.Executors
  * plugin core in VPN mode with an Xray config whose only outbound is a SOCKS proxy pointing
  * at this bridge's SOCKS port, so the plugin's VpnService + tun2socks forwards the whole
  * device through Psiphon. This bridge itself still opens no VpnService / TUN interface.
+ *
+ * protect()/routing: Psiphon's sockets live inside tunnel-core (Go) in this
+ * process, so there is no socket here to VpnService.protect(). The exclusion
+ * that keeps Psiphon's own traffic out of the VPN layer is the plugin's
+ * blockedApps (addDisallowedApplication), and the store passes this app's
+ * own package there. If the tunnel still dies when the VPN layer comes up
+ * (network-change re-dial, meek closed), Dart detects the tunnel-dead
+ * notices, rechecks real traffic within seconds, and restarts the tunnel
+ * on the same fixed ports instead of staying fake-CONNECTED.
  */
 /**
  * v48: application-scoped holder. The bridge used to live on MainActivity,
@@ -84,6 +93,10 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
     // User-chosen local proxy ports (Psiphon Settings). Validated
     // here too: an out-of-range or colliding pair falls back to
     // the defaults instead of breaking the tunnel start.
+    // Diagnostic-notice dedupe: first occurrence forwarded, repeats
+    // (LocalProxyError / Warning floods while a tunnel re-establishes)
+    // suppressed here so they never reach the main looper / Dart log.
+    private val seenNotices = HashMap<String, Int>()
     @Volatile private var configSocksPort = 10818
     @Volatile private var configHttpPort = 10819
 
@@ -153,6 +166,7 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
                 }
                 lifecycle.execute {
                     try {
+                        synchronized(seenNotices) { seenNotices.clear() }
                         tunnel?.stop()
                         connected = false
                         tunnel = PsiphonTunnel.newPsiphonTunnel(this)
@@ -323,7 +337,36 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
             message.startsWith("SessionId:") ||
             message.startsWith("NetworkID:") ||
             message.startsWith("ApplicationParameters:") ||
+            // Pure diagnostic dumps (Dart logs readable versions):
+            message.startsWith("AvailableEgressRegions:") ||
+            message.contains("IP is bogon") ||
+            message.startsWith("TotalBytesTransferred:") ||
+            message.startsWith("ClientUpgradeAvailable:") ||
+            message.startsWith("ServerTimestamp:") ||
+            message.startsWith("ActiveAuthorizationIDs:") ||
+            message.startsWith("TrafficRateLimits:") ||
+            message.startsWith("ConnectedServer:") ||
+            message.contains("peak concurrent") ||
+            message.startsWith("ListeningSocksProxyPort:") ||
+            message.startsWith("ListeningHttpProxyPort:") ||
+            message.startsWith("NetworkMonitor:") ||
+            message.startsWith("ClientRegion:") ||
+            message.startsWith("ActiveTunnel:") ||
+            message.startsWith("ConnectedServerRegion:") ||
             message.contains("secret=")) return
+        // Repeat suppression, keyed on the notice with volatile
+        // diagnostic IDs / repeat counts stripped. Tunnel-dead
+        // notices still reach Dart on first occurrence (it acts
+        // on them); the flood after that does not.
+        val key = message
+            .replace(Regex("\"diagnosticID\"\\s*:\\s*\"[^\"]*\""), "")
+            .replace(Regex(",?\"repeats\"\\s*:\\s*\\d+"), "")
+        synchronized(seenNotices) {
+            val n = (seenNotices[key] ?: 0) + 1
+            seenNotices[key] = n
+            if (seenNotices.size > 512) seenNotices.clear()
+            if (n > 1) return
+        }
         emit("log", mapOf("message" to message))
     }
 

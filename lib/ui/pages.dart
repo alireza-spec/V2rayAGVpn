@@ -24,6 +24,7 @@ import 'share_links.dart';
 import 'share_vpn.dart';
 import 'smart_tools_page.dart';
 import 'speed_page.dart';
+import 'theme_colors.dart';
 
 const kTelegram = 'https://t.me/V2rayAG';
 
@@ -66,13 +67,16 @@ BoxDecoration glassDecoration(
   Color? tint,
 }) {
   final cs = Theme.of(context).colorScheme;
+  final light = isLightTheme(context);
   return BoxDecoration(
-    color: (tint ?? cs.surface).withOpacity(.72),
+    // Light: near-opaque white card on the pale base, with a
+    // border that actually shows; dark keeps the glass tint.
+    color: (tint ?? cs.surface).withOpacity(light ? .94 : .72),
     borderRadius: BorderRadius.circular(radius),
-    border: Border.all(color: cs.onSurface.withOpacity(.10)),
+    border: Border.all(color: cardBorderColor(context)),
     boxShadow: [
       BoxShadow(
-        color: Colors.black.withOpacity(.14),
+        color: Colors.black.withOpacity(light ? .12 : .14),
         blurRadius: 14,
         offset: const Offset(0, 4),
       ),
@@ -150,38 +154,42 @@ Map<String, String> _linkInfoUncached(String l) {
   }
 }
 
-Widget infoRow(String k, String v) => Padding(
-  padding: const EdgeInsets.symmetric(vertical: 5),
-  child: Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Text(k, style: const TextStyle(color: Colors.grey)),
-      const SizedBox(width: 16),
-      Flexible(
-        child: Text(
-          v,
-          textAlign: TextAlign.end,
-          style: const TextStyle(fontWeight: FontWeight.w700),
+Widget infoRow(String k, String v) => Builder(
+  builder: (context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(k, style: TextStyle(color: mutedColor(context))),
+        const SizedBox(width: 16),
+        Flexible(
+          child: Text(
+            v,
+            textAlign: TextAlign.end,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
         ),
-      ),
-    ],
+      ],
+    ),
   ),
 );
 
 /// v1.0.7: info row whose value is a widget — used for the geo
 /// rows, where a small spinner replaces "-" while the background
 /// location lookup is still running (detecting, not empty).
-Widget infoRowW(String k, Widget v) => Padding(
-  padding: const EdgeInsets.symmetric(vertical: 5),
-  child: Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Text(k, style: const TextStyle(color: Colors.grey)),
-      const SizedBox(width: 16),
-      Flexible(
-        child: Align(alignment: AlignmentDirectional.centerEnd, child: v),
-      ),
-    ],
+Widget infoRowW(String k, Widget v) => Builder(
+  builder: (context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(k, style: TextStyle(color: mutedColor(context))),
+        const SizedBox(width: 16),
+        Flexible(
+          child: Align(alignment: AlignmentDirectional.centerEnd, child: v),
+        ),
+      ],
+    ),
   ),
 );
 
@@ -249,6 +257,158 @@ Future<String?> ask(
 /// (s.t falls back to the key itself, so a missing key would
 /// show raw English key text in both languages).
 String _tr2(Store s, String en, String fa) => s.fa ? fa : en;
+
+/// "Wild Mode ON" under the Home connecting icon while a Wild
+/// sweep runs, so landing on Home after Start Wild explains
+/// itself. EN/FA only, never mixed.
+Widget _wildOnLabel(BuildContext context, Store s) => Padding(
+  padding: const EdgeInsets.only(top: 6),
+  child: Text(
+    _tr2(s, 'Wild Mode ON', 'حالت وحشی روشن است'),
+    textAlign: TextAlign.center,
+    style: TextStyle(
+      color: amberColor(context),
+      fontWeight: FontWeight.w800,
+      letterSpacing: 1.5,
+      fontSize: 14,
+    ),
+  ),
+);
+
+/// Start Wild from a settings page: go Home first (connecting
+/// state, "Wild Mode ON" under the icon), then run the sweep.
+void startWildToHome(BuildContext ctx, Store s) {
+  s.mode = 'psiphon';
+  s.single = null;
+  s.save();
+  s.go(0);
+  Navigator.popUntil(ctx, (r) => r.isFirst);
+  unawaited(s.connectWild());
+}
+
+/// Expanded About dialog: glass card, logo, version/build,
+/// developer, what the app does, feature list, and tappable
+/// Telegram/GitHub rows. Scrollable; colours come from the
+/// theme (mutedColor/cardBorderColor), so it reads in the
+/// light theme too. Personal info is HashtagAlireza only.
+Future<void> showAboutDialogGlass(BuildContext ctx, Store s) {
+  final version = kBuildNum == '0' || kBuildNum.isEmpty
+      ? kAppVersion
+      : '$kAppVersion+$kBuildNum';
+  Widget linkRow(IconData icon, String label, String url) => InkWell(
+    borderRadius: BorderRadius.circular(12),
+    onTap: () async {
+      if (!await Native.openUrl(url) && ctx.mounted) copyText(ctx, s, url);
+    },
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: Theme.of(ctx).colorScheme.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          Icon(Icons.open_in_new, size: 16, color: mutedColor(ctx)),
+        ],
+      ),
+    ),
+  );
+  return showDialog<void>(
+    context: ctx,
+    builder: (dctx) => AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: cardBorderColor(dctx)),
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Image.memory(_logoBytes, width: 60, height: 60),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'V2rayAG',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 22,
+                        ),
+                      ),
+                      Text(
+                        version,
+                        style: TextStyle(color: mutedColor(dctx), fontSize: 13),
+                      ),
+                      Text(
+                        s.t('dev'),
+                        style: TextStyle(color: mutedColor(dctx), fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text(s.t('aboutdesc'), style: const TextStyle(height: 1.45)),
+            const SizedBox(height: 12),
+            for (final f in s.t('aboutfeatures').split('\n'))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.check_circle_outline,
+                      size: 17,
+                      color: connectedGreenColor(dctx),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(f, style: const TextStyle(height: 1.35)),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 6),
+            Container(
+              decoration: glassDecoration(dctx, radius: 16),
+              child: Column(
+                children: [
+                  linkRow(Icons.send_outlined, 'Telegram @V2rayAG', kTelegram),
+                  Divider(height: 1, color: cardBorderColor(dctx)),
+                  linkRow(
+                    Icons.code,
+                    s.t('github'),
+                    'https://github.com/alireza-spec/V2rayAGVpn',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dctx),
+          child: Text(s.t('ok')),
+        ),
+      ],
+    ),
+  );
+}
 
 /// Never notifies: swapped in as a tab page's listenable while
 /// that tab is hidden, so store notifies (log lines, busy pulse,
@@ -444,7 +604,7 @@ class _ShellState extends State<Shell> {
                   (s.engine.state.phase == Phase.connected ||
                       s.psiphon.state.phase == PsiphonPhase.connected)
                   ? null
-                  : Colors.grey,
+                  : mutedColor(context),
             ),
             onPressed:
                 (s.engine.state.phase == Phase.connected ||
@@ -530,8 +690,8 @@ class _ShellState extends State<Shell> {
                           s.psiComboBusy);
                   final accent = Theme.of(ctx).colorScheme.primary;
                   final color = on
-                      ? const Color(0xFF2BD67B)
-                      : (busy ? const Color(0xFF4DA3FF) : Colors.grey);
+                      ? connectedGreenColor(context)
+                      : (busy ? infoColor(context) : mutedColor(context));
                   Widget item(
                     IconData ic,
                     String label,
@@ -554,11 +714,11 @@ class _ShellState extends State<Shell> {
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 2),
                     child: Text(
                       t,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
                         letterSpacing: 1.4,
                         fontWeight: FontWeight.w800,
-                        color: Colors.grey,
+                        color: mutedColor(context),
                       ),
                     ),
                   );
@@ -591,7 +751,7 @@ class _ShellState extends State<Shell> {
                                   ),
                                 ),
                                 const SizedBox(width: 12),
-                                const Column(
+                                Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
@@ -612,7 +772,7 @@ class _ShellState extends State<Shell> {
                                       'Powered by HashtagAlireza',
                                       style: TextStyle(
                                         fontSize: 9,
-                                        color: Colors.grey,
+                                        color: mutedColor(context),
                                       ),
                                     ),
                                   ],
@@ -696,9 +856,9 @@ class _ShellState extends State<Shell> {
                                                 : psi.location!,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 11,
-                                              color: Colors.grey,
+                                              color: mutedColor(context),
                                             ),
                                           ),
                                       ],
@@ -753,12 +913,6 @@ class _ShellState extends State<Shell> {
                               tab: 1,
                             ),
                             item(
-                              Icons.link,
-                              s.t('subs'),
-                              () => s.goServers(1),
-                              tab: 1,
-                            ),
-                            item(
                               Icons.build_outlined,
                               s.t('tools'),
                               () => s.go(2),
@@ -799,45 +953,58 @@ class _ShellState extends State<Shell> {
                               ),
                             ),
                             head(s.t('quick')),
+                            // Quick settings: language on its own
+                            // row, VPN/Proxy on the row below —
+                            // never wrapped together.
                             Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
                               ),
-                              child: Wrap(
-                                spacing: 8,
-                                runSpacing: 4,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  ChoiceChip(
-                                    label: const Text('English'),
-                                    selected: !s.fa,
-                                    onSelected: (_) {
-                                      s.lang = 'en';
-                                      s.save();
-                                    },
+                                  Row(
+                                    children: [
+                                      ChoiceChip(
+                                        label: const Text('English'),
+                                        selected: !s.fa,
+                                        onSelected: (_) {
+                                          s.lang = 'en';
+                                          s.save();
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                      ChoiceChip(
+                                        label: const Text('فارسی'),
+                                        selected: s.fa,
+                                        onSelected: (_) {
+                                          s.lang = 'fa';
+                                          s.save();
+                                        },
+                                      ),
+                                    ],
                                   ),
-                                  ChoiceChip(
-                                    label: const Text('فارسی'),
-                                    selected: s.fa,
-                                    onSelected: (_) {
-                                      s.lang = 'fa';
-                                      s.save();
-                                    },
-                                  ),
-                                  ChoiceChip(
-                                    label: Text(s.t('vpnmode')),
-                                    selected: s.connType == 'vpn',
-                                    onSelected: (_) {
-                                      s.connType = 'vpn';
-                                      s.save();
-                                    },
-                                  ),
-                                  ChoiceChip(
-                                    label: Text(s.t('proxymode')),
-                                    selected: s.connType == 'proxy',
-                                    onSelected: (_) {
-                                      s.connType = 'proxy';
-                                      s.save();
-                                    },
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      ChoiceChip(
+                                        label: Text(s.t('vpnmode')),
+                                        selected: s.connType == 'vpn',
+                                        onSelected: (_) {
+                                          s.connType = 'vpn';
+                                          s.save();
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                      ChoiceChip(
+                                        label: Text(s.t('proxymode')),
+                                        selected: s.connType == 'proxy',
+                                        onSelected: (_) {
+                                          s.connType = 'proxy';
+                                          s.save();
+                                        },
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
@@ -877,7 +1044,7 @@ class _ShellState extends State<Shell> {
                                             border: Border.all(
                                               color: s.theme == t
                                                   ? accent
-                                                  : Colors.white24,
+                                                  : faintTrackColor(ctx),
                                               width: s.theme == t ? 3 : 1,
                                             ),
                                           ),
@@ -936,21 +1103,7 @@ class _ShellState extends State<Shell> {
                             item(
                               Icons.info_outline,
                               s.t('about'),
-                              () => showDialog<void>(
-                                context: ctx,
-                                builder: (_) => AlertDialog(
-                                  title: const Text('V2rayAG'),
-                                  content: Text(
-                                    '${s.t('dev')}\nTelegram: @V2rayAG\nPowered by HashtagAlireza\n$kAppVersion',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(ctx),
-                                      child: Text(s.t('ok')),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                              () => showAboutDialogGlass(ctx, s),
                             ),
                           ],
                         ),
@@ -959,9 +1112,9 @@ class _ShellState extends State<Shell> {
                         padding: const EdgeInsets.all(10),
                         child: Text(
                           'V2rayAG  $kAppVersion',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: Colors.grey,
+                            color: mutedColor(context),
                           ),
                         ),
                       ),
@@ -1037,13 +1190,13 @@ class _ShellState extends State<Shell> {
                   if (s.connectedViaTab == k &&
                       (s.engine.state.phase == Phase.connected ||
                           s.psiphon.state.phase == PsiphonPhase.connected))
-                    const PositionedDirectional(
+                    PositionedDirectional(
                       end: -7,
                       top: -5,
                       child: Icon(
                         Icons.check_circle,
                         size: 13,
-                        color: Color(0xFF4DA3FF),
+                        color: infoColor(context),
                       ),
                     ),
                 ],
@@ -1081,17 +1234,26 @@ class GlassCard extends StatelessWidget {
           duration: const Duration(milliseconds: 300),
           padding: padding,
           decoration: BoxDecoration(
-            color: cs.surface.withOpacity(.55),
+            color: cs.surface.withOpacity(isLightTheme(context) ? .94 : .55),
             borderRadius: BorderRadius.circular(radius),
-            border: Border.all(color: cs.onSurface.withOpacity(.14)),
+            border: Border.all(color: cardBorderColor(context)),
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                cs.onSurface.withOpacity(.08),
-                cs.onSurface.withOpacity(.02),
+                cs.onSurface.withOpacity(isLightTheme(context) ? .03 : .08),
+                cs.onSurface.withOpacity(isLightTheme(context) ? .0 : .02),
               ],
             ),
+            boxShadow: isLightTheme(context)
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(.10),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
           ),
           child: child,
         ),
@@ -1173,14 +1335,18 @@ class _HomeState extends State<HomePage> {
               ),
               child: Column(
                 children: [
-                  Icon(icon, size: 20, color: selected ? accent : Colors.grey),
+                  Icon(
+                    icon,
+                    size: 20,
+                    color: selected ? accent : mutedColor(context),
+                  ),
                   const SizedBox(height: 2),
                   Text(
                     label,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: selected ? accent : Colors.grey,
+                      color: selected ? accent : mutedColor(context),
                     ),
                   ),
                 ],
@@ -1236,7 +1402,7 @@ class _HomeState extends State<HomePage> {
                           ListTile(
                             leading: Icon(
                               icons[m],
-                              color: s.mode == m ? accent : Colors.grey,
+                              color: s.mode == m ? accent : mutedColor(context),
                             ),
                             title: Text(
                               s.t(m),
@@ -1288,7 +1454,7 @@ class _HomeState extends State<HomePage> {
                   height: 12,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: i <= step ? color : Colors.white12,
+                    color: i <= step ? color : faintTrackColor(context),
                     boxShadow: i == step
                         ? [
                             BoxShadow(
@@ -1304,7 +1470,7 @@ class _HomeState extends State<HomePage> {
                   s.t(names[i]),
                   style: TextStyle(
                     fontSize: 11,
-                    color: i <= step ? color : Colors.grey,
+                    color: i <= step ? color : mutedColor(context),
                   ),
                 ),
               ],
@@ -1314,7 +1480,7 @@ class _HomeState extends State<HomePage> {
                 width: 28,
                 height: 2,
                 margin: const EdgeInsets.only(bottom: 16, left: 6, right: 6),
-                color: i < step ? color : Colors.white12,
+                color: i < step ? color : faintTrackColor(context),
               ),
           ],
         ],
@@ -1340,7 +1506,7 @@ class _HomeState extends State<HomePage> {
               children: [
                 Icon(ic, color: c, size: 18),
                 const SizedBox(width: 6),
-                Text(label, style: const TextStyle(color: Colors.grey)),
+                Text(label, style: TextStyle(color: mutedColor(context))),
               ],
             ),
             const SizedBox(height: 6),
@@ -1350,7 +1516,7 @@ class _HomeState extends State<HomePage> {
             ),
             Text(
               total,
-              style: const TextStyle(color: Colors.grey, fontSize: 12),
+              style: TextStyle(color: mutedColor(context), fontSize: 12),
             ),
           ],
         ),
@@ -1376,12 +1542,10 @@ class _HomeState extends State<HomePage> {
           e.phase == Phase.switching;
       final st = on ? 2 : (busy ? 1 : 0);
       final color = on
-          ? const Color(0xFF2BD67B)
-          : (busy
-                ? const Color(0xFF4DA3FF)
-                : Theme.of(ctx).colorScheme.primary);
+          ? connectedGreenColor(context)
+          : (busy ? infoColor(context) : Theme.of(ctx).colorScheme.primary);
       final sub = e.sub;
-      const grey = TextStyle(color: Colors.grey, fontSize: 13);
+      final grey = TextStyle(color: mutedColor(context), fontSize: 13);
       final label = on
           ? s.t('connected')
           : (busy ? e.message.toUpperCase() : s.t('notconn'));
@@ -1430,6 +1594,7 @@ class _HomeState extends State<HomePage> {
                 active: widget.active,
                 label: on || busy ? s.t('disconnect') : s.t('connect'),
                 countryCode: e.countryCode,
+                centerLetter: s.mode == 'warp' ? 'W' : null,
                 onTap: () {
                   if (on || busy) {
                     s.disconnectAll();
@@ -1454,6 +1619,7 @@ class _HomeState extends State<HomePage> {
                 fontSize: 15,
               ),
             ),
+            if (s.wildRunning) _wildOnLabel(ctx, s),
             if (busy) _steps(e.step, color),
             if (e.phase == Phase.failed)
               Padding(
@@ -1461,7 +1627,7 @@ class _HomeState extends State<HomePage> {
                 child: Text(
                   e.message,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.redAccent),
+                  style: TextStyle(color: dangerColor(context)),
                 ),
               ),
             if (s.mode == 'personal' &&
@@ -1492,7 +1658,7 @@ class _HomeState extends State<HomePage> {
                   _speed(
                     ctx,
                     Icons.arrow_downward_rounded,
-                    const Color(0xFF2BD67B),
+                    connectedGreenColor(ctx),
                     s.t('down'),
                     '${fmtBytes(e.traffic.downSpeed)}/s',
                     fmtBytes(e.traffic.downTotal),
@@ -1646,11 +1812,9 @@ class _HomeState extends State<HomePage> {
       final busy = e.phase == PsiphonPhase.connecting || s.psiComboBusy;
       final st = on ? 2 : (busy ? 1 : 0);
       final color = on
-          ? const Color(0xFF2BD67B)
-          : (busy
-                ? const Color(0xFF4DA3FF)
-                : Theme.of(ctx).colorScheme.primary);
-      const grey = TextStyle(color: Colors.grey, fontSize: 13);
+          ? connectedGreenColor(context)
+          : (busy ? infoColor(context) : Theme.of(ctx).colorScheme.primary);
+      final grey = TextStyle(color: mutedColor(context), fontSize: 13);
       final label = on
           ? s.t('connected')
           : (busy
@@ -1681,8 +1845,8 @@ class _HomeState extends State<HomePage> {
                 child: Text(
                   s.t('psivpn_on'),
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.greenAccent,
+                  style: TextStyle(
+                    color: successColor(context),
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
                   ),
@@ -1694,8 +1858,8 @@ class _HomeState extends State<HomePage> {
                 child: Text(
                   s.t('psi_combo_on'),
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.greenAccent,
+                  style: TextStyle(
+                    color: successColor(context),
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
                   ),
@@ -1707,7 +1871,7 @@ class _HomeState extends State<HomePage> {
                 child: Text(
                   s.psiphonVpnError,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                  style: TextStyle(color: dangerColor(context), fontSize: 12),
                 ),
               ),
             Center(
@@ -1717,6 +1881,7 @@ class _HomeState extends State<HomePage> {
                 active: widget.active,
                 label: on || busy ? s.t('disconnect') : s.t('connect'),
                 countryCode: e.region,
+                centerLetter: 'P',
                 onTap: () {
                   if (on || busy) {
                     // Must go through disconnectAll: in whole-device mode
@@ -1743,12 +1908,13 @@ class _HomeState extends State<HomePage> {
                 ),
               ),
             ),
+            if (s.wildRunning) _wildOnLabel(ctx, s),
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
                 '${s.t('psi_attempts_total')}: #${s.psiphonAttempts}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.grey, fontSize: 13),
+                style: TextStyle(color: mutedColor(context), fontSize: 13),
               ),
             ),
             if (e.phase == PsiphonPhase.needsConfig ||
@@ -1758,7 +1924,7 @@ class _HomeState extends State<HomePage> {
                 child: Text(
                   e.message,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.redAccent),
+                  style: TextStyle(color: dangerColor(context)),
                 ),
               ),
             if (busy) ...[
@@ -2036,8 +2202,8 @@ class ProvidersPanel extends StatelessWidget {
                         ),
                         Text(
                           '$onCount/${s.providerOrder.length} ${s.t('enabledcount')}',
-                          style: const TextStyle(
-                            color: Colors.grey,
+                          style: TextStyle(
+                            color: mutedColor(context),
                             fontSize: 12,
                           ),
                         ),
@@ -2065,7 +2231,7 @@ class ProvidersPanel extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   s.t('providers_h'),
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  style: TextStyle(color: mutedColor(context), fontSize: 12),
                 ),
                 const SizedBox(height: 8),
                 Wrap(
@@ -2172,7 +2338,7 @@ class ProvidersPanel extends StatelessWidget {
                 ),
                 Text(
                   '$count ${s.t('configs')}   ·   ${s.t('lastupdate')} $updated${p.id == 'fast' ? '   ·   ${s.t('fastlimit')}' : ''}',
-                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                  style: TextStyle(color: mutedColor(context), fontSize: 11),
                 ),
               ],
             ),
@@ -2407,8 +2573,8 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                       child: Text(
                         s.t('psi_combo_links_h'),
-                        style: const TextStyle(
-                          color: Colors.grey,
+                        style: TextStyle(
+                          color: mutedColor(context),
                           fontSize: 12,
                         ),
                       ),
@@ -2481,7 +2647,7 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                   const SizedBox(height: 8),
                   Text(
                     s.t('psi_country_h'),
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    style: TextStyle(color: mutedColor(context), fontSize: 12),
                   ),
                 ],
               ),
@@ -2517,7 +2683,7 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                       'Sweeps protocol families (direct, volunteer relay, fronted, all) across egress regions, one combination at a time, up to 60 seconds each. The first combination that carries real traffic wins and is remembered for next time. Your country pick above is honoured first.',
                       'خانواده‌های پروتکل (مستقیم، رله داوطلبانه، فرانت‌شده، همه) را روی منطقه‌های خروجی یکی‌یکی امتحان می‌کند، هر ترکیب تا ۶۰ ثانیه. اولین ترکیبی که واقعاً ترافیک بدهد برنده است و برای دفعه بعد یادش می‌ماند. کشوری که بالا انتخاب کردی اول رعایت می‌شود.',
                     ),
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    style: TextStyle(color: mutedColor(context), fontSize: 12),
                   ),
                   if (s.psiWildFamily.isNotEmpty) ...[
                     const SizedBox(height: 8),
@@ -2561,8 +2727,8 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                             r.ok ? Icons.check_circle : Icons.cancel_outlined,
                             size: 16,
                             color: r.ok
-                                ? const Color(0xFF2BD67B)
-                                : Colors.redAccent,
+                                ? connectedGreenColor(context)
+                                : dangerColor(context),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -2573,8 +2739,8 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                           ),
                           Text(
                             '${(r.ms / 1000).toStringAsFixed(0)}s',
-                            style: const TextStyle(
-                              color: Colors.grey,
+                            style: TextStyle(
+                              color: mutedColor(context),
                               fontSize: 12,
                             ),
                           ),
@@ -2593,10 +2759,7 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                             ? null
                             : () {
                                 _applyForm(s);
-                                s.mode = 'psiphon';
-                                s.single = null;
-                                s.save();
-                                unawaited(s.connectWild());
+                                startWildToHome(ctx, s);
                               },
                       ),
                       if (s.wildRunning)
@@ -2648,7 +2811,7 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                     'While Psiphon runs, this phone also relays traffic for censored users elsewhere, using your bandwidth and IP, within the caps below. Identity is ephemeral (new each start). Whether the network accepts this phone as a relay depends on the broker; the activity line below is the real proof, never the toggle alone. Takes effect on the next connect.',
                     'وقتی سایفون روشن است، این گوشی با پهنای باند و آی‌پی تو و در سقف‌های پایین، ترافیک کاربرهای سانسورشده جاهای دیگر را هم رد می‌کند. هویت موقتی است (هر شروع تازه). اینکه شبکه این گوشی را به‌عنوان رله قبول کند دست بروکر است؛ خط فعالیت پایین مدرک واقعی است، نه خود کلید. از اتصال بعدی اعمال می‌شود.',
                   ),
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  style: TextStyle(color: mutedColor(context), fontSize: 12),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -2862,7 +3025,7 @@ class _TryNextState extends State<TryNextSubButton> {
         child: Text(
           s.t('nomoresubs'),
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.orangeAccent, fontSize: 13),
+          style: TextStyle(color: warningColor(context), fontSize: 13),
         ),
       );
     }
@@ -2895,26 +3058,64 @@ class _TryNextState extends State<TryNextSubButton> {
   }
 }
 
+/// Subscription usage card (connected via a sub config).
+/// The top-corner refresh icon does a headers-only usage
+/// refresh (Store.refreshSubInfoOnly): it never disconnects,
+/// and updates the card + persisted snapshot in place.
 class SubCard extends StatelessWidget {
   const SubCard(this.s, this.i, {super.key});
   final Store s;
   final SubInfo i;
+
+  Widget _refreshIcon(BuildContext context) => IconButton(
+    icon: s.subInfoRefreshing
+        ? const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.refresh, size: 18),
+    tooltip: s.t('refreshsubinfo'),
+    visualDensity: VisualDensity.compact,
+    onPressed: s.subInfoRefreshing
+        ? null
+        : () async {
+            final ok = await s.refreshSubInfoOnly(i.url);
+            if (context.mounted && !ok) {
+              toast(
+                context,
+                _tr2(
+                  s,
+                  'Refresh failed: kept last known usage',
+                  'به‌روزرسانی نشد: مصرف قبلی ماند',
+                ),
+              );
+            }
+          },
+  );
 
   @override
   Widget build(BuildContext context) {
     if (!i.known)
       return Card(
         child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(s.t('nousage')),
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 16),
+          child: Row(
+            children: [
+              Expanded(child: Text(s.t('nousage'))),
+              if (i.url.isNotEmpty) _refreshIcon(context),
+            ],
+          ),
         ),
       );
     final left = i.timeLeft;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 16),
         child: Column(
           children: [
+            if (i.url.isNotEmpty)
+              Row(children: [const Spacer(), _refreshIcon(context)]),
             infoRow(
               s.t('total'),
               i.total == 0 ? s.t('unl') : fmtBytes(i.total),
@@ -2962,6 +3163,7 @@ class PowerButton extends StatefulWidget {
     required this.state,
     required this.onTap,
     this.countryCode,
+    this.centerLetter,
     this.active = true,
     this.label = '',
   });
@@ -2977,6 +3179,11 @@ class PowerButton extends StatefulWidget {
   // known; null while connecting or while geo is still loading —
   // the button stays original until then.
   final String? countryCode;
+  // Connected center glyph for transports with their own mark:
+  // 'P' for Psiphon, 'W' for WARP — a plain white letter with a
+  // soft shadow, no background, readable on any flag. Null
+  // keeps the shield.
+  final String? centerLetter;
   @override
   State<PowerButton> createState() => _PBState();
 }
@@ -3068,25 +3275,54 @@ class _PBState extends State<PowerButton>
     super.dispose();
   }
 
-  Widget _icon() {
+  Widget _centerMark() {
+    final letter = widget.centerLetter;
+    if (letter == null) {
+      return const Icon(
+        Icons.verified_user_rounded,
+        size: 84,
+        color: Colors.white,
+      );
+    }
+    // Same visual size as the 84 px shield it replaces, no
+    // background disc; the shadow keeps white readable on
+    // light flags (Japan, Poland, Canada…).
+    return Text(
+      letter,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 76,
+        height: 1,
+        fontWeight: FontWeight.w800,
+        shadows: [
+          Shadow(
+            color: Color(0x99000000),
+            blurRadius: 10,
+            offset: Offset(0, 2),
+          ),
+          Shadow(color: Color(0x66000000), blurRadius: 22),
+        ],
+      ),
+    );
+  }
+
+  Widget _icon(BuildContext context) {
     switch (widget.state) {
       case 2:
-        return const Icon(
-          Icons.verified_user_rounded,
-          key: ValueKey(2),
-          size: 84,
-          color: Colors.white,
-        );
+        return KeyedSubtree(key: const ValueKey(2), child: _centerMark());
       case 1:
         // v10.1.3 (model 53): while connecting the button IS the
         // sun — no icon on it, just the warm sun disc.
         return const SizedBox.shrink(key: ValueKey(1));
       default:
-        return const Icon(
+        return Icon(
           Icons.power_settings_new_rounded,
-          key: ValueKey(0),
+          key: const ValueKey(0),
           size: 80,
-          color: Colors.white70,
+          // White70 vanishes on the light theme's pale disc.
+          color: isLightTheme(context)
+              ? Theme.of(context).colorScheme.onSurface.withOpacity(.72)
+              : Colors.white70,
         );
     }
   }
@@ -3107,7 +3343,12 @@ class _PBState extends State<PowerButton>
             child: AnimatedBuilder(
               animation: c,
               builder: (_, __) => CustomPaint(
-                painter: _Rings(_cycles + c.value, col, st),
+                painter: _Rings(
+                  _cycles + c.value,
+                  col,
+                  st,
+                  light: isLightTheme(context),
+                ),
                 child: Center(
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 350),
@@ -3212,13 +3453,10 @@ class _PBState extends State<PowerButton>
                                   ),
                                 ),
                               ),
-                              // The shield stays on top of the flag,
-                              // exactly as in the approved design.
-                              const Icon(
-                                Icons.verified_user_rounded,
-                                size: 84,
-                                color: Colors.white,
-                              ),
+                              // The center mark (shield, or the
+                              // Psiphon/WARP letter) stays on top
+                              // of the flag.
+                              _centerMark(),
                             ],
                           )
                         : AnimatedSwitcher(
@@ -3227,7 +3465,7 @@ class _PBState extends State<PowerButton>
                               scale: a,
                               child: FadeTransition(opacity: a, child: w),
                             ),
-                            child: _icon(),
+                            child: _icon(context),
                           ),
                   ),
                 ),
@@ -3380,10 +3618,13 @@ const _solarPlanets = [
 ];
 
 class _Rings extends CustomPainter {
-  _Rings(this.v, this.color, this.state);
+  _Rings(this.v, this.color, this.state, {this.light = false});
   final double v;
   final Color color;
   final int state;
+  // Light theme: white stars/tracks would vanish on the pale
+  // background, so they paint slate/amber-dark instead.
+  final bool light;
 
   // Project an orbit point: rotate about X by (0.30 + incl),
   // then about Y by 0.15 — the same tilt model as the demo.
@@ -3548,14 +3789,17 @@ class _Rings extends CustomPainter {
       canvas.drawCircle(
         Offset(sx, sy),
         0.6 + (i % 3) * 0.55,
-        Paint()..color = Colors.white.withOpacity(tw),
+        Paint()
+          ..color = (light ? const Color(0xFF64748B) : Colors.white)
+              .withOpacity(tw),
       );
     }
     // Faint orbit paths (each tilted differently).
     final orbitPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.1
-      ..color = const Color(0xFFFDE68A).withOpacity(.34);
+      ..color = (light ? const Color(0xFFB45309) : const Color(0xFFFDE68A))
+          .withOpacity(.34);
     for (final p in _solarPlanets) {
       final path = Path();
       for (var k = 0; k <= 72; k++) {
@@ -3620,7 +3864,9 @@ class _Rings extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3
-        ..color = Colors.white.withOpacity(.14),
+        ..color = (light ? const Color(0xFF64748B) : Colors.white).withOpacity(
+          .14,
+        ),
     );
     canvas.drawArc(
       progRect,
@@ -3643,8 +3889,10 @@ class _Rings extends CustomPainter {
         done ? 3.2 : 2.2,
         Paint()
           ..color = done
-              ? const Color(0xFF4ADE80)
-              : Colors.white.withOpacity(.35),
+              ? (light ? const Color(0xFF15803D) : const Color(0xFF4ADE80))
+              : (light ? const Color(0xFF64748B) : Colors.white).withOpacity(
+                  .35,
+                ),
       );
     }
     if (ct < 8 * per) {
@@ -3764,13 +4012,11 @@ Widget selectable(Store s, BuildContext ctx, bool selected, Widget child) {
       s.phase == Phase.connecting ||
       s.phase == Phase.switching;
   final c = !selected
-      ? Theme.of(ctx).colorScheme.onSurface.withOpacity(.12)
+      ? cardBorderColor(ctx)
       : (connected
-            ? const Color(0xFF2BD67B)
+            ? connectedGreenColor(ctx)
             : (busy
-                  ? (s.pulse
-                        ? const Color(0xFF4DA3FF)
-                        : const Color(0x664DA3FF))
+                  ? (s.pulse ? infoColor(ctx) : const Color(0x664DA3FF))
                   : accent));
   return AnimatedContainer(
     duration: const Duration(milliseconds: 450),
@@ -3781,23 +4027,35 @@ Widget selectable(Store s, BuildContext ctx, bool selected, Widget child) {
       border: Border.all(color: c, width: selected ? 2 : 1),
       boxShadow: selected && (connected || busy)
           ? [BoxShadow(color: c.withOpacity(.4), blurRadius: 14)]
-          : null,
+          : (isLightTheme(ctx)
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(.10),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null),
     ),
     child: child,
   );
 }
 
-Widget pingText(int? p) => Text(
-  p == null ? '' : (p < 0 ? 'timeout' : (p == 9000 ? 'UDP' : '$p ms')),
-  style: TextStyle(
-    fontWeight: FontWeight.w700,
-    color: p == null
-        ? null
-        : (p < 0
-              ? Colors.redAccent
-              : (p < 300
-                    ? const Color(0xFF2BD67B)
-                    : (p < 800 ? Colors.amber : Colors.orange))),
+Widget pingText(int? p) => Builder(
+  builder: (context) => Text(
+    p == null ? '' : (p < 0 ? 'timeout' : (p == 9000 ? 'UDP' : '$p ms')),
+    style: TextStyle(
+      fontWeight: FontWeight.w700,
+      color: p == null
+          ? null
+          : (p < 0
+                ? dangerColor(context)
+                : (p < 300
+                      ? connectedGreenColor(context)
+                      : (p < 800
+                            ? amberColor(context)
+                            : warningColor(context)))),
+    ),
   ),
 );
 
@@ -3805,16 +4063,179 @@ Widget pingText(int? p) => Text(
 // account still works. A config that failed a real connect (core
 // rejected it, or it carried no traffic) shows that failure instead of
 // a green ping, so an expired config can never look healthy again.
-Widget pingOrFailed(Store s, String l) => s.trafficFailed.contains(l)
-    ? Text(
-        s.t('trafficfailed'),
-        style: const TextStyle(
+/// Per-row ping feedback for bulk/single real-delay tests.
+///
+/// The store only exposes the aggregate (testing, pingDone/
+/// pingTotal) and each row's verdict (pings/pingAt/
+/// trafficFailed) — not which rows a run covers or which are
+/// still waiting. So the UI snapshots the verdicts when a run
+/// starts: a covered row whose verdict has not changed yet is
+/// in progress (spinner), and one still unchanged when the run
+/// ends is honestly "unknown" (the run stopped early, e.g. a
+/// delay timeout, or was cancelled) instead of silently keeping
+/// its stale number. Shared by Favorites, Configs and Subs rows
+/// through [pingStatus].
+class PingFeedback {
+  static final revision = ValueNotifier<int>(0);
+  static Set<String> _covered = {};
+  static Map<String, int?> _pingBefore = {};
+  static Map<String, int?> _atBefore = {};
+  static Set<String> _failedBefore = {};
+
+  static void begin(Store s, Iterable<String> links) => beginFrom(
+    links,
+    pings: s.pings,
+    pingAt: s.pingAt,
+    trafficFailed: s.trafficFailed,
+  );
+
+  /// Snapshot entry point (also the unit-test seam: no Store
+  /// needed to prove pending -> verdict/unknown transitions).
+  static void beginFrom(
+    Iterable<String> links, {
+    required Map<String, int> pings,
+    required Map<String, int> pingAt,
+    required Set<String> trafficFailed,
+  }) {
+    _covered = links.toSet();
+    _pingBefore = {for (final l in _covered) l: pings[l]};
+    _atBefore = {for (final l in _covered) l: pingAt[l]};
+    _failedBefore = trafficFailed.intersection(_covered);
+    revision.value++;
+  }
+
+  static bool _resolvedIn(
+    String l, {
+    required Map<String, int> pings,
+    required Map<String, int> pingAt,
+    required Set<String> trafficFailed,
+  }) =>
+      pings[l] != _pingBefore[l] ||
+      pingAt[l] != _atBefore[l] ||
+      trafficFailed.contains(l) != _failedBefore.contains(l);
+
+  static bool _resolved(Store s, String l) => _resolvedIn(
+    l,
+    pings: s.pings,
+    pingAt: s.pingAt,
+    trafficFailed: s.trafficFailed,
+  );
+
+  /// 'pending' | 'unknown' | 'verdict' | 'not-covered' for one
+  /// row against a verdict snapshot.
+  static String stateFor(
+    String l, {
+    required bool testing,
+    required Map<String, int> pings,
+    required Map<String, int> pingAt,
+    required Set<String> trafficFailed,
+  }) {
+    if (!_covered.contains(l)) return 'not-covered';
+    if (_resolvedIn(
+      l,
+      pings: pings,
+      pingAt: pingAt,
+      trafficFailed: trafficFailed,
+    ))
+      return 'verdict';
+    return testing ? 'pending' : 'unknown';
+  }
+
+  /// Covered by the current run, no verdict yet.
+  static bool isPending(Store s, String l) =>
+      s.testing && _covered.contains(l) && !_resolved(s, l);
+
+  /// Covered by the last run but never got a verdict.
+  static bool isUnknown(Store s, String l) =>
+      !s.testing && _covered.contains(l) && !_resolved(s, l);
+
+  /// (verified, failed, unknown) over [links] for the last run.
+  static ({int ok, int failed, int unknown}) summary(
+    Store s,
+    Iterable<String> links,
+  ) {
+    var ok = 0, failed = 0, unknown = 0;
+    for (final l in links) {
+      if (!_covered.contains(l)) continue;
+      if (!_resolved(s, l)) {
+        unknown++;
+      } else if ((s.pings[l] ?? -1) > 0 && !s.trafficFailed.contains(l)) {
+        ok++;
+      } else {
+        failed++;
+      }
+    }
+    return (ok: ok, failed: failed, unknown: unknown);
+  }
+}
+
+/// True when a real-delay test cannot start (core busy), with
+/// the reason shown instead of a silent no-op.
+bool _pingBlocked(BuildContext ctx, Store s) {
+  if (s.testing) {
+    toast(
+      ctx,
+      _tr2(s, 'A ping test is already running', 'یک تست پینگ در حال اجراست'),
+    );
+    return true;
+  }
+  final ph = s.engine.state.phase;
+  if (ph == Phase.connected ||
+      ph == Phase.searching ||
+      ph == Phase.testing ||
+      ph == Phase.connecting ||
+      ph == Phase.switching) {
+    toast(
+      ctx,
+      _tr2(
+        s,
+        'Disconnect first: the real-delay test needs the core',
+        'اول قطع کن: تست تأخیر واقعی به هسته نیاز دارد',
+      ),
+    );
+    return true;
+  }
+  return false;
+}
+
+/// Row ping cell: spinner while its test is in flight, grey
+/// "unknown" when a run never reached it, else the verdict.
+Widget pingStatus(Store s, String l) => ValueListenableBuilder<int>(
+  valueListenable: PingFeedback.revision,
+  builder: (context, _, _) {
+    if (PingFeedback.isPending(s, l)) {
+      return const SizedBox(
+        width: 16,
+        height: 16,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      );
+    }
+    if (PingFeedback.isUnknown(s, l)) {
+      return Text(
+        _tr2(s, 'unknown', 'نامشخص'),
+        style: TextStyle(
           fontWeight: FontWeight.w700,
-          color: Colors.redAccent,
+          color: mutedColor(context),
           fontSize: 12,
         ),
-      )
-    : pingText(s.pings[l]);
+      );
+    }
+    return pingOrFailed(s, l);
+  },
+);
+
+Widget pingOrFailed(Store s, String l) => Builder(
+  builder: (context) => s.trafficFailed.contains(l)
+      ? Text(
+          s.t('trafficfailed'),
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            color: dangerColor(context),
+            fontSize: 12,
+          ),
+        )
+      : pingText(s.pings[l]),
+);
 
 Future<bool> confirm(BuildContext c, Store s, String title) async =>
     (await showDialog<bool>(
@@ -3902,7 +4323,7 @@ Widget cfgTile(
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            pingOrFailed(s, l),
+            pingStatus(s, l),
             IconButton(
               icon: Icon(
                 s.isFavorite(l) ? Icons.star : Icons.star_border,
@@ -3916,7 +4337,11 @@ Widget cfgTile(
             IconButton(
               icon: const Icon(Icons.speed, size: 20),
               tooltip: _tr2(s, 'Ping test', 'تست پینگ'),
-              onPressed: () => s.testPings([l]),
+              onPressed: () {
+                if (_pingBlocked(ctx, s)) return;
+                PingFeedback.begin(s, [l]);
+                unawaited(s.testPings([l]));
+              },
             ),
             IconButton(
               icon: const Icon(Icons.play_circle_outline),
@@ -4008,9 +4433,13 @@ Widget cfgTile(
             if (dragIndex != null)
               ReorderableDragStartListener(
                 index: dragIndex,
-                child: const Padding(
+                child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: 2),
-                  child: Icon(Icons.drag_handle, size: 20, color: Colors.grey),
+                  child: Icon(
+                    Icons.drag_handle,
+                    size: 20,
+                    color: mutedColor(ctx),
+                  ),
                 ),
               ),
           ],
@@ -4018,6 +4447,36 @@ Widget cfgTile(
       ),
     ),
   );
+}
+
+/// Plans a Favorites import from pasted text: a bundle link
+/// (the Favorites export format), chain/json share links, or
+/// plain config links, one per line. Deduplicates against
+/// [existing] and within the paste itself; [rejected] counts
+/// share-looking links that failed to decode, so a bad link is
+/// reported, never silently dropped.
+({List<String> newLinks, int duplicates, int rejected}) planFavoritesImport(
+  String text, {
+  required List<String> existing,
+  required String? Function(String link) configJsonOf,
+}) {
+  final plan = planShareImport(text, configJsonOf: configJsonOf);
+  final candidates = <String>[...plan.configLinks];
+  for (final tok in text.split(RegExp(r'\s+'))) {
+    final t = tok.trim();
+    if (t.isNotEmpty && isConfigLink(t)) candidates.add(t);
+  }
+  final seen = existing.toSet();
+  final newLinks = <String>[];
+  var duplicates = 0;
+  for (final l in candidates) {
+    if (seen.add(l)) {
+      newLinks.add(l);
+    } else {
+      duplicates++;
+    }
+  }
+  return (newLinks: newLinks, duplicates: duplicates, rejected: plan.rejected);
 }
 
 class FavoritesPage extends StatefulWidget {
@@ -4030,6 +4489,79 @@ class FavoritesPage extends StatefulWidget {
 class _FavoritesState extends State<FavoritesPage> {
   String query = '';
   Store get s => widget.s;
+
+  Future<void> _importFavoritesDialog(BuildContext ctx) async {
+    final ctl = TextEditingController();
+    final text = await showDialog<String>(
+      context: ctx,
+      builder: (dctx) => AlertDialog(
+        title: Text(
+          _tr2(s, 'Import to Favourites', 'وارد کردن به علاقه‌مندی‌ها'),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _tr2(
+                s,
+                'Paste a bundle link (or config links). New configs are added to Favourites; ones already there are skipped.',
+                'لینک بسته (یا لینک کانفیگ‌ها) را بچسبان. کانفیگ‌های جدید به علاقه‌مندی‌ها اضافه می‌شوند و تکراری‌ها رد می‌شوند.',
+              ),
+              style: TextStyle(fontSize: 13, color: mutedColor(context)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctl,
+              minLines: 3,
+              maxLines: 6,
+              decoration: InputDecoration(
+                hintText: 'bundle://…',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.content_paste, size: 18),
+                  tooltip: s.t('paste'),
+                  onPressed: () async => ctl.text = await clip(),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dctx),
+            child: Text(s.t('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dctx, ctl.text),
+            child: Text(_tr2(s, 'Import', 'وارد کن')),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty || !ctx.mounted) return;
+    final r = planFavoritesImport(
+      text,
+      existing: s.favorites,
+      configJsonOf: s.configJsonOf,
+    );
+    if (r.newLinks.isNotEmpty) {
+      s.favorites.addAll(r.newLinks);
+      s.save();
+    }
+    toast(
+      ctx,
+      _tr2(
+        s,
+        'Added ${r.newLinks.length} to Favourites'
+            '${r.duplicates > 0 ? ', ${r.duplicates} already there' : ''}'
+            '${r.rejected > 0 ? ', ${r.rejected} could not be read' : ''}',
+        '${r.newLinks.length} تا به علاقه‌مندی‌ها اضافه شد'
+            '${r.duplicates > 0 ? '، ${r.duplicates} تا از قبل بود' : ''}'
+            '${r.rejected > 0 ? '، ${r.rejected} تا خوانده نشد' : ''}',
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -4067,29 +4599,54 @@ class _FavoritesState extends State<FavoritesPage> {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              pingOrFailed(s, l),
-              IconButton(
-                icon: const Icon(Icons.star, size: 20),
-                tooltip: _tr2(
-                  s,
-                  'Remove from favourites',
-                  'حذف از علاقه‌مندی‌ها',
-                ),
-                onPressed: () => s.removeFavorite(l),
-              ),
-              IconButton(
-                icon: const Icon(Icons.speed, size: 20),
-                tooltip: _tr2(s, 'Ping test', 'تست پینگ'),
-                onPressed: () => s.testPings([l]),
-              ),
-              IconButton(
-                icon: const Icon(Icons.play_circle_outline),
-                tooltip: s.t('connect'),
-                onPressed: () {
-                  s.connectFavorite(l);
-                  s.go(0);
-                  Navigator.popUntil(ctx, (r) => r.isFirst);
+              pingStatus(s, l),
+              // Decluttered row: everything lives in the
+              // three-dot menu; only trash + drag stay out.
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert, size: 20),
+                tooltip: s.t('more'),
+                onSelected: (v) async {
+                  if (v == 'remove') s.removeFavorite(l);
+                  if (v == 'delay') {
+                    if (_pingBlocked(ctx, s)) return;
+                    PingFeedback.begin(s, [l]);
+                    unawaited(s.testPings([l]));
+                  }
+                  if (v == 'speed') {
+                    await s.connectLink(l);
+                    if (ctx.mounted &&
+                        s.engine.state.phase == Phase.connected) {
+                      Navigator.push(
+                        ctx,
+                        MaterialPageRoute(
+                          builder: (_) => SpeedTestPage(s, autoStart: true),
+                        ),
+                      );
+                    } else if (ctx.mounted) {
+                      toast(
+                        ctx,
+                        _tr2(
+                          s,
+                          'Connect failed: speed test needs a connection',
+                          'اتصال نشد: تست سرعت به اتصال نیاز دارد',
+                        ),
+                      );
+                    }
+                  }
                 },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'remove',
+                    child: Text(
+                      _tr2(s, 'Remove from Favourites', 'حذف از علاقه‌مندی‌ها'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'delay',
+                    child: Text(_tr2(s, 'Real Delay', 'تأخیر واقعی')),
+                  ),
+                  PopupMenuItem(value: 'speed', child: Text(s.t('speed_link'))),
+                ],
               ),
               IconButton(
                 icon: const Icon(Icons.delete_outline, size: 20),
@@ -4099,12 +4656,12 @@ class _FavoritesState extends State<FavoritesPage> {
               if (q.isEmpty)
                 ReorderableDragStartListener(
                   index: i,
-                  child: const Padding(
+                  child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
                     child: Icon(
                       Icons.drag_handle,
                       size: 20,
-                      color: Colors.grey,
+                      color: mutedColor(context),
                     ),
                   ),
                 ),
@@ -4117,6 +4674,11 @@ class _FavoritesState extends State<FavoritesPage> {
         appBar: AppBar(
           title: Text(s.t('favorites')),
           actions: [
+            IconButton(
+              icon: const Icon(Icons.file_download_outlined),
+              tooltip: _tr2(s, 'Import link', 'وارد کردن لینک'),
+              onPressed: () => _importFavoritesDialog(ctx),
+            ),
             IconButton(
               icon: const Icon(Icons.inventory_2_outlined),
               tooltip: _tr2(s, 'Export link', 'خروجی لینک'),
@@ -4153,7 +4715,7 @@ class _FavoritesState extends State<FavoritesPage> {
                     child: Text(
                       s.t('nofav'),
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.grey),
+                      style: TextStyle(color: mutedColor(context)),
                     ),
                   ),
                 ),
@@ -4165,12 +4727,45 @@ class _FavoritesState extends State<FavoritesPage> {
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
-                        icon: const Icon(Icons.speed, size: 18),
+                        icon: s.testing
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.speed, size: 18),
                         label: FittedBox(
                           fit: BoxFit.scaleDown,
-                          child: Text(s.t('pingall')),
+                          child: Text(
+                            s.testing
+                                ? '${s.t('pingall')} ${s.pingDone}/${s.pingTotal}'
+                                : s.t('pingall'),
+                          ),
                         ),
-                        onPressed: () => s.testFavorites(),
+                        onPressed: () async {
+                          if (s.testing) {
+                            s.cancelPingTest();
+                            return;
+                          }
+                          if (_pingBlocked(ctx, s)) return;
+                          // Every favorite row gets the spinner,
+                          // then its own verdict or "unknown".
+                          final rows = [...s.favorites];
+                          PingFeedback.begin(s, rows);
+                          await s.testFavorites();
+                          if (!ctx.mounted) return;
+                          final r = PingFeedback.summary(s, rows);
+                          toast(
+                            ctx,
+                            _tr2(
+                              s,
+                              'Ping done: ${r.ok} ok, ${r.failed} failed, ${r.unknown} unknown',
+                              'پینگ تمام شد: ${r.ok} سالم، ${r.failed} ناموفق، ${r.unknown} نامشخص',
+                            ),
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -4279,13 +4874,17 @@ class _ServersHubState extends State<ServersHubPage> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 17, color: seg == i ? accent : Colors.grey),
+              Icon(
+                icon,
+                size: 17,
+                color: seg == i ? accent : mutedColor(context),
+              ),
               const SizedBox(width: 6),
               Text(
                 label,
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
-                  color: seg == i ? accent : Colors.grey,
+                  color: seg == i ? accent : mutedColor(context),
                 ),
               ),
             ],
@@ -4399,7 +4998,15 @@ class _ServersState extends State<ServersPage> {
                     btn(
                       s.testing ? Icons.stop : Icons.speed,
                       s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('test'),
-                      s.testing ? s.cancelPingTest : s.testMy,
+                      () {
+                        if (s.testing) {
+                          s.cancelPingTest();
+                          return;
+                        }
+                        if (_pingBlocked(ctx, s)) return;
+                        PingFeedback.begin(s, s.myLinks);
+                        unawaited(s.testMy());
+                      },
                     ),
                     btn(
                       Icons.copy,
@@ -4565,7 +5172,7 @@ class _ServersState extends State<ServersPage> {
                   const SizedBox(width: 12),
                   Text(
                     '${chosen.length} ${s.t('selectedcount')} / ${list.length}',
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    style: TextStyle(color: mutedColor(context), fontSize: 12),
                   ),
                 ],
               ),
@@ -4583,7 +5190,7 @@ class _ServersState extends State<ServersPage> {
                       child: Text(
                         s.t('empty'),
                         textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.grey),
+                        style: TextStyle(color: mutedColor(context)),
                       ),
                     ),
                   )
@@ -4613,9 +5220,9 @@ class _ServersState extends State<ServersPage> {
 
 // ---------------------------------------------------------------- subscriptions
 
-Color barColor(double left) => left > .5
-    ? const Color(0xFF2BD67B)
-    : (left > .2 ? Colors.amber : Colors.redAccent);
+Color barColor(BuildContext context, double left) => left > .5
+    ? connectedGreenColor(context)
+    : (left > .2 ? amberColor(context) : dangerColor(context));
 
 class SubsPage extends StatefulWidget {
   const SubsPage(this.s, {super.key});
@@ -4667,7 +5274,7 @@ class _SubsState extends State<SubsPage> {
             children: [
               Text(
                 label,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                style: TextStyle(fontSize: 12, color: mutedColor(context)),
               ),
               Text(
                 value,
@@ -4684,8 +5291,8 @@ class _SubsState extends State<SubsPage> {
             child: LinearProgressIndicator(
               value: v,
               minHeight: 7,
-              color: barColor(v),
-              backgroundColor: Colors.white12,
+              color: barColor(context, v),
+              backgroundColor: faintTrackColor(context),
             ),
           ),
         ],
@@ -4774,9 +5381,11 @@ class _SubsState extends State<SubsPage> {
                       ),
                     ),
                     onPressed: () async {
+                      if (_pingBlocked(ctx, s)) return;
                       for (final u in List<String>.from(s.mySubs)) {
                         if ((s.subLinks[u] ?? []).isEmpty)
                           await s.refreshOneSub(u);
+                        PingFeedback.begin(s, s.subLinks[u] ?? []);
                         await s.testSub(u);
                       }
                     },
@@ -4842,7 +5451,7 @@ class _SubsState extends State<SubsPage> {
             child: Text(
               s.t('empty'),
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.grey),
+              style: TextStyle(color: mutedColor(context)),
             ),
           ),
         for (final u in s.mySubs.where(
@@ -5042,7 +5651,7 @@ class _SubsState extends State<SubsPage> {
             i != null && !i.usable
                 ? Icons.error_outline
                 : Icons.cloud_done_outlined,
-            color: i != null && !i.usable ? Colors.redAccent : null,
+            color: i != null && !i.usable ? dangerColor(context) : null,
           ),
           title: Text(
             '$host • ${links.length}${used ? '   •   ${s.t('inuse')}' : ''}',
@@ -5070,7 +5679,13 @@ class _SubsState extends State<SubsPage> {
                       s.testing
                           ? '${s.pingDone}/${s.pingTotal}'
                           : s.t('testsub'),
-                      s.testing ? null : () => s.testSub(u),
+                      s.testing
+                          ? null
+                          : () {
+                              if (_pingBlocked(ctx, s)) return;
+                              PingFeedback.begin(s, links);
+                              unawaited(s.testSub(u));
+                            },
                     ),
                     gap(),
                     act(
@@ -5135,7 +5750,7 @@ class _SubsState extends State<SubsPage> {
                 padding: const EdgeInsets.all(12),
                 child: Text(
                   s.t('nocfg'),
-                  style: const TextStyle(color: Colors.grey),
+                  style: TextStyle(color: mutedColor(context)),
                 ),
               ),
             // A large subscription (1000+ configs) must never be built all at once: past a
@@ -5563,7 +6178,7 @@ class _ToolsState extends State<ToolsPage> {
             ),
             Text(
               s.rangesInfo(s.scanCdn),
-              style: const TextStyle(color: Colors.grey, fontSize: 11),
+              style: TextStyle(color: mutedColor(context), fontSize: 11),
             ),
             if (s.scanCdn != 'Cloudflare')
               Padding(
@@ -5574,7 +6189,7 @@ class _ToolsState extends State<ToolsPage> {
                     'Edge scan: resolves real edge hostnames on your network, probes their neighbourhood plus the published ranges, and keeps only IPs whose TLS certificate validates and that answer repeatedly. Use a found IP only with a config whose host is on the same CDN.',
                     'اسکن لبه: هاست‌های واقعی لبه را روی شبکه تو resolve می‌کند، همسایگی‌شان و رنج‌های منتشرشده را تست می‌کند و فقط آی‌پی‌هایی را نگه می‌دارد که گواهی TLSشان معتبر است و مکرر جواب می‌دهند. آی‌پی پیدا‌شده را فقط با کانفیگی استفاده کن که هاستش روی همان CDN است.',
                   ),
-                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                  style: TextStyle(color: mutedColor(context), fontSize: 11),
                 ),
               ),
             if (s.scanning) ...[
@@ -5737,7 +6352,7 @@ class _ToolsState extends State<ToolsPage> {
                               color:
                                   importedIpMs[ip] != null &&
                                       importedIpMs[ip]! < 0
-                                  ? Colors.redAccent
+                                  ? dangerColor(context)
                                   : null,
                             ),
                           ),
@@ -5778,7 +6393,7 @@ class _ToolsState extends State<ToolsPage> {
               ),
               subtitle: Text(
                 s.t('cat_hosts_d'),
-                style: const TextStyle(color: Colors.grey, fontSize: 12),
+                style: TextStyle(color: mutedColor(context), fontSize: 12),
               ),
               initiallyExpanded: hostsExpanded,
               onExpansionChanged: (v) => hostsExpanded = v,
@@ -5790,8 +6405,8 @@ class _ToolsState extends State<ToolsPage> {
                     children: [
                       Text(
                         s.t('hostgrid_d'),
-                        style: const TextStyle(
-                          color: Colors.grey,
+                        style: TextStyle(
+                          color: mutedColor(context),
                           fontSize: 12,
                         ),
                       ),
@@ -5877,10 +6492,10 @@ class _ToolsState extends State<ToolsPage> {
                                                 : Icons.check_circle),
                                       size: 14,
                                       color: s.hostMs[h] == null
-                                          ? Colors.grey
+                                          ? mutedColor(context)
                                           : (s.hostMs[h]! < 0
-                                                ? Colors.redAccent
-                                                : const Color(0xFF2BD67B)),
+                                                ? dangerColor(context)
+                                                : connectedGreenColor(context)),
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
@@ -6104,7 +6719,10 @@ class _ToolsState extends State<ToolsPage> {
                     ),
                     Text(
                       desc,
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 12,
+                      ),
                     ),
                   ],
                 ),
@@ -6128,7 +6746,7 @@ class _ToolsState extends State<ToolsPage> {
           style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
         ),
         const SizedBox(height: 2),
-        Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        Text(desc, style: TextStyle(color: mutedColor(context), fontSize: 12)),
       ],
     ),
   );
@@ -6174,7 +6792,7 @@ class _ToolsState extends State<ToolsPage> {
                   desc,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  style: TextStyle(color: mutedColor(context), fontSize: 12),
                 ),
               ],
             ),
@@ -6249,7 +6867,7 @@ class _AppsState extends State<AppsPage> {
                   Icon(
                     ic,
                     size: 20,
-                    color: s.appMode == m ? accent : Colors.grey,
+                    color: s.appMode == m ? accent : mutedColor(context),
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -6258,7 +6876,7 @@ class _AppsState extends State<AppsPage> {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      color: s.appMode == m ? accent : Colors.grey,
+                      color: s.appMode == m ? accent : mutedColor(context),
                     ),
                   ),
                 ],
@@ -6352,7 +6970,7 @@ class _AppsState extends State<AppsPage> {
                     ? Center(
                         child: Text(
                           s.t('empty'),
-                          style: const TextStyle(color: Colors.grey),
+                          style: TextStyle(color: mutedColor(context)),
                         ),
                       )
                     : ListView.builder(
@@ -6517,9 +7135,15 @@ class _SettingsState extends State<SettingsPage> {
     bool expanded = false,
   }) {
     if (!_matches('$title $desc $keywords')) return const SizedBox.shrink();
+    final iconColor = readableAccent(context, color);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      // Side included: overriding the theme shape without it
+      // dropped the card border entirely (invisible in light).
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: cardBorderColor(context)),
+      ),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         key: ValueKey('settings-$id-${_query.isEmpty ? 'browse' : 'search'}'),
@@ -6530,10 +7154,10 @@ class _SettingsState extends State<SettingsPage> {
           width: 42,
           height: 42,
           decoration: BoxDecoration(
-            color: color.withOpacity(.16),
+            color: iconColor.withOpacity(.16),
             borderRadius: BorderRadius.circular(13),
           ),
-          child: Icon(icon, color: color),
+          child: Icon(icon, color: iconColor),
         ),
         title: Text(
           title,
@@ -6541,8 +7165,8 @@ class _SettingsState extends State<SettingsPage> {
         ),
         subtitle: Text(
           desc,
-          style: const TextStyle(
-            color: Colors.grey,
+          style: TextStyle(
+            color: mutedColor(context),
             fontSize: 12,
             height: 1.35,
           ),
@@ -6565,7 +7189,7 @@ class _SettingsState extends State<SettingsPage> {
     title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
     subtitle: Text(
       desc,
-      style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35),
+      style: TextStyle(color: mutedColor(context), fontSize: 12, height: 1.35),
     ),
     value: value,
     onChanged: _busy && connection
@@ -6588,7 +7212,7 @@ class _SettingsState extends State<SettingsPage> {
     title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
     subtitle: Text(
       subtitle,
-      style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35),
+      style: TextStyle(color: mutedColor(context), fontSize: 12, height: 1.35),
     ),
     trailing: trailing ?? const Icon(Icons.chevron_right),
     onTap: onTap,
@@ -6667,8 +7291,8 @@ class _SettingsState extends State<SettingsPage> {
         if (desc != null)
           Text(
             desc,
-            style: const TextStyle(
-              color: Colors.grey,
+            style: TextStyle(
+              color: mutedColor(context),
               fontSize: 12,
               height: 1.35,
             ),
@@ -6901,6 +7525,13 @@ class _SettingsState extends State<SettingsPage> {
             connection: true,
             onChanged: (v) => s.autoFailover = v,
           ),
+          _switch(
+            icon: Icons.notifications_active_outlined,
+            title: s.t('notiftraffic'),
+            desc: s.t('notiftrafficdesc'),
+            value: s.notifTraffic,
+            onChanged: (v) => s.setNotifTraffic(v),
+          ),
         ],
       ),
       _section(
@@ -6934,8 +7565,7 @@ class _SettingsState extends State<SettingsPage> {
               if (s.extra.customDns.isNotEmpty)
                 (
                   value: 'custom',
-                  label:
-                      '${_tr2(s, 'Custom', 'سفارشی')} ${s.extra.customDns}',
+                  label: '${_tr2(s, 'Custom', 'سفارشی')} ${s.extra.customDns}',
                   icon: Icons.dns_outlined,
                 ),
             ],
@@ -7223,8 +7853,8 @@ class _SettingsState extends State<SettingsPage> {
             ),
             subtitle: Text(
               '${s.t('warp')}: ${s.warpAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}\nMASQUE: ${s.masqueAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}\n${s.t('warp_key_h')}',
-              style: const TextStyle(
-                color: Colors.grey,
+              style: TextStyle(
+                color: mutedColor(context),
                 fontSize: 12,
                 height: 1.4,
               ),
@@ -7459,8 +8089,8 @@ class _SettingsState extends State<SettingsPage> {
         children: [
           Text(
             s.t('cat_backup_d'),
-            style: const TextStyle(
-              color: Colors.grey,
+            style: TextStyle(
+              color: mutedColor(context),
               fontSize: 12,
               height: 1.4,
             ),
@@ -7469,16 +8099,16 @@ class _SettingsState extends State<SettingsPage> {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Colors.orangeAccent.withOpacity(.12),
+              color: warningColor(context).withOpacity(.12),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.orangeAccent.withOpacity(.45)),
+              border: Border.all(color: warningColor(context).withOpacity(.45)),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
+                Icon(
                   Icons.warning_amber_outlined,
-                  color: Colors.orangeAccent,
+                  color: warningColor(context),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -7593,18 +8223,18 @@ class _SettingsState extends State<SettingsPage> {
           const Divider(height: 28),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.restart_alt, color: Colors.redAccent),
+            leading: Icon(Icons.restart_alt, color: dangerColor(context)),
             title: Text(
               s.t('reset'),
-              style: const TextStyle(
-                color: Colors.redAccent,
+              style: TextStyle(
+                color: dangerColor(context),
                 fontWeight: FontWeight.w800,
               ),
             ),
             subtitle: Text(
               s.t('data_reset_d'),
-              style: const TextStyle(
-                color: Colors.grey,
+              style: TextStyle(
+                color: mutedColor(context),
                 fontSize: 12,
                 height: 1.35,
               ),
@@ -7663,7 +8293,7 @@ class _SettingsState extends State<SettingsPage> {
             contentPadding: EdgeInsets.zero,
             leading: Icon(
               Icons.system_update_outlined,
-              color: s.updateAvailable ? Colors.redAccent : null,
+              color: s.updateAvailable ? dangerColor(context) : null,
             ),
             title: Text(
               s.t('update'),
@@ -7671,7 +8301,7 @@ class _SettingsState extends State<SettingsPage> {
             ),
             subtitle: Text(
               '${s.t('version')} $kAppVersion${s.latestTag.isEmpty ? '' : ' · ${s.t('latestversion')} ${s.latestTag}'}',
-              style: const TextStyle(color: Colors.grey, fontSize: 12),
+              style: TextStyle(color: mutedColor(context), fontSize: 12),
             ),
             trailing: _updateBusy
                 ? const SizedBox(
@@ -7683,7 +8313,7 @@ class _SettingsState extends State<SettingsPage> {
                     s.updateAvailable
                         ? Icons.new_releases_outlined
                         : Icons.chevron_right,
-                    color: s.updateAvailable ? Colors.redAccent : null,
+                    color: s.updateAvailable ? dangerColor(context) : null,
                   ),
             onTap: _updateBusy
                 ? null
@@ -7710,9 +8340,9 @@ class _SettingsState extends State<SettingsPage> {
           if (s.updateAvailable)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(
+              leading: Icon(
                 Icons.download_outlined,
-                color: Colors.redAccent,
+                color: dangerColor(context),
               ),
               title: Text(
                 s.updateProgress >= 0
@@ -7724,7 +8354,10 @@ class _SettingsState extends State<SettingsPage> {
                   ? LinearProgressIndicator(value: s.updateProgress)
                   : Text(
                       s.latestTag,
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 12,
+                      ),
                     ),
               onTap: s.updateProgress >= 0
                   ? null
@@ -7790,8 +8423,8 @@ class _SettingsState extends State<SettingsPage> {
                         ),
                         Text(
                           s.t('set_sub'),
-                          style: const TextStyle(
-                            color: Colors.grey,
+                          style: TextStyle(
+                            color: mutedColor(context),
                             fontSize: 12,
                             height: 1.4,
                           ),
@@ -7827,10 +8460,10 @@ class _SettingsState extends State<SettingsPage> {
                   ),
                   if (s.updateAvailable)
                     Chip(
-                      avatar: const Icon(
+                      avatar: Icon(
                         Icons.new_releases_outlined,
                         size: 16,
-                        color: Colors.redAccent,
+                        color: dangerColor(context),
                       ),
                       label: Text(s.latestTag),
                     ),
@@ -7865,16 +8498,13 @@ class _SettingsState extends State<SettingsPage> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.orangeAccent.withOpacity(.13),
+              color: warningColor(context).withOpacity(.13),
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.orangeAccent.withOpacity(.5)),
+              border: Border.all(color: warningColor(context).withOpacity(.5)),
             ),
             child: Row(
               children: [
-                const Icon(
-                  Icons.sync_problem_outlined,
-                  color: Colors.orangeAccent,
-                ),
+                Icon(Icons.sync_problem_outlined, color: warningColor(context)),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -7898,7 +8528,7 @@ class _SettingsState extends State<SettingsPage> {
             child: Text(
               s.t('set_no_results'),
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.grey),
+              style: TextStyle(color: mutedColor(context)),
             ),
           )
         else
@@ -7912,6 +8542,35 @@ class _SettingsState extends State<SettingsPage> {
 /// provider updates, sharing — the things a user actually needs
 /// to see. Everything else (per-server probes, cache notes,
 /// core state dumps) lives behind the bug toggle.
+/// Log tint class: 'fail' (red), 'conn' (green) or 'neutral'.
+/// A real-delay timeout/cancel is NOT a failure — the result is
+/// unknown, the config was not marked failed — so those lines
+/// stay neutral even though they contain the word "failed"
+/// ("unknown, not marked failed", "Real test cancelled: …
+/// failed traffic"). Pure, so it is unit-tested directly.
+String logTintKind(String msg) {
+  final low = msg.toLowerCase();
+  // Exact real-delay lines first: classifyLog's neutral list
+  // has 'unknown, not failed' but the store logs 'unknown, not
+  // marked failed', and its error list would catch 'timed out'.
+  final neutral =
+      low.contains('unknown, not marked failed') ||
+      low.contains('unknown not failed') ||
+      low.contains('not marked failed') ||
+      low.contains('delay test timed out') ||
+      (low.contains('real test') &&
+          (low.contains('cancelled') ||
+              low.contains('canceled') ||
+              low.contains('timed out') ||
+              low.contains('timeout')));
+  if (neutral) return 'neutral';
+  return switch (classifyLog(msg)) {
+    LogKind.error => 'fail',
+    LogKind.success => 'conn',
+    LogKind.neutral => 'neutral',
+  };
+}
+
 bool _isVitalLog(String line) {
   final low = line.toLowerCase();
   // Raw core state transitions are noise in the vital view ("Core
@@ -7972,7 +8631,9 @@ class _LogsState extends State<LogsPage> {
     return ListenableBuilder(
       listenable: s,
       builder: (ctx, _) {
-        final lines = detailed ? s.logs : s.logs.where(_isVitalLog).toList();
+        final lines = detailed
+            ? s.logs
+            : s.logs.where((l) => _isVitalLog(l) && !isNoiseLog(l)).toList();
         return Scaffold(
           appBar: AppBar(
             title: Text(s.t('logs')),
@@ -8034,7 +8695,7 @@ class _LogsState extends State<LogsPage> {
                     child: Text(
                       detailed ? s.t('nologs') : s.t('logvitalempty'),
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.grey),
+                      style: TextStyle(color: mutedColor(context)),
                     ),
                   ),
                 )
@@ -8048,17 +8709,10 @@ class _LogsState extends State<LogsPage> {
                         .firstMatch(line);
                     final time = m?.group(1) ?? '';
                     final msg = m?.group(2) ?? line;
-                    final low = msg.toLowerCase();
-                    final isFail =
-                        (low.contains('failed') || low.contains('error')) &&
-                        !low.contains('kept last known');
-                    final isConn =
-                        !isFail &&
-                        low.contains('connected') &&
-                        !low.contains('disconnected');
-                    final tint = isFail
-                        ? Colors.redAccent
-                        : (isConn ? Colors.greenAccent : null);
+                    final kind = logTintKind(msg);
+                    final tint = kind == 'fail'
+                        ? dangerColor(context)
+                        : (kind == 'conn' ? successColor(context) : null);
                     // v1.0.7: tapping a log box opens the AI chat with
                     // exactly that line attached, and the AI starts
                     // explaining it in plain language right away.
@@ -8082,7 +8736,7 @@ class _LogsState extends State<LogsPage> {
                           vertical: 8,
                         ),
                         decoration: BoxDecoration(
-                          border: Border.all(color: Colors.grey),
+                          border: Border.all(color: mutedColor(context)),
                           borderRadius: BorderRadius.circular(8),
                           color: tint?.withOpacity(0.10),
                         ),
@@ -8092,10 +8746,10 @@ class _LogsState extends State<LogsPage> {
                             if (time.isNotEmpty) ...[
                               Text(
                                 time,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontFamily: 'monospace',
                                   fontSize: 11,
-                                  color: Colors.grey,
+                                  color: mutedColor(context),
                                 ),
                               ),
                               const SizedBox(width: 10),

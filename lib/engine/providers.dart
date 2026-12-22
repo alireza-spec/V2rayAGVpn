@@ -278,25 +278,32 @@ String _stripLinkWrapping(String s) {
   return out;
 }
 
-/// One status line per per-provider secret, for the app's Logs screen.
-/// Names and counts only: secret VALUES are never logged. Lets the user
-/// see at a glance whether a secret was picked up or silently ignored.
+/// ONE summary line for all per-provider secrets, for the Logs
+/// screen. Names and counts only: secret VALUES are never logged.
+/// (Was one line per secret — seven lines of startup spam.)
 List<String> providerSecretDiagnostics() {
-  String describe(String secretName, String b64, String fallbackId, String fallbackName) {
-    if (b64.isEmpty) return 'Provider secret $secretName: not set';
+  ({String name, String state, int sources}) describe(
+    String secretName,
+    String b64,
+    String fallbackId,
+    String fallbackName,
+  ) {
+    if (b64.isEmpty) return (name: secretName, state: 'not set', sources: 0);
     ProviderDef? p;
     try {
-      p = _parseSingleProviderSecret(utf8.decode(base64Decode(b64)), fallbackId, fallbackName);
+      p = _parseSingleProviderSecret(
+        utf8.decode(base64Decode(b64)),
+        fallbackId,
+        fallbackName,
+      );
     } catch (_) {
       p = null;
     }
-    final dead = countDeadSourcesInText(utf8.decode(base64Decode(b64)));
-    final skipped = dead > 0 ? '; skipped $dead dead api.jetnox.co sources' : '';
-    if (p == null) return 'Provider secret $secretName: using built-in sources$skipped';
-    return 'Provider secret $secretName: ok (id=${p.id}, ${p.sources.length} sources)$skipped';
+    if (p == null) return (name: secretName, state: 'built-in', sources: 0);
+    return (name: secretName, state: 'ok', sources: p.sources.length);
   }
 
-  return [
+  final rows = [
     describe('PROVIDER_FAST', const String.fromEnvironment('PROVIDER_FAST_B64'), 'fast', 'Fast'),
     describe('PROVIDER_UPDATE', const String.fromEnvironment('PROVIDER_UPDATE_B64'), 'update', 'Update'),
     describe('PROVIDER_V2RAYAG', const String.fromEnvironment('PROVIDER_V2RAYAG_B64'), 'v2rayag', 'V2rayAG Exclusive'),
@@ -304,6 +311,15 @@ List<String> providerSecretDiagnostics() {
     describe('PROVIDER_HIDDIFY', const String.fromEnvironment('PROVIDER_HIDDIFY_B64'), 'hiddify', 'Hiddify'),
     describe('PROVIDER_AI', const String.fromEnvironment('PROVIDER_AI_B64'), 'ai', 'AI'),
     describe('PROVIDER_UNLIMITED', const String.fromEnvironment('PROVIDER_UNLIMITED_B64'), 'unlimited', 'Unlimited'),
+  ];
+  final ok = rows.where((r) => r.state == 'ok').toList();
+  final builtIn = rows.where((r) => r.state == 'built-in').length;
+  final notSet = rows.where((r) => r.state == 'not set').length;
+  final okPart = ok.isEmpty
+      ? 'none from secrets'
+      : ok.map((r) => '${r.name} ${r.sources} sources').join(', ');
+  return [
+    'Provider secrets: $okPart; $builtIn built-in, $notSet not set',
   ];
 }
 

@@ -1,7 +1,13 @@
 package com.v2rayag.v2rayag
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -47,6 +53,16 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "v2rayag/native").setMethodCallHandler { call, result ->
             when (call.method) {
                 "vpnActive" -> result.success(vpnActive())
+                "trafficNotification" -> result.success(
+                    trafficNotification(
+                        call.argument<String>("title") ?: "V2rayAG",
+                        call.argument<String>("text") ?: ""
+                    )
+                )
+                "cancelTrafficNotification" -> {
+                    trafficNotificationManager().cancel(TRAFFIC_NOTIFICATION_ID)
+                    result.success(true)
+                }
                 "bytes" -> {
                     val uid = Process.myUid()
                     result.success(listOf(TrafficStats.getUidRxBytes(uid), TrafficStats.getUidTxBytes(uid)))
@@ -122,6 +138,64 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun trafficNotificationManager(): NotificationManager =
+        getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    /**
+     * Ongoing live-traffic notification, updated about once a
+     * second from Dart while connected. It is deliberately a
+     * separate notification (own channel + id) from the
+     * flutter_vless foreground-service notification, which the
+     * plugin owns and which carries the Disconnect button.
+     * Returns false when notifications are not permitted.
+     */
+    private fun trafficNotification(title: String, text: String): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        val nm = trafficNotificationManager()
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    TRAFFIC_CHANNEL_ID,
+                    "Live traffic",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Download/upload speed and session total while connected"
+                    setShowBadge(false)
+                }
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            ),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, TRAFFIC_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_v2rayag)
+            .setContentTitle(title)
+            .setContentText(text.lineSequence().firstOrNull() ?: text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(open)
+            .build()
+        nm.notify(TRAFFIC_NOTIFICATION_ID, n)
+        return true
+    }
+
+    companion object {
+        private const val TRAFFIC_CHANNEL_ID = "v2rayag_traffic"
+        private const val TRAFFIC_NOTIFICATION_ID = 741001
     }
 
     /** True when Android itself reports an active VPN network. */

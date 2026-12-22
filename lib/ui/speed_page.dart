@@ -8,6 +8,7 @@ import '../app/store.dart';
 import '../engine/pool_engine.dart';
 import '../engine/psiphon_engine.dart';
 import '../engine/speed_test.dart';
+import 'theme_colors.dart';
 
 /// Live speed-test screen, modelled on the familiar speedtest.net gauge:
 /// a large circular gauge with a needle, live ping/download/upload
@@ -25,8 +26,12 @@ class SpeedTestPage extends StatefulWidget {
   State<SpeedTestPage> createState() => _SpeedTestState();
 }
 
-class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStateMixin {
-  late final AnimationController _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
+class _SpeedTestState extends State<SpeedTestPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1600),
+  )..repeat();
   SpeedResult? _result;
   String _stage = '';
   String _error = '';
@@ -40,12 +45,15 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
   int _totalBytes = 0;
   String _stageDetail = '';
 
-  bool get _connected => widget.s.engine.state.phase == Phase.connected || widget.s.psiphon.state.phase == PsiphonPhase.connected;
+  bool get _connected =>
+      widget.s.engine.state.phase == Phase.connected ||
+      widget.s.psiphon.state.phase == PsiphonPhase.connected;
   bool get _viaTunnel => widget.s.psiphon.state.phase == PsiphonPhase.connected
       ? (widget.s.psiphon.state.httpPort ?? 0) > 0
       : widget.s.engine.hasLocalProxy;
   String get _modeLabel {
-    if (widget.s.psiphon.state.phase == PsiphonPhase.connected) return 'Psiphon';
+    if (widget.s.psiphon.state.phase == PsiphonPhase.connected)
+      return 'Psiphon';
     return widget.s.mode;
   }
 
@@ -80,10 +88,10 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
       _stageDetail = stage == 'ping'
           ? widget.s.t('spd_measuring_ping')
           : stage == 'download'
-              ? widget.s.t('spd_measuring_download')
-              : stage == 'upload'
-                  ? widget.s.t('spd_measuring_upload')
-                  : stage;
+          ? widget.s.t('spd_measuring_download')
+          : stage == 'upload'
+          ? widget.s.t('spd_measuring_upload')
+          : stage;
     });
   }
 
@@ -107,7 +115,8 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
           if (_liveMbps * 1.25 > _gaugeMax) _gaugeMax = _liveMbps * 1.25;
         }
         final pct = total > 0 ? (done * 100 ~/ total) : 0;
-        _stageDetail = '${widget.s.t(stage == 'download' ? 'down' : 'up')} $pct%  ·  ${(done / 1048576).toStringAsFixed(1)} MB';
+        _stageDetail =
+            '${widget.s.t(stage == 'download' ? 'down' : 'up')} $pct%  ·  ${(done / 1048576).toStringAsFixed(1)} MB';
       }
     });
   }
@@ -142,7 +151,11 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
           onProgress: _onProgress,
         );
       } else {
-        r = await widget.s.engine.speedTestDetailed(onStage: _onStage, onProgress: _onProgress, isCancelled: () => _cancel);
+        r = await widget.s.engine.speedTestDetailed(
+          onStage: _onStage,
+          onProgress: _onProgress,
+          isCancelled: () => _cancel,
+        );
       }
     } catch (_) {
       if (!mounted) return;
@@ -160,23 +173,37 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
       } else {
         _result = r;
         _liveMbps = r.downloadMbps ?? 0;
-        if (_liveMbps > 0 && _liveMbps * 1.25 > _gaugeMax) _gaugeMax = _liveMbps * 1.25;
+        if (_liveMbps > 0 && _liveMbps * 1.25 > _gaugeMax)
+          _gaugeMax = _liveMbps * 1.25;
         widget.s.addSpeedResult(r, _modeLabel);
       }
     });
   }
 
   Widget _metric(String label, String value) => Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(color: Theme.of(context).cardColor, borderRadius: BorderRadius.circular(14)),
-          child: Column(children: [
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16), maxLines: 1, overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 4),
-            Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-          ]),
-        ),
-      );
+    child: Container(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            style: TextStyle(color: mutedColor(context), fontSize: 12),
+          ),
+        ],
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -186,138 +213,313 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
     final gaugeMax = math.max(math.max(_gaugeMax, gaugeValue * 1.25), 10.0);
     return Scaffold(
       appBar: AppBar(title: Text(widget.s.t('speedtest'))),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        if (!_connected)
-          Card(child: Padding(padding: const EdgeInsets.all(16), child: Text(widget.s.t('speedneedconn'), textAlign: TextAlign.center))),
-        // v10.1.12: honest path label. In VPN mode the app
-        // bypasses its own tunnel and has no local proxy, so
-        // this measures the bare network — never label that
-        // "via tunnel".
-        Text('speed.cloudflare.com  ·  ${!_connected ? widget.s.t('spd_not_connected') : _viaTunnel ? '${widget.s.t('spd_via_tunnel')} (${_modeDisplay(_modeLabel)})' : widget.s.t('spd_bare_network')}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-        const SizedBox(height: 8),
-        Center(
-          child: SizedBox(
-            width: 280,
-            height: 280,
-            child: TweenAnimationBuilder<double>(
-              // Animate the needle between samples instead of teleporting
-              // it: the gauge glides up and down as the speed changes.
-              duration: const Duration(milliseconds: 300),
-              tween: Tween<double>(begin: 0, end: gaugeValue),
-              builder: (context, animatedValue, _) => CustomPaint(
-                painter: _GaugePainter(animatedValue, gaugeMax, accent, _running ? _anim.value : 0),
-              child: Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(_running ? _stageDetail : (r == null ? widget.s.t('speedtest') : widget.s.t('spd_done')), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 13)),
-                  const SizedBox(height: 6),
-                  Text(gaugeValue > 0 ? gaugeValue.toStringAsFixed(1) : '-', style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w300)),
-                  Text(widget.s.t('spd_mbps_download'), style: const TextStyle(color: Colors.grey)),
-                  if (_running) ...[
-                    const SizedBox(height: 10),
-                    const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2)),
-                  ],
-                  if (r != null && r.pingMs != null) ...[
-                    const SizedBox(height: 6),
-                    Text('${widget.s.t('ping')} ${r.pingMs} ms', style: const TextStyle(fontWeight: FontWeight.w700)),
-                  ],
-                ]),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (!_connected)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  widget.s.t('speedneedconn'),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          // v10.1.12: honest path label. In VPN mode the app
+          // bypasses its own tunnel and has no local proxy, so
+          // this measures the bare network — never label that
+          // "via tunnel".
+          Text(
+            'speed.cloudflare.com  ·  ${!_connected
+                ? widget.s.t('spd_not_connected')
+                : _viaTunnel
+                ? '${widget.s.t('spd_via_tunnel')} (${_modeDisplay(_modeLabel)})'
+                : widget.s.t('spd_bare_network')}',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: mutedColor(context), fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          Center(
+            child: SizedBox(
+              width: 280,
+              height: 280,
+              child: TweenAnimationBuilder<double>(
+                // Animate the needle between samples instead of teleporting
+                // it: the gauge glides up and down as the speed changes.
+                duration: const Duration(milliseconds: 300),
+                tween: Tween<double>(begin: 0, end: gaugeValue),
+                builder: (context, animatedValue, _) => CustomPaint(
+                  painter: _GaugePainter(
+                    animatedValue,
+                    gaugeMax,
+                    accent,
+                    _running ? _anim.value : 0,
+                    mutedColor(context),
+                  ),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _running
+                              ? _stageDetail
+                              : (r == null
+                                    ? widget.s.t('speedtest')
+                                    : widget.s.t('spd_done')),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: mutedColor(context),
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          gaugeValue > 0 ? gaugeValue.toStringAsFixed(1) : '-',
+                          style: const TextStyle(
+                            fontSize: 48,
+                            fontWeight: FontWeight.w300,
+                          ),
+                        ),
+                        Text(
+                          widget.s.t('spd_mbps_download'),
+                          style: TextStyle(color: mutedColor(context)),
+                        ),
+                        if (_running) ...[
+                          const SizedBox(height: 10),
+                          const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ],
+                        if (r != null && r.pingMs != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            '${widget.s.t('ping')} ${r.pingMs} ms',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-        ),
-        const SizedBox(height: 8),
-        if (_running && _stage != 'ping')
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(value: _totalBytes > 0 ? (_doneBytes / _totalBytes).clamp(0.0, 1.0) : null, minHeight: 6),
-          ),
-        if (_running && _stage == 'ping')
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(value: _pingTotal > 0 ? (_pingDone / _pingTotal).clamp(0.0, 1.0) : null, minHeight: 6),
-          ),
-        if (_error.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent))),
-        const SizedBox(height: 12),
-        Row(children: [
-          _metric(widget.s.t('ping'), r == null ? (_running ? '…' : '-') : (r.pingMs == null ? '-' : '${r.pingMs} ms')),
-          const SizedBox(width: 8),
-          _metric(widget.s.t('down'), r == null ? (_running ? '…' : '-') : (r.downloadMbps == null ? '-' : '${r.downloadMbps!.toStringAsFixed(1)} Mbps')),
-          const SizedBox(width: 8),
-          _metric(widget.s.t('up'), r == null ? (_running ? '…' : '-') : (r.uploadMbps == null ? widget.s.t('spd_na') : '${r.uploadMbps!.toStringAsFixed(1)} Mbps')),
-        ]),
-        if (r != null) ...[
+          const SizedBox(height: 8),
+          if (_running && _stage != 'ping')
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(
+                value: _totalBytes > 0
+                    ? (_doneBytes / _totalBytes).clamp(0.0, 1.0)
+                    : null,
+                minHeight: 6,
+              ),
+            ),
+          if (_running && _stage == 'ping')
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(
+                value: _pingTotal > 0
+                    ? (_pingDone / _pingTotal).clamp(0.0, 1.0)
+                    : null,
+                minHeight: 6,
+              ),
+            ),
+          if (_error.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _error,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: dangerColor(context)),
+              ),
+            ),
           const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(children: [
-                _infoRow(widget.s.t('spd_jitter'), r.jitterMs == null ? '-' : '${r.jitterMs} ms'),
-                _infoRow(widget.s.t('spd_failed_probes'), '${r.failedProbes} / 5'),
-                _infoRow(widget.s.t('spd_duration'), '${r.durationSec.toStringAsFixed(1)} s'),
-                _infoRow(widget.s.t('spd_mode'), _modeDisplay(_modeLabel)),
-                // Engine-provided error detail stays as reported;
-                // only the local fallback is localised.
-                if (r.downloadMbps == null) Text(r.downloadError ?? widget.s.t('spd_dl_unfinished'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                if (r.uploadMbps == null) Text(r.uploadError ?? widget.s.t('spd_ul_unavailable'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                Text(widget.s.t('spd_packet_loss'), style: const TextStyle(color: Colors.grey, fontSize: 11)),
-              ]),
-            ),
+          Row(
+            children: [
+              _metric(
+                widget.s.t('ping'),
+                r == null
+                    ? (_running ? '…' : '-')
+                    : (r.pingMs == null ? '-' : '${r.pingMs} ms'),
+              ),
+              const SizedBox(width: 8),
+              _metric(
+                widget.s.t('down'),
+                r == null
+                    ? (_running ? '…' : '-')
+                    : (r.downloadMbps == null
+                          ? '-'
+                          : '${r.downloadMbps!.toStringAsFixed(1)} Mbps'),
+              ),
+              const SizedBox(width: 8),
+              _metric(
+                widget.s.t('up'),
+                r == null
+                    ? (_running ? '…' : '-')
+                    : (r.uploadMbps == null
+                          ? widget.s.t('spd_na')
+                          : '${r.uploadMbps!.toStringAsFixed(1)} Mbps'),
+              ),
+            ],
           ),
-          if (r.downloadSamples.isNotEmpty) ...[
+          if (r != null) ...[
             const SizedBox(height: 12),
-            SizedBox(height: 120, child: CustomPaint(painter: _GraphPainter(r.downloadSamples, accent))),
-            Text(widget.s.t('spd_graph'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _infoRow(
+                      widget.s.t('spd_jitter'),
+                      r.jitterMs == null ? '-' : '${r.jitterMs} ms',
+                    ),
+                    _infoRow(
+                      widget.s.t('spd_failed_probes'),
+                      '${r.failedProbes} / 5',
+                    ),
+                    _infoRow(
+                      widget.s.t('spd_duration'),
+                      '${r.durationSec.toStringAsFixed(1)} s',
+                    ),
+                    _infoRow(widget.s.t('spd_mode'), _modeDisplay(_modeLabel)),
+                    // Engine-provided error detail stays as reported;
+                    // only the local fallback is localised.
+                    if (r.downloadMbps == null)
+                      Text(
+                        r.downloadError ?? widget.s.t('spd_dl_unfinished'),
+                        style: TextStyle(
+                          color: mutedColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    if (r.uploadMbps == null)
+                      Text(
+                        r.uploadError ?? widget.s.t('spd_ul_unavailable'),
+                        style: TextStyle(
+                          color: mutedColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    Text(
+                      widget.s.t('spd_packet_loss'),
+                      style: TextStyle(
+                        color: mutedColor(context),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (r.downloadSamples.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                height: 120,
+                child: CustomPaint(
+                  painter: _GraphPainter(r.downloadSamples, accent),
+                ),
+              ),
+              Text(
+                widget.s.t('spd_graph'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: mutedColor(context), fontSize: 12),
+              ),
+            ],
           ],
-        ],
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(
-            child: FilledButton.icon(
-              icon: Icon(_running ? Icons.cancel : Icons.play_arrow),
-              label: Text(_running ? widget.s.t('cancel') : widget.s.t('start')),
-              onPressed: _running
-                  ? () => setState(() => _cancel = true)
-                  : (_connected ? _start : null),
-            ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  icon: Icon(_running ? Icons.cancel : Icons.play_arrow),
+                  label: Text(
+                    _running ? widget.s.t('cancel') : widget.s.t('start'),
+                  ),
+                  onPressed: _running
+                      ? () => setState(() => _cancel = true)
+                      : (_connected ? _start : null),
+                ),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: Text(widget.s.t('retest')),
+                onPressed: (_running || !_connected) ? null : _start,
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          OutlinedButton.icon(icon: const Icon(Icons.refresh), label: Text(widget.s.t('retest')), onPressed: (_running || !_connected) ? null : _start),
-        ]),
-        const SizedBox(height: 20),
-        Row(children: [
-          Expanded(child: Text(widget.s.t('history'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16))),
-          if (widget.s.speedHistory.isNotEmpty) TextButton(onPressed: widget.s.clearSpeedHistory, child: Text(widget.s.t('deleteall'))),
-        ]),
-        if (widget.s.speedHistory.isEmpty)
-          Text(widget.s.t('spd_no_tests'), style: const TextStyle(color: Colors.grey))
-        else
-          for (final h in widget.s.speedHistory)
-            ListTile(
-              dense: true,
-              title: Text('${_modeDisplay('${h['mode']}')}  ·  ${h['download'] == null ? '-' : '${(h['download'] as num).toStringAsFixed(1)} Mbps'} ${widget.s.t('down')}  ·  ${h['upload'] == null ? widget.s.t('spd_na') : '${(h['upload'] as num).toStringAsFixed(1)} Mbps'} ${widget.s.t('up')}'),
-              subtitle: Text('${widget.s.t('ping')} ${h['ping'] ?? '-'} ms  ·  ${DateTime.fromMillisecondsSinceEpoch(h['at'] as int)}'),
-            ),
-      ]),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.s.t('history'),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+              if (widget.s.speedHistory.isNotEmpty)
+                TextButton(
+                  onPressed: widget.s.clearSpeedHistory,
+                  child: Text(widget.s.t('deleteall')),
+                ),
+            ],
+          ),
+          if (widget.s.speedHistory.isEmpty)
+            Text(
+              widget.s.t('spd_no_tests'),
+              style: TextStyle(color: mutedColor(context)),
+            )
+          else
+            for (final h in widget.s.speedHistory)
+              ListTile(
+                dense: true,
+                title: Text(
+                  '${_modeDisplay('${h['mode']}')}  ·  ${h['download'] == null ? '-' : '${(h['download'] as num).toStringAsFixed(1)} Mbps'} ${widget.s.t('down')}  ·  ${h['upload'] == null ? widget.s.t('spd_na') : '${(h['upload'] as num).toStringAsFixed(1)} Mbps'} ${widget.s.t('up')}',
+                ),
+                subtitle: Text(
+                  '${widget.s.t('ping')} ${h['ping'] ?? '-'} ms  ·  ${DateTime.fromMillisecondsSinceEpoch(h['at'] as int)}',
+                ),
+              ),
+        ],
+      ),
     );
   }
 }
 
-Widget _infoRow(String k, String v) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text(k, style: const TextStyle(color: Colors.grey)),
+Widget _infoRow(String k, String v) => Builder(
+  builder: (context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(k, style: TextStyle(color: mutedColor(context))),
         const SizedBox(width: 16),
-        Flexible(child: Text(v, textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.w700))),
-      ]),
-    );
+        Flexible(
+          child: Text(
+            v,
+            textAlign: TextAlign.end,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    ),
+  ),
+);
 
 class _GaugePainter extends CustomPainter {
-  _GaugePainter(this.value, this.max, this.color, this.pulse);
+  _GaugePainter(this.value, this.max, this.color, this.pulse, this.track);
   final double value;
   final double max;
   final Color color;
   final double pulse;
+  final Color track;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -326,24 +528,38 @@ class _GaugePainter extends CustomPainter {
     const start = math.pi * 0.75;
     const sweep = math.pi * 1.5;
     final bg = Paint()
-      ..color = Colors.grey.withOpacity(.25)
+      ..color = track.withOpacity(.25)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 14
       ..strokeCap = StrokeCap.round;
-    canvas.drawArc(Rect.fromCircle(center: center, radius: radius), start, sweep, false, bg);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      start,
+      sweep,
+      false,
+      bg,
+    );
     final frac = max > 0 ? (value / max).clamp(0.0, 1.0) : 0.0;
     final fg = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 14
       ..strokeCap = StrokeCap.round;
-    if (frac > 0) canvas.drawArc(Rect.fromCircle(center: center, radius: radius), start, sweep * frac, false, fg);
+    if (frac > 0)
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        start,
+        sweep * frac,
+        false,
+        fg,
+      );
     final angle = start + sweep * frac;
     final needlePaint = Paint()
       ..color = color.withOpacity(.9)
       ..strokeWidth = 3
       ..strokeCap = StrokeCap.round;
-    final tip = center + Offset(math.cos(angle), math.sin(angle)) * (radius - 18);
+    final tip =
+        center + Offset(math.cos(angle), math.sin(angle)) * (radius - 18);
     canvas.drawLine(center, tip, needlePaint);
     canvas.drawCircle(center, 6, Paint()..color = color);
     if (pulse != 0) {
@@ -356,7 +572,11 @@ class _GaugePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GaugePainter old) => old.value != value || old.pulse != pulse || old.max != max;
+  bool shouldRepaint(covariant _GaugePainter old) =>
+      old.value != value ||
+      old.pulse != pulse ||
+      old.max != max ||
+      old.track != track;
 }
 
 class _GraphPainter extends CustomPainter {
@@ -375,7 +595,8 @@ class _GraphPainter extends CustomPainter {
       ..style = PaintingStyle.stroke;
     final path = Path();
     for (var i = 0; i < samples.length; i++) {
-      final x = size.width * (samples.length == 1 ? 0.5 : i / (samples.length - 1));
+      final x =
+          size.width * (samples.length == 1 ? 0.5 : i / (samples.length - 1));
       final y = size.height - (samples[i] / maxV) * (size.height - 8) - 4;
       if (i == 0) {
         path.moveTo(x, y);
