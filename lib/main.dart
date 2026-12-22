@@ -42,7 +42,8 @@ Future<void> main() async {
   final s = Store(core, await loadPool());
   await s.load();
   await s.restoreSession();
-  s.initAllProviders().then((_) => s.prewarmBackground()); // background: update all, then pre-test best servers
+  s.prewarmBackground(); // immediate, on cached configs
+  s.initAllProviders().then((_) => s.prewarmBackground()); // again after refresh
   s.checkUpdateSilent(); // fire-and-forget: raises the red update badge when GitHub has a newer release
   s.log(s.pool.isEmpty ? 'Pool is EMPTY: the POOL_LIST secret was not included in this build' : 'Pool loaded: ${s.pool.length} subscriptions');
   runApp(V2rayAgApp(s));
