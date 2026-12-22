@@ -115,7 +115,8 @@ final List<ProviderDef> _fallbackProviders = [
     _src('https://yamyamproxyy.github.io/Yamyamproxy/data/sub.txt'),
     _src('https://raw.githubusercontent.com/Created-By/Telegram-Eag1e_YT/main/%40Eag1e_YT'),
     _src('https://sub.namazvpn.workers.dev'),
-    _src('https://bot.kahrobas.shop/sub.txt'),
+    // Stage 6: kahrobas lives only in Fast (first in order);
+    // listing it here too double-fetched and double-counted it.
     _src('https://gitverse.ru/api/repos/bikinitw22/apelsintel/raw/branch/main/alive_full.txt'),
   ]),
   const ProviderDef('v2rayag', 'V2rayAG Exclusive', true, 6, [
