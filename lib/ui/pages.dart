@@ -168,11 +168,39 @@ Future<String?> ask(BuildContext c, Store s, String title, {String initial = ''}
 class Shell extends StatelessWidget {
   const Shell(this.s, {super.key});
   final Store s;
+  static bool _onboardingShown = false;
+
+  void _maybeOnboard(BuildContext ctx) {
+    if (s.onboarded || _onboardingShown || s.myLinks.isNotEmpty || s.mySubs.isNotEmpty) return;
+    _onboardingShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!ctx.mounted) return;
+      showDialog<void>(
+        context: ctx,
+        builder: (dctx) => AlertDialog(
+          icon: const Icon(Icons.rocket_launch_outlined, size: 36),
+          title: Text(s.t('welcome')),
+          content: Text(s.t('welcome_d')),
+          actions: [
+            FilledButton(
+              onPressed: () {
+                s.onboarded = true;
+                s.save();
+                Navigator.pop(dctx);
+              },
+              child: Text(s.t('gotit')),
+            ),
+          ],
+        ),
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: s,
         builder: (ctx, _) {
+          _maybeOnboard(ctx);
           final pages = [HomePage(s), ServersPage(s), SubsPage(s), ToolsPage(s), SettingsPage(s)];
           const names = ['home', 'servers', 'subs', 'tools', 'settings'];
           const icons = [Icons.power_settings_new, Icons.dns_outlined, Icons.link, Icons.build_outlined, Icons.tune];
@@ -2004,9 +2032,26 @@ class _ServersState extends State<ServersPage> {
 
 Color barColor(double left) => left > .5 ? const Color(0xFF2BD67B) : (left > .2 ? Colors.amber : Colors.redAccent);
 
-class SubsPage extends StatelessWidget {
+class SubsPage extends StatefulWidget {
   const SubsPage(this.s, {super.key});
   final Store s;
+  @override
+  State<SubsPage> createState() => _SubsState();
+}
+
+class _SubsState extends State<SubsPage> {
+  String query = '';
+  Store get s => widget.s;
+
+  bool _subMatches(String u, String q) {
+    if (q.isEmpty) return true;
+    final host = (s.subNames[u] ?? Uri.tryParse(u)?.host ?? u).toLowerCase();
+    if (host.contains(q)) return true;
+    return (s.subLinks[u] ?? []).any((l) {
+      final inf = linkInfo(l);
+      return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q);
+    });
+  }
 
   Widget _bars(SubInfo? i, String u) {
     if (i == null) return const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator());
@@ -2049,6 +2094,13 @@ class SubsPage extends StatelessWidget {
               OutlinedButton.icon(icon: const Icon(Icons.refresh), label: Text(s.t('refresh')), onPressed: s.refreshSubs),
               OutlinedButton.icon(icon: const Icon(Icons.playlist_add), label: Text(s.t('createprofile')), onPressed: () => _createProfileDialog(ctx)),
             ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: TextField(
+              decoration: InputDecoration(hintText: s.t('searchsubs'), prefixIcon: const Icon(Icons.search, size: 18), isDense: true, border: const OutlineInputBorder()),
+              onChanged: (v) => setState(() => query = v),
+            ),
           ),
           // v10.1.9: bulk actions over every subscription, shown
           // only once at least one sub exists.
@@ -2101,7 +2153,7 @@ class SubsPage extends StatelessWidget {
               ]),
             ),
           if (s.mySubs.isEmpty) Padding(padding: const EdgeInsets.all(32), child: Text(s.t('empty'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))),
-          for (final u in s.mySubs) _sub(ctx, u),
+          for (final u in s.mySubs.where((u) => _subMatches(u, query.trim().toLowerCase()))) _sub(ctx, u),
           // v10.1.9: the "create profile from selected servers"
           // flow is removed (it never worked well). Existing
           // profiles stay usable and deletable; the section
@@ -2203,7 +2255,14 @@ class SubsPage extends StatelessWidget {
 
   Widget _sub(BuildContext ctx, String u) {
     final i = s.subInfo[u];
-    final links = s.subLinks[u] ?? [];
+    final q = query.trim().toLowerCase();
+    final allLinks = s.subLinks[u] ?? [];
+    final links = q.isEmpty
+        ? allLinks
+        : allLinks.where((l) {
+            final inf = linkInfo(l);
+            return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q) || (s.subNames[u] ?? '').toLowerCase().contains(q);
+          }).toList();
     final host = s.subNames[u] ?? Uri.tryParse(u)?.host ?? u;
     final used = s.activeSub == u && s.mode == 'personal';
     // v10.1.9: two compact rows instead of a wrapping pile.
@@ -2225,7 +2284,7 @@ class SubsPage extends StatelessWidget {
         child: ExpansionTile(
           tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
           leading: Icon(i != null && !i.usable ? Icons.error_outline : Icons.cloud_done_outlined, color: i != null && !i.usable ? Colors.redAccent : null),
-          title: Text('$host${used ? '   •   ${s.t('inuse')}' : ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
+          title: Text('$host • ${links.length}${used ? '   •   ${s.t('inuse')}' : ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: _bars(i, u),
           childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
           children: [
@@ -2526,13 +2585,14 @@ class _ToolsState extends State<ToolsPage> {
               },
             ),
             OutlinedButton.icon(icon: const Icon(Icons.copy, size: 18), label: Text(s.t('copytop')), onPressed: () => copyText(context, s, s.scanHits.take(20).map((h) => h.ip).join('\n'))),
+            OutlinedButton.icon(icon: const Icon(Icons.verified_outlined, size: 18), label: Text(s.validatingScan ? '...' : s.t('validate')), onPressed: s.validatingScan ? null : s.validateScanHits),
           ]),
         ),
       for (final h in s.scanHits.take(30))
         ListTile(
           dense: true,
           title: Text(h.ip, style: const TextStyle(fontWeight: FontWeight.w700)),
-          subtitle: Text('${h.cdn}${h.colo.isEmpty ? '' : ' ${h.colo}'}    ${h.ok}/${h.tries}${h.mbps == null ? '' : '    ${h.mbps!.toStringAsFixed(1)} Mbps'}'),
+          subtitle: Text('${h.cdn}${h.colo.isEmpty ? '' : ' ${h.colo}'}    ${h.ok}/${h.tries}${h.mbps == null ? '' : '    ${h.mbps!.toStringAsFixed(1)} Mbps'}${h.realMs == null ? '' : (h.realMs! > 0 ? '    real ${h.realMs} ms' : '    real: no traffic')}'),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
             Text('${h.ms} ms'),
             IconButton(
@@ -2857,6 +2917,8 @@ class _SettingsState extends State<SettingsPage> {
   late final _aiRemote = TextEditingController(text: s.aiRemoteUrl);
   late final _cfAccount = TextEditingController(text: s.cfAccountId);
   late final _cfKey = TextEditingController(text: s.cfApiKey);
+  late final _ech = TextEditingController(text: s.echConfig);
+  late final _ciphers = TextEditingController(text: s.cipherSuites);
 
   String _query = '';
   bool _dirtyConnection = false;
@@ -2866,7 +2928,7 @@ class _SettingsState extends State<SettingsPage> {
 
   @override
   void dispose() {
-    for (final c in [_search, _testUrl, _bypass, _cleanIp, _frontHost, _fragLen, _fragInt, _aiRemote, _cfAccount, _cfKey]) {
+    for (final c in [_search, _testUrl, _bypass, _cleanIp, _frontHost, _fragLen, _fragInt, _aiRemote, _cfAccount, _cfKey, _ech, _ciphers]) {
       c.dispose();
     }
     super.dispose();
@@ -3397,6 +3459,36 @@ class _SettingsState extends State<SettingsPage> {
         ],
       ),
       _section(
+        id: 'tls',
+        icon: Icons.lock_outline,
+        color: const Color(0xFFA58BFF),
+        title: 'ECH / TLS',
+        desc: s.t('ech_d'),
+        keywords: 'ech cipher suites tls encrypted client hello رمز',
+        children: [
+          _field(
+            controller: _ech,
+            label: s.t('ech'),
+            helper: s.t('ech_d'),
+            onApply: () {
+              s.echConfig = _ech.text.trim();
+              _changed(connection: true);
+              _toast(s.t('set_saved'));
+            },
+          ),
+          _field(
+            controller: _ciphers,
+            label: s.t('ciphers'),
+            helper: s.t('ciphers_d'),
+            onApply: () {
+              s.cipherSuites = _ciphers.text.trim();
+              _changed(connection: true);
+              _toast(s.t('set_saved'));
+            },
+          ),
+        ],
+      ),
+      _section(
         id: 'modes',
         icon: Icons.hub_outlined,
         color: const Color(0xFF3CC4BA),
@@ -3742,6 +3834,27 @@ class _SettingsState extends State<SettingsPage> {
                     _toast(r);
                   },
           ),
+          _nav(
+            icon: Icons.bug_report_outlined,
+            title: s.t('diag_export'),
+            subtitle: s.t('cat_about_d'),
+            trailing: const Icon(Icons.copy_outlined),
+            onTap: () => copyText(context, s, s.diagnosticsText()),
+          ),
+          _nav(
+            icon: Icons.battery_saver_outlined,
+            title: s.t('battery'),
+            subtitle: s.t('battery_d'),
+            onTap: () => Native.openBatterySettings(),
+          ),
+          if (s.updateAvailable)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.download_outlined, color: Colors.redAccent),
+              title: Text(s.updateProgress >= 0 ? '${s.t('downloading')} ${(s.updateProgress * 100).round()}%' : s.t('dlupdate'), style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: s.updateProgress >= 0 ? LinearProgressIndicator(value: s.updateProgress) : Text(s.latestTag, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              onTap: s.updateProgress >= 0 ? null : () async => _toast(await s.downloadUpdate()),
+            ),
           _nav(
             icon: Icons.send_outlined,
             title: s.t('telegram'),
