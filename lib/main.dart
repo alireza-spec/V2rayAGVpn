@@ -59,19 +59,55 @@ Future<void> main() async {
   }
 }
 
-class V2rayAgApp extends StatelessWidget {
+class V2rayAgApp extends StatefulWidget {
   const V2rayAgApp(this.s, {super.key});
   final Store s;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: s,
-        builder: (_, __) => MaterialApp(
-          title: 'V2rayAG',
-          debugShowCheckedModeBanner: false,
-          theme: s.themeData,
-          builder: (c, w) => Directionality(textDirection: s.fa ? TextDirection.rtl : TextDirection.ltr, child: w!),
-          home: Shell(s),
-        ),
+  State<V2rayAgApp> createState() => _V2rayAgAppState();
+}
+
+class _V2rayAgAppState extends State<V2rayAgApp> {
+  Store get s => widget.s;
+
+  // Stage 5: MaterialApp rebuilds only when what it reads
+  // changes (language/direction, theme, accent). Log lines, the
+  // busy pulse and Psiphon ticks notify the store constantly;
+  // they used to rebuild MaterialApp and the whole shell.
+  late String _lang = s.lang, _theme = s.theme;
+  late int _accent = s.accent;
+
+  // Identical instance: a theme/language rebuild propagates via
+  // inherited widgets without recreating the shell subtree.
+  late final _shell = Shell(s);
+
+  void _onStore() {
+    if (s.lang != _lang || s.theme != _theme || s.accent != _accent) {
+      _lang = s.lang;
+      _theme = s.theme;
+      _accent = s.accent;
+      if (mounted) setState(() {});
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    s.addListener(_onStore);
+  }
+
+  @override
+  void dispose() {
+    s.removeListener(_onStore);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'V2rayAG',
+        debugShowCheckedModeBanner: false,
+        theme: s.themeData,
+        builder: (c, w) => Directionality(textDirection: s.fa ? TextDirection.rtl : TextDirection.ltr, child: w!),
+        home: _shell,
       );
 }
