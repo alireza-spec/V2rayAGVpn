@@ -1,5 +1,11 @@
 # Changelog
 
+## v10.1.17
+
+- Config chaining (dialerProxy) with Tools UI, QR sharing, per-server speed test.
+- Real flags in lists, glass tool cards, Psiphon fixed ports/meek-first, WARP last-winner.
+- Persian AI disconnect/negation fixes, converter SNI/Host fix. 101 tests pass.
+
 All notable changes to V2rayAG are recorded here. Release notes for each
 version also live in `docs/releases/`.
 
