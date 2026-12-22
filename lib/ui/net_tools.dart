@@ -284,14 +284,17 @@ class _DnsTestState extends State<DnsTestPage> {
       testing = true;
       results.clear();
     });
-    await _runPool(entries, 13, (e) async {
-      final ms = await _dnsQuery(e.ip);
-      results[e.ip] = ms ?? -1;
-      _throttle.poke(() {
-        if (mounted) setState(() {});
+    try {
+      await _runPool(entries, 13, (e) async {
+        final ms = await _dnsQuery(e.ip);
+        results[e.ip] = ms ?? -1;
+        _throttle.poke(() {
+          if (mounted) setState(() {});
+        });
       });
-    });
-    if (mounted) setState(() => testing = false);
+    } finally {
+      if (mounted) setState(() => testing = false);
+    }
   }
 
   @override
@@ -618,13 +621,16 @@ class _DomainCheckState extends State<DomainCheckPage> {
       testing = true;
       results.clear();
     });
-    await _runPool(domains, 12, (d) async {
-      results[d] = await _checkDomain(d);
-      _throttle.poke(() {
-        if (mounted) setState(() {});
+    try {
+      await _runPool(domains, 12, (d) async {
+        results[d] = await _checkDomain(d);
+        _throttle.poke(() {
+          if (mounted) setState(() {});
+        });
       });
-    });
-    if (mounted) setState(() => testing = false);
+    } finally {
+      if (mounted) setState(() => testing = false);
+    }
   }
 
   @override
@@ -1162,21 +1168,32 @@ class _LeakState extends State<LeakTestPage> {
   Future<void> _fetchRealIp() async {
     if (fetching) return;
     setState(() => fetching = true);
+    try {
+      await _fetchRealIpRun();
+    } finally {
+      if (mounted) setState(() => fetching = false);
+    }
+  }
+
+  Future<void> _fetchRealIpRun() async {
     var ip = '';
     for (final url in [
       'https://ipwho.is/',
       'https://api.ipify.org?format=json',
     ]) {
-      final c = HttpClient();
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
       try {
-        final r = await (await c.getUrl(Uri.parse(url)))
-            .close()
-            .timeout(const Duration(seconds: 8));
-        final j = jsonDecode(await r.transform(utf8.decoder).join());
+        final res = await () async {
+          final r = await (await c.getUrl(Uri.parse(url))).close();
+          final body = await r.transform(utf8.decoder).join();
+          return (r.statusCode, jsonDecode(body));
+        }().timeout(const Duration(seconds: 8));
+        final r = res.$1;
+        final j = res.$2;
         // ipwho.is reports failure as HTTP 200 + success:false;
         // only a real ip field counts, anything else falls
         // through to the next endpoint instead of posing as data.
-        if (r.statusCode == 200 &&
+        if (r == 200 &&
             j is Map &&
             j['success'] != false &&
             '${j['ip'] ?? ''}'.isNotEmpty) {
@@ -1189,12 +1206,7 @@ class _LeakState extends State<LeakTestPage> {
         c.close(force: true);
       }
     }
-    if (mounted) {
-      setState(() {
-        realIp = ip;
-        fetching = false;
-      });
-    }
+    if (mounted) setState(() => realIp = ip);
   }
 
   @override
@@ -1411,26 +1423,29 @@ class _PortCheckState extends State<PortCheckPage> {
       busy = true;
       results.clear();
     });
-    await Future.wait(
-      ports.map((port) async {
-        final sw = Stopwatch()..start();
-        try {
-          final sock = await Socket.connect(
-            host,
-            port,
-            timeout: const Duration(seconds: 4),
-          );
-          sock.destroy();
-          results[port] = sw.elapsedMilliseconds;
-        } catch (_) {
-          results[port] = -1;
-        }
-        _throttle.poke(() {
-          if (mounted) setState(() {});
-        });
-      }),
-    );
-    if (mounted) setState(() => busy = false);
+    try {
+      await Future.wait(
+        ports.map((port) async {
+          final sw = Stopwatch()..start();
+          try {
+            final sock = await Socket.connect(
+              host,
+              port,
+              timeout: const Duration(seconds: 4),
+            );
+            sock.destroy();
+            results[port] = sw.elapsedMilliseconds;
+          } catch (_) {
+            results[port] = -1;
+          }
+          _throttle.poke(() {
+            if (mounted) setState(() {});
+          });
+        }),
+      );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
@@ -1608,13 +1623,15 @@ class _ChainState extends State<ChainPage> {
                   ? null
                   : () async {
                       setState(() => busy = true);
-                      final ok = await s.connectChain(entry!, exit!);
-                      if (mounted) {
-                        setState(() => busy = false);
-                        if (!ok && context.mounted)
+                      try {
+                        final ok = await s.connectChain(entry!, exit!);
+                        if (!ok && mounted && context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(content: Text(s.t('chain_bad'))),
                           );
+                        }
+                      } finally {
+                        if (mounted) setState(() => busy = false);
                       }
                     },
             ),

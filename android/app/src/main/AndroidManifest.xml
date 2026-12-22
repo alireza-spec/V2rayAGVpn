@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application
+        android:allowBackup="false"
         android:label="V2rayAG"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
@@ -51,6 +52,18 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/>
         </provider>
+        <!-- Notification/status-bar icon (antlered V). The
+             flutter_vless plugin resolves this drawable by name
+             at startVless time (APPLICATION_ICON) and falls back
+             to the generic android.R.drawable.ic_dialog_info
+             ("i") when the id is 0, so the resource must exist
+             as density PNGs and survive shrinking: this
+             meta-data is a hard reference, res/raw/keep.xml is
+             the shrinker keep rule, and Dart passes the same
+             name/type to initializeVless before every start. -->
+        <meta-data
+            android:name="com.v2rayag.notification_icon"
+            android:resource="@drawable/ic_stat_v2rayag" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

@@ -36,6 +36,50 @@ import 'theme_colors.dart';
 
 String _tr(Store s, String en, String fa) => s.fa ? fa : en;
 
+bool _anyConnected(Store s) =>
+    s.engine.state.phase.name == 'connected' ||
+    s.psiphon.state.phase == PsiphonPhase.connected ||
+    s.psiComboActive;
+
+/// Settings changed while connected do not rebuild the live
+/// tunnel; say so instead of letting the user believe the
+/// running connection already uses the new value.
+void _nextConnectNotice(BuildContext context, Store s) {
+  if (!_anyConnected(s)) return;
+  toast(
+    context,
+    _tr(
+      s,
+      'Saved — applies on next connect',
+      'ذخیره شد — از اتصال بعدی اعمال می‌شود',
+    ),
+  );
+}
+
+Future<bool> _confirmX(
+  BuildContext context,
+  Store s,
+  String en,
+  String fa,
+) async =>
+    (await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(_tr(s, en, fa)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(s.t('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(s.t('ok')),
+          ),
+        ],
+      ),
+    )) ??
+    false;
+
 /// Perf: coalesces scanner-progress rebuilds (see the same
 /// helper in net_tools.dart). Scanners complete dozens of
 /// probes a second; each one used to setState + re-sort +
@@ -231,6 +275,7 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                       onSelected: (_) {
                         s.psiMode = m;
                         _save();
+                        _nextConnectNotice(ctx, s);
                       },
                     ),
                 ],
@@ -271,6 +316,7 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                   if (v != null) {
                     s.psiCountry = v;
                     _save();
+                    _nextConnectNotice(ctx, s);
                   }
                 },
               ),
@@ -309,6 +355,7 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                       onSelected: (_) {
                         x.psiProtocolFamily = f.$1;
                         _save();
+                        _nextConnectNotice(ctx, s);
                       },
                     ),
                 ],
@@ -452,7 +499,17 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                 'Allow LAN',
                 'اجازه شبکه محلی (LAN)',
                 x.psiAllowLan,
-                (v) {
+                (v) async {
+                  if (v &&
+                      !await _confirmX(
+                        ctx,
+                        s,
+                        'Allow LAN with no password? Anyone on this Wi-Fi can use the proxy while Psiphon is connected.',
+                        'اجازه LAN بدون رمز؟ تا وقتی سایفون وصل است هر کسی روی این وای‌فای می‌تواند از پروکسی استفاده کند.',
+                      )) {
+                    setState(() {});
+                    return;
+                  }
                   x.psiAllowLan = v;
                   s.save();
                   unawaited(s.syncLanRelay());
@@ -501,9 +558,20 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                   'Skip certificate verify',
                   'رد کردن بررسی گواهی',
                   x.skipCertVerify,
-                  (v) {
+                  (v) async {
+                    if (v &&
+                        !await _confirmX(
+                          ctx,
+                          s,
+                          'Skip certificate verification? Generated configs will accept any certificate.',
+                          'بررسی گواهی رد شود؟ کانفیگ‌های ساخته‌شده هر گواهی‌ای را قبول می‌کنند.',
+                        )) {
+                      setState(() {});
+                      return;
+                    }
                     x.skipCertVerify = v;
                     _save();
+                    _nextConnectNotice(ctx, s);
                   },
                   subEn: 'Applies to generated CDN configs (allowInsecure) and scanner export. Psiphon\'s own tunnel has no such setting, so it is not faked there.',
                   subFa: 'برای کانفیگ‌های CDN ساخته‌شده و خروجی اسکنر است. تونل خود سایفون چنین تنظیمی ندارد، پس آنجا جعل نمی‌شود.',
@@ -1003,7 +1071,16 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
     x.applyWarpOptions(o);
     s.save();
     setState(() {});
-    toast(context, _tr(s, 'Saved to internal WARP', 'در WARP داخلی ذخیره شد'));
+    toast(
+      context,
+      _anyConnected(s)
+          ? _tr(
+              s,
+              'Saved to internal WARP — applies on next connect',
+              'در WARP داخلی ذخیره شد — از اتصال بعدی اعمال می‌شود',
+            )
+          : _tr(s, 'Saved to internal WARP', 'در WARP داخلی ذخیره شد'),
+    );
   }
 
   Widget _field(
@@ -1047,6 +1124,7 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
     if (mode == 'only') s.mode = 'warp';
     s.save();
     setState(() {});
+    _nextConnectNotice(context, s);
   }
 
   @override
@@ -1218,34 +1296,55 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
                       onPressed: _busy
                           ? null
                           : () async {
+                              if (x.warpOptions().hasInternal &&
+                                  !await _confirmX(
+                                    context,
+                                    s,
+                                    'Replace the saved internal WARP keys with new ones?',
+                                    'کلیدهای ذخیره‌شده WARP داخلی با کلید جدید جایگزین شود؟',
+                                  ))
+                                return;
                               setState(() => _busy = true);
-                              final ok = await s.createInternalWarp();
-                              if (mounted && context.mounted) {
-                                setState(() {
-                                  _busy = false;
-                                  if (ok) _reloadFields();
-                                });
-                                toast(
-                                  context,
-                                  ok
-                                      ? _tr(
-                                          s,
-                                          'New internal WARP created',
-                                          'WARP داخلی جدید ساخته شد',
-                                        )
-                                      : s.t('warp_key_failed'),
-                                );
+                              try {
+                                final ok = await s.createInternalWarp();
+                                if (mounted && ok) {
+                                  setState(_reloadFields);
+                                }
+                                if (context.mounted) {
+                                  toast(
+                                    context,
+                                    ok
+                                        ? _tr(
+                                            s,
+                                            'New internal WARP created — applies on next connect',
+                                            'WARP داخلی جدید ساخته شد — از اتصال بعدی اعمال می‌شود',
+                                          )
+                                        : s.t('warp_key_failed'),
+                                  );
+                                }
+                              } finally {
+                                if (mounted) setState(() => _busy = false);
                               }
                             },
                     ),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.clear_all, size: 18),
                       label: Text(_tr(s, 'Clear', 'پاک کردن')),
-                      onPressed: _busy
+                      onPressed: _busy || !x.warpOptions().hasInternal
                           ? null
-                          : () {
+                          : () async {
+                              if (!await _confirmX(
+                                context,
+                                s,
+                                'Clear the saved internal WARP keys?',
+                                'کلیدهای ذخیره‌شده WARP داخلی پاک شود؟',
+                              ))
+                                return;
                               s.clearInternalWarp();
                               setState(_reloadFields);
+                              if (context.mounted) {
+                                _nextConnectNotice(context, s);
+                              }
                             },
                     ),
                     OutlinedButton.icon(
@@ -1278,6 +1377,16 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
                                 );
                                 return;
                               }
+                              if (x.warpOptions().hasInternal &&
+                                  context.mounted &&
+                                  !await _confirmX(
+                                    context,
+                                    s,
+                                    'Replace the saved internal WARP keys with the pasted config?',
+                                    'کلیدهای ذخیره‌شده WARP داخلی با کانفیگ چسبانده‌شده جایگزین شود؟',
+                                  ))
+                                return;
+                              if (!mounted || !context.mounted) return;
                               // Keep mode/fragment choices; the paste
                               // only fills the setup fields.
                               final merged = parsed.copyWith(
@@ -1387,17 +1496,33 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
                   OutlinedButton.icon(
                     icon: const Icon(Icons.refresh, size: 18),
                     label: Text(s.t('warp_refreshkey')),
-                    onPressed: _busy
+                    onPressed: _busy || _anyConnected(s)
                         ? null
                         : () async {
+                            if (!await _confirmX(
+                              context,
+                              s,
+                              'Replace the saved WARP identity with a new one?',
+                              'هویت ذخیره‌شده WARP با یک هویت جدید جایگزین شود؟',
+                            ))
+                              return;
                             setState(() => _busy = true);
-                            final ok = await s.refreshWarpIdentity();
-                            if (mounted && context.mounted) {
-                              setState(() => _busy = false);
-                              toast(
-                                context,
-                                s.t(ok ? 'warp_key_done' : 'warp_key_failed'),
-                              );
+                            try {
+                              final ok = await s.refreshWarpIdentity();
+                              if (context.mounted) {
+                                toast(
+                                  context,
+                                  ok
+                                      ? _tr(
+                                          s,
+                                          'New WARP identity saved; it applies on next connect',
+                                          'هویت جدید WARP ذخیره شد؛ از اتصال بعدی اعمال می‌شود',
+                                        )
+                                      : s.t('warp_key_failed'),
+                                );
+                              }
+                            } finally {
+                              if (mounted) setState(() => _busy = false);
                             }
                           },
                   ),
@@ -1406,10 +1531,18 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
                     label: Text(s.t('warp_resetkey')),
                     onPressed:
                         _busy ||
+                            _anyConnected(s) ||
                             (s.warpAccount == null && s.masqueAccount == null)
                         ? null
-                        : () {
-                            if (s.clearWarpIdentity()) {
+                        : () async {
+                            if (!await _confirmX(
+                              context,
+                              s,
+                              'Remove the saved WARP identity?',
+                              'هویت ذخیره‌شده WARP حذف شود؟',
+                            ))
+                              return;
+                            if (s.clearWarpIdentity() && context.mounted) {
                               toast(context, s.t('warp_key_removed'));
                               setState(() {});
                             }
@@ -1620,15 +1753,21 @@ class _ExtraToolsState extends State<ExtraToolsPage> {
                               'در حال تازه‌سازی ارائه‌دهنده‌ها…',
                             );
                           });
-                          final links = await s.getFreeConfigs();
-                          final added = s.addGeneratedLinks(links);
-                          if (!mounted) return;
-                          setState(() {
-                            _freeBusy = false;
-                            _freeStatus =
-                                '$added ${_tr(s, 'new configs added', 'کانفیگ جدید اضافه شد')} '
-                                '(${links.length} ${_tr(s, 'fetched', 'گرفته شد')})';
-                          });
+                          try {
+                            final links = await s.getFreeConfigs();
+                            final added = s.addGeneratedLinks(links);
+                            if (mounted) {
+                              setState(() {
+                                _freeStatus =
+                                    '$added ${_tr(s, 'new configs added', 'کانفیگ جدید اضافه شد')} '
+                                    '(${links.length} ${_tr(s, 'fetched', 'گرفته شد')})';
+                              });
+                            }
+                          } finally {
+                            if (mounted) {
+                              setState(() => _freeBusy = false);
+                            }
+                          }
                         },
                 ),
                 if (_freeStatus.isNotEmpty) ...[
@@ -1669,13 +1808,19 @@ class _ExtraToolsState extends State<ExtraToolsPage> {
                           ? null
                           : () async {
                               setState(() => _warpBusy = true);
-                              final added = await s.addWarpMasqueEntries();
-                              if (!ctx.mounted) return;
-                              setState(() => _warpBusy = false);
-                              toast(
-                                ctx,
-                                '$added ${_tr(s, 'entries added', 'ورودی اضافه شد')}',
-                              );
+                              try {
+                                final added = await s.addWarpMasqueEntries();
+                                if (ctx.mounted) {
+                                  toast(
+                                    ctx,
+                                    '$added ${_tr(s, 'entries added', 'ورودی اضافه شد')}',
+                                  );
+                                }
+                              } finally {
+                                if (mounted) {
+                                  setState(() => _warpBusy = false);
+                                }
+                              }
                             },
                     ),
                     OutlinedButton.icon(
@@ -1812,12 +1957,15 @@ class _DnsScannerState extends State<DnsScannerPage> {
       }
     }
 
-    await Future.wait(List.generate(min(32, ips.length), (_) => worker()));
-    if (mounted) {
-      setState(() {
-        _results = sortDnsResults(out);
-        _scanning = false;
-      });
+    try {
+      await Future.wait(List.generate(min(32, ips.length), (_) => worker()));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _results = sortDnsResults(out);
+          _scanning = false;
+        });
+      }
     }
   }
 
@@ -2148,6 +2296,27 @@ class _IpScannerState extends State<IpScannerPage> {
           : _tr(s, 'TLS + SNI probe…', 'تست TLS و SNI…');
     });
     List<IpProbeResult> results;
+    try {
+      results = await _scanCandidates(candidates, sni, port);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _scanning = false;
+          _stage = '';
+        });
+      }
+    }
+    if (mounted) {
+      setState(() => _results = sortProbeResults(results));
+    }
+  }
+
+  Future<List<IpProbeResult>> _scanCandidates(
+    List<String> candidates,
+    String sni,
+    int port,
+  ) async {
+    List<IpProbeResult> results;
     if (_type == 'WARP') {
       // UDP WireGuard: only a real core delay test proves an
       // endpoint, and the native delay queue is sequential.
@@ -2193,13 +2362,7 @@ class _IpScannerState extends State<IpScannerPage> {
         cancelled: () => _cancel,
       );
     }
-    if (mounted) {
-      setState(() {
-        _results = sortProbeResults(results);
-        _scanning = false;
-        _stage = '';
-      });
-    }
+    return results;
   }
 
   String _certLabel(IpProbeResult r) => switch (r.certStatus) {

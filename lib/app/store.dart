@@ -27,6 +27,7 @@ import '../engine/tcp_probe.dart';
 import '../engine/vpn_core.dart';
 import '../engine/warp.dart';
 import '../ui/share_links.dart';
+import '../ui/theme_colors.dart' show accentForBrightness;
 
 String _encodeStoreJson(Map<String, dynamic> j) => jsonEncode(j);
 
@@ -59,7 +60,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.27';
+const kAppVersion = '10.1.28';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -103,6 +104,73 @@ bool updateAvailableFor(String tagName, String buildNum) {
   // buildNum kept for signature compatibility; the running
   // version is the honest baseline.
   return compareVersions(tagName, kAppVersion) > 0;
+}
+
+/// One-time default migrations for accent + mode, gated by
+/// persisted version flags. Without the flags the old code
+/// re-migrated on EVERY launch: an explicit teal pick turned
+/// blue again, and a saved Personal mode was forced back to
+/// Automatic, so neither choice could ever stick. Pure.
+({int accent, String mode, int accentVersion, int modeVersion, bool changed})
+migrateAccentMode({
+  required int accent,
+  required String mode,
+  required int accentVersion,
+  required int modeVersion,
+}) {
+  var changed = false;
+  if (accentVersion < 1) {
+    // Old teal default -> blue, once. Teal stays pickable after.
+    if (accent == 0xFF3CC4BA) accent = 0xFF5AA2FF;
+    accentVersion = 1;
+    changed = true;
+  }
+  if (modeVersion < 1) {
+    // Installs saved before Personal could persist: start on
+    // Automatic once; a later Personal pick is kept.
+    if (mode == 'personal') mode = 'auto';
+    modeVersion = 1;
+    changed = true;
+  }
+  return (
+    accent: accent,
+    mode: mode,
+    accentVersion: accentVersion,
+    modeVersion: modeVersion,
+    changed: changed,
+  );
+}
+
+/// How old a ping verdict may be and still justify deleting a
+/// config as invalid. Verdicts persist forever; deleting on a
+/// weeks-old timeout removes configs that may work today.
+const kInvalidVerdictMaxAgeSec = 7 * 24 * 3600;
+
+/// Links whose latest verdict is invalid AND fresh enough to
+/// delete on, plus how many invalid verdicts were too stale
+/// (or undated) to act on. One predicate for Favorites,
+/// Configs and Subscriptions: timeout (-1) or traffic-failed.
+/// Pure.
+({List<String> fresh, int stale}) invalidLinks(
+  List<String> links, {
+  required Map<String, int> pings,
+  required Set<String> trafficFailed,
+  required Map<String, int> pingAt,
+  required int nowSec,
+  int maxAgeSec = kInvalidVerdictMaxAgeSec,
+}) {
+  final fresh = <String>[];
+  var stale = 0;
+  for (final l in links) {
+    if (pings[l] != -1 && !trafficFailed.contains(l)) continue;
+    final at = pingAt[l] ?? 0;
+    if (at > 0 && nowSec - at <= maxAgeSec) {
+      fresh.add(l);
+    } else {
+      stale++;
+    }
+  }
+  return (fresh: fresh, stale: stale);
 }
 
 const _tr = <String, List<String>>{
@@ -569,7 +637,7 @@ const _tr = <String, List<String>>{
   'language': ['Language', 'زبان'],
   'theme': ['Theme', 'پوسته'],
   'accent': ['Accent color', 'رنگ تأکید'],
-  'testurl': [
+  'bypass': [
     'Bypass apps (package names)',
     'برنامه‌های خارج از VPN (نام بسته)',
   ],
@@ -797,8 +865,8 @@ const _tr = <String, List<String>>{
   'testimported': ['Test imported', 'تست واردشده‌ها'],
   'ipv6': ['IPv6 DNS', 'DNS نسخه ۶'],
   'ipv6_h': [
-    'When on, core-mode configs resolve domains preferring IPv6 (Xray queryStrategy UseIPv6). Off = today\'s behavior. Core modes only, never Psiphon; configs with a literal IP are unaffected.',
-    'وقتی روشن باشد، کانفیگ‌های حالت‌های اصلی دامین‌ها را با اولویت IPv6 resolve می‌کنند (queryStrategy UseIPv6 در Xray). خاموش = رفتار امروز. فقط حالت‌های اصلی، هرگز سایفون؛ کانفیگ‌هایی که آی‌پی مستقیم دارند تأثیری نمی‌گیرند.',
+    'On by default, like other clients: core-mode configs resolve both IPv4 and IPv6 (Xray queryStrategy UseIP). Off = IPv4 only. Core modes only, never Psiphon; configs with a literal IP are unaffected.',
+    'پیش‌فرض روشن است، مثل بقیه کلاینت‌ها: کانفیگ‌های حالت‌های اصلی هر دو IPv4 و IPv6 را resolve می‌کنند (queryStrategy UseIP در Xray). خاموش = فقط IPv4. فقط حالت‌های اصلی، هرگز سایفون؛ کانفیگ‌هایی که آی‌پی مستقیم دارند تأثیری نمی‌گیرند.',
   ],
   'sharevpn': ['Share VPN', 'اشتراک‌گذاری VPN'],
   'sharenotconn': [
@@ -1287,8 +1355,8 @@ const _tr = <String, List<String>>{
     'هر خط یک نام بسته یا با فاصله جدا کن. این برنامه‌ها همیشه از VPN رد نمی‌شوند.',
   ],
   'data_reset_d': [
-    'Clears servers, subscriptions, favorites, history, provider cache and the saved WARP identity. Appearance and AI keys stay.',
-    'سرورها، اشتراک‌ها، علاقه‌مندی‌ها، تاریخچه، کش پروایدرها و هویت ذخیره‌شده WARP پاک می‌شوند. ظاهر و کلیدهای هوش مصنوعی می‌مانند.',
+    'Disconnects, then clears servers, subscriptions, favorites, proxies, history, provider cache, WARP/Psiphon settings and connection settings. Language, appearance and AI keys stay.',
+    'اول قطع می‌کند، بعد سرورها، اشتراک‌ها، علاقه‌مندی‌ها، پروکسی‌ها، تاریخچه، کش پروایدرها، تنظیمات WARP و سایفون و تنظیمات اتصال پاک می‌شوند. زبان، ظاهر و کلیدهای هوش مصنوعی می‌مانند.',
   ],
   'ai_open': ['Open AI chat', 'باز کردن چت هوش مصنوعی'],
   'ai_status_ready': ['A provider is ready', 'یک ارائه‌دهنده آماده است'],
@@ -1871,11 +1939,29 @@ class Store extends ChangeNotifier {
   /// with labels t('notiftraffic') / t('notiftrafficdesc').
   bool get notifTraffic => extra.notifTraffic;
 
-  void setNotifTraffic(bool v) {
-    if (extra.notifTraffic == v) return;
-    extra.notifTraffic = v;
+  /// True when the user wants the traffic notification but
+  /// Android notification permission is denied, so nothing
+  /// can actually show. Settings says so instead of the
+  /// switch pretending it works.
+  bool notifPermissionDenied = false;
+
+  /// Returns the state the switch should show. Turning on
+  /// asks for the Android permission first; a denial keeps
+  /// the toggle off and flags [notifPermissionDenied].
+  Future<bool> setNotifTraffic(bool v) async {
+    if (!v) {
+      extra.notifTraffic = false;
+      notifPermissionDenied = false;
+      save();
+      _syncTrafficNotification();
+      return false;
+    }
+    final granted = await Native.requestNotificationPermission();
+    notifPermissionDenied = !granted;
+    extra.notifTraffic = granted;
     save();
     _syncTrafficNotification();
+    return granted;
   }
 
   Timer? _notifT;
@@ -1946,8 +2032,20 @@ class Store extends ChangeNotifier {
     }
     if (_notifShown && text == _lastNotifText) return;
     _lastNotifText = text;
-    _notifShown = true;
-    unawaited(Native.trafficNotification(title, text));
+    // Only claim shown when Android accepted it; a denied
+    // permission surfaces in Settings instead of a fake on.
+    unawaited(
+      Native.trafficNotification(title, text).then((ok) {
+        _notifShown = ok;
+        if (!ok && !notifPermissionDenied) {
+          notifPermissionDenied = true;
+          notifyListeners();
+        } else if (ok && notifPermissionDenied) {
+          notifPermissionDenied = false;
+          notifyListeners();
+        }
+      }),
+    );
   }
 
   DateTime _lastSnapshotAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -2090,7 +2188,11 @@ class Store extends ChangeNotifier {
   Phase phase = Phase.idle;
   bool pulse = false,
       fragment = true,
-      fragAll = false,
+          // Fragment in every mode is the safe default (applyFragment
+          // only touches TLS/REALITY proxy outbounds); CDN-only was
+          // the old default and left Auto/Personal SNI exposed.
+          fragAll =
+          true,
       strict = true,
       appsLoading = false;
   String connType = 'vpn', appMode = 'all';
@@ -2176,11 +2278,15 @@ class Store extends ChangeNotifier {
       speedBusy = false;
   String speedResult = '';
   final Map<String, int> hostMs = {};
-  // v1.0.7: IPv6 switch (Settings, default off = exactly today's
-  // behavior). When on, core-mode configs get DNS queryStrategy
-  // UseIPv6 (see PoolEngine.useIpv6); Psiphon never sees it.
-  bool useIpv6 = false;
-  bool iranDirect = false;
+  // IPv6 on by default like other clients: core-mode configs
+  // get DNS queryStrategy UseIP (both families; see
+  // tuneConfig). Psiphon never sees it. Iran-direct on by
+  // default: .ir domains + LAN bypass the tunnel, the
+  // standard Iranian-client routing preset.
+  bool useIpv6 = true;
+  bool iranDirect = true;
+  // One-time best-defaults migration (see load()): 0 = not run.
+  int defaultsVersion = 0;
   String dnsMode = 'auto';
   String echConfig = '', cipherSuites = '';
   bool onboarded = false;
@@ -2285,6 +2391,12 @@ class Store extends ChangeNotifier {
   Set<String> trafficFailed = {};
   int themeDefaultsVersion = 1;
   int pingVerdictVersion = 0;
+  // One-time accent/mode default migrations (migrateAccentMode).
+  int accentDefaultsVersion = 0;
+  int modeDefaultsVersion = 0;
+  // Last store-write failure, surfaced in Settings/Logs instead
+  // of silently losing every change. '' = last write was fine.
+  String storeWriteError = '';
   // v10.1.13: which bottom tab started the current connection
   // (1 Servers merged tab, 2 Tools, -1 none/Home mode). Drives the
   // small blue check on that tab; Personal has no Home button.
@@ -2300,6 +2412,11 @@ class Store extends ChangeNotifier {
     _pingCancel = true;
     notifyListeners();
   }
+
+  /// True after the user cancelled the running ping test;
+  /// multi-sub ping-all loops check this between subs so a
+  /// cancel stops the whole run, not just the current sub.
+  bool get pingCancelled => _pingCancel;
 
   final Map<String, SubInfo> subInfo = {};
   // v10.1.12: per-sub refresh outcome, so a failed refresh is
@@ -2482,7 +2599,6 @@ class Store extends ChangeNotifier {
         'warp',
       }.contains(mode))
         mode = 'auto';
-      if (mode == 'personal') mode = 'auto';
       cleanIp = j['cleanIp'] ?? '';
       frontHost = j['frontHost'] ?? '';
       bypass = j['bypass'] ?? '';
@@ -2542,20 +2658,29 @@ class Store extends ChangeNotifier {
         themeDefaultsVersion = 2;
         migrated = true;
       }
-      // v1.0.6: the default accent is now blue. One-time: an install
-      // still on the old teal default moves to blue; an explicit
-      // non-default choice is never touched, and teal stays pickable.
-      if (accent == 0xFF3CC4BA) {
-        accent = 0xFF5AA2FF;
-        migrated = true;
-      }
+      // Accent + mode defaults migrate ONCE behind version
+      // flags (see migrateAccentMode): after that an explicit
+      // teal accent and a saved Personal mode both persist.
+      accentDefaultsVersion = j['accentDefaultsVersion'] ?? 0;
+      modeDefaultsVersion = j['modeDefaultsVersion'] ?? 0;
+      final am = migrateAccentMode(
+        accent: accent,
+        mode: mode,
+        accentVersion: accentDefaultsVersion,
+        modeVersion: modeDefaultsVersion,
+      );
+      accent = am.accent;
+      mode = am.mode;
+      accentDefaultsVersion = am.accentVersion;
+      modeDefaultsVersion = am.modeVersion;
+      if (am.changed) migrated = true;
       if (j['speedHistory'] is List)
         speedHistory = (j['speedHistory'] as List)
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
       cdnLinks = List<String>.from(j['cdnLinks'] ?? []);
       fragment = j['fragment'] ?? true;
-      fragAll = j['fragAll'] ?? false;
+      fragAll = j['fragAll'] ?? true;
       fragLen = j['fragLen'] ?? fragLen;
       strict = j['strict'] ?? true;
       extra = ExtraSettings.fromJson(j['extra']);
@@ -2684,8 +2809,9 @@ class Store extends ChangeNotifier {
       autoSortAfterTest = j['autoSortAfterTest'] ?? true;
       deleteConfirm = j['deleteConfirm'] ?? false;
       // v1.0.7
-      useIpv6 = j['useIpv6'] == true;
-      iranDirect = j['iranDirect'] == true;
+      useIpv6 = j['useIpv6'] != false;
+      iranDirect = j['iranDirect'] != false;
+      defaultsVersion = j['defaultsVersion'] ?? 0;
       dnsMode = j['dnsMode'] as String? ?? 'auto';
       echConfig = j['echConfig'] as String? ?? '';
       cipherSuites = j['cipherSuites'] as String? ?? '';
@@ -2811,6 +2937,29 @@ class Store extends ChangeNotifier {
         }
         migrated = true;
       }
+      if (defaultsVersion < 1) {
+        // Best safe defaults, one time: fragment in all modes,
+        // IPv6 (UseIP), Iran-direct routing, malicious-domain
+        // blocking, mux (new toggle, defaults on in
+        // ExtraSettings). Only values still sitting on the OLD
+        // defaults move; anything the user changed away from
+        // them (dnsMode, blockAds, fragment preset, ...) is
+        // untouched, and the version flag means a later
+        // deliberate switch-off is never overridden again.
+        // DNS already defaults to auto (TCP 1.1.1.1/8.8.8.8 +
+        // localhost fallback) and sniffing is already injected
+        // by tuneConfig, so neither needs migrating.
+        if (!fragAll) fragAll = true;
+        if (!useIpv6) useIpv6 = true;
+        if (!iranDirect) iranDirect = true;
+        if (!extra.blockMalicious) extra.blockMalicious = true;
+        defaultsVersion = 1;
+        migrated = true;
+        log(
+          'Defaults updated: fragment all modes, IPv6, '
+          'Iran-direct, malicious blocking, mux (Settings can change each)',
+        );
+      }
       // load() replaces srcCache/providerOrder wholesale
       // (also on backup restore): every memoized bundle/count
       // and the cached srcCache encoding must be rebuilt.
@@ -2818,6 +2967,9 @@ class Store extends ChangeNotifier {
       _srcCacheVersion++;
       if (migrated && !_loadFailed) save();
       _logsPersistOk = true;
+      // Values were replaced wholesale (startup / backup
+      // restore): persistent pages refresh their controllers.
+      dataGeneration++;
     } catch (_) {
       _cacheVersion++;
       _srcCacheVersion++;
@@ -2875,6 +3027,8 @@ class Store extends ChangeNotifier {
     'trafficFailed': trafficFailed.toList(),
     'themeDefaultsVersion': themeDefaultsVersion,
     'pingVerdictVersion': pingVerdictVersion,
+    'accentDefaultsVersion': accentDefaultsVersion,
+    'modeDefaultsVersion': modeDefaultsVersion,
     'speedHistory': speedHistory,
     'session': sessionData,
     'psiSession': psiSessionData,
@@ -2918,6 +3072,7 @@ class Store extends ChangeNotifier {
     'pingAt': pingAt,
     'useIpv6': useIpv6,
     'iranDirect': iranDirect,
+    'defaultsVersion': defaultsVersion,
     'dnsMode': dnsMode,
     'echConfig': echConfig,
     'cipherSuites': cipherSuites,
@@ -3049,7 +3204,21 @@ class Store extends ChangeNotifier {
         }
       } catch (_) {}
       await tmp.rename(f.path);
-    } catch (_) {
+      if (storeWriteError.isNotEmpty) {
+        storeWriteError = '';
+        notifyListeners();
+      }
+    } catch (e) {
+      // Never silent: a failing write means every change is
+      // being lost. Surface it (Settings + Logs) once per
+      // failure streak; log() would schedule another save, so
+      // insert directly and notify without re-arming a write.
+      final msg = '$e';
+      if (storeWriteError != msg) {
+        storeWriteError = msg;
+        _insertLog('Store write failed, changes may not persist: $msg');
+      }
+      notifyListeners();
     } finally {
       _writeInFlight = false;
       if (_writeDirty) {
@@ -3066,18 +3235,53 @@ class Store extends ChangeNotifier {
   // that is still awaiting a step never resumes into the next step
   // (CDN, then Psiphon) after the user stopped it.
   int _connectToken = 0;
+  // Reentrancy guards, generation-owned: only the run that
+  // raised a flag may clear it, so a superseded run finishing
+  // late cannot unlock (or lock) its replacement.
+  bool _connecting = false;
+  int _connectGen = 0;
+  int _wildGen = 0;
+  int _comboGen = 0;
+  int _smartGen = 0;
 
   Future<void> disconnectAll() async {
     _connectToken++;
+    // A disconnect supersedes any in-flight connect/Wild/smart
+    // run: releasing the guards here lets the very next tap
+    // (or connectLink's disconnect-then-connect) start at
+    // once instead of being refused as "already connecting".
+    // The superseded runs see the token change and abort;
+    // their finally blocks are generation-owned and cannot
+    // clear the new run's flags.
+    _connectGen++;
+    _connecting = false;
+    _wildGen++;
+    _wildCancel = true;
+    wildRunning = false;
     _flushLogDeduper();
     connectedViaTab = -1;
-    // v1.0.7: sharing only ever lives while connected. Stop the
-    // relay first: a relay with no tunnel behind it would hand
-    // joiners a dead proxy instead of failing cleanly.
-    await stopShare();
-    await lanRelay.stop();
+    // Every step is guarded: one failing stop (relay, engine,
+    // Psiphon) must never leave the rest running or the flags
+    // claiming a session the user just ended.
+    try {
+      // v1.0.7: sharing only ever lives while connected. Stop the
+      // relay first: a relay with no tunnel behind it would hand
+      // joiners a dead proxy instead of failing cleanly.
+      await stopShare();
+    } catch (e) {
+      log('Disconnect: share relay stop failed: $e');
+    }
+    try {
+      await lanRelay.stop();
+    } catch (e) {
+      log('Disconnect: LAN relay stop failed: $e');
+    }
     sharedProxyActive = false;
-    await engine.disconnect();
+    try {
+      await engine.disconnect();
+    } catch (e) {
+      log('Disconnect: engine stop failed: $e');
+    }
     // engine.disconnect() already stopped the plugin core (the VPN layer);
     // only the flags need clearing here.
     psiphonVpnActive = false;
@@ -3094,7 +3298,11 @@ class Store extends ChangeNotifier {
     _psiBaseUp = 0;
     save();
     _syncTrafficNotification();
-    if (psiphon.state.phase != PsiphonPhase.idle) await psiphon.disconnect();
+    try {
+      if (psiphon.state.phase != PsiphonPhase.idle) await psiphon.disconnect();
+    } catch (e) {
+      log('Disconnect: Psiphon stop failed: $e');
+    }
     _syncTrafficNotification();
     notifyListeners();
   }
@@ -3114,6 +3322,7 @@ class Store extends ChangeNotifier {
   /// VPN active; on any failure the Psiphon local proxy keeps working and
   /// the error is shown, never a fake "VPN mode" badge.
   Future<bool> startPsiphonVpn() async {
+    final token = _connectToken;
     psiphonVpnError = '';
     final socks = psiphon.state.socksPort;
     if (psiphon.state.phase != PsiphonPhase.connected ||
@@ -3130,6 +3339,10 @@ class Store extends ChangeNotifier {
         notifyListeners();
         return false;
       }
+      // The user disconnected while the permission dialog was
+      // up: starting the VPN layer now would resurrect a
+      // session they just ended.
+      if (token != _connectToken) return false;
       engine.proxyOnly = false;
       final cfg = jsonEncode({
         'log': {'loglevel': 'warning'},
@@ -3184,7 +3397,24 @@ class Store extends ChangeNotifier {
         blockedApps: blocked.toList(),
         proxyOnly: false,
       );
+      if (token != _connectToken) {
+        // Disconnect landed while the core was starting: stop
+        // the layer again instead of leaving a VPN running
+        // behind a disconnected UI.
+        try {
+          await core.stop();
+        } catch (_) {}
+        psiphonVpnActive = false;
+        return false;
+      }
       for (var i = 0; i < 20; i++) {
+        if (token != _connectToken) {
+          try {
+            await core.stop();
+          } catch (_) {}
+          psiphonVpnActive = false;
+          return false;
+        }
         if (await Native.vpnActive() == true) {
           psiphonVpnActive = true;
           log(
@@ -3224,8 +3454,56 @@ class Store extends ChangeNotifier {
   List<String> _psiProtocols() {
     final all = extra.effectiveProtocols();
     if (psiMode == 'proxy') return all;
-    final direct = all.where((p) => !p.contains('MEEK')).toList();
-    return direct.isEmpty ? all : direct;
+    // Empty = bridge default (every protocol, meek included):
+    // expand it before filtering, or VPN mode silently dials
+    // meek and the TUN kills it on arrival.
+    final expanded = all.isEmpty ? kPsiAllProtocols : all;
+    final direct = expanded.where((p) => !p.contains('MEEK')).toList();
+    if (direct.isNotEmpty) return direct;
+    // Meek-only selection (family or custom) under a VPN/combo
+    // layer cannot survive the TUN coming up. Fall back to
+    // the direct family and say so, instead of dialing a
+    // transport that is guaranteed to die.
+    log(
+      'Psiphon: meek-only protocols cannot survive VPN mode; '
+      'falling back to direct transports for this connect '
+      '(proxy mode keeps meek)',
+    );
+    psiphonVpnError =
+        'Meek cannot run under the VPN layer; direct transports used instead';
+    return [...kPsiDirectProtocols];
+  }
+
+  /// One configure path for every Psiphon connect: sets the
+  /// meek policy for the layer that will sit on top, honours
+  /// the country pin exactly ('' = explicit all-regions), and
+  /// surfaces a native configure failure instead of connecting
+  /// on a stale setup. False = do not connect.
+  Future<bool> _configurePsiphon({
+    required List<String> protocols,
+    String? region,
+    bool? exactRegion,
+  }) async {
+    psiphon.allowMeek = psiMode == 'proxy';
+    final target = region ?? psiCountry;
+    final ok = await psiphon.configure(
+      egressRegion: target,
+      upstreamProxy: _upstreamProxy(),
+      protocols: protocols,
+      // A named country is an exact pin. No country keeps the
+      // engine's near-region preference (not explicit
+      // all-regions, which dials far exits first). Wild passes
+      // exactRegion: true for its all-regions attempts.
+      exactRegion: exactRegion ?? target.isNotEmpty,
+      socksPort: extra.psiSocksPort,
+      httpPort: extra.psiHttpPort,
+    );
+    if (!ok) {
+      psiphonVpnError = 'Psiphon configure failed: ${psiphon.state.message}';
+      log('Psiphon: configure failed, not connecting on a stale setup');
+      notifyListeners();
+    }
+    return ok;
   }
 
   /// v46: the layer on top of a connected Psiphon, by mode. Proxy mode
@@ -3371,6 +3649,19 @@ class Store extends ChangeNotifier {
   /// shown, never a fake "Psiphon+V2ray" badge.
   Future<bool> startPsiphonV2ray() async {
     final token = _connectToken;
+    final gen = ++_comboGen;
+    // A disconnect/superseding connect must never leave the
+    // busy flag stuck (Home would spin forever over a live
+    // Psiphon proxy): every token-mismatch exit clears it,
+    // but only if this run still owns it.
+    bool abort() {
+      if (gen == _comboGen) {
+        psiComboBusy = false;
+        notifyListeners();
+      }
+      return false;
+    }
+
     psiComboBusy = true;
     psiComboActive = false;
     psiphonVpnError = '';
@@ -3444,7 +3735,7 @@ class Store extends ChangeNotifier {
       ...bypass.split(RegExp(r'[\s,]+')).where((x) => x.contains('.')),
     };
     for (final c in tried) {
-      if (token != _connectToken) return false;
+      if (token != _connectToken) return abort();
       try {
         engine.proxyOnly = false;
         await core.start(
@@ -3462,6 +3753,7 @@ class Store extends ChangeNotifier {
             blockMalicious: extra.blockMalicious,
             geoExtReady: extra.geoReady,
             customDns: extra.customDns,
+            mux: extra.muxEnabled,
           ),
           blockedApps: blocked.toList(),
           proxyOnly: false,
@@ -3472,7 +3764,7 @@ class Store extends ChangeNotifier {
       }
       var ok = false;
       for (var i = 0; i < 60; i++) {
-        if (token != _connectToken) return false;
+        if (token != _connectToken) return abort();
         if (await Native.vpnActive() == true &&
             psiphon.state.phase == PsiphonPhase.connected) {
           ok = true;
@@ -3513,7 +3805,7 @@ class Store extends ChangeNotifier {
           proved = false;
         }
       }
-      if (token != _connectToken) return false;
+      if (token != _connectToken) return abort();
       if (proved) {
         psiComboBusy = false;
         psiComboActive = true;
@@ -3657,7 +3949,16 @@ class Store extends ChangeNotifier {
         _jsonEntry(masqueConfigJson(masqueAccount!, options: options)),
       if (masqueAccount != null)
         _jsonEntry(
-          masqueConfigJson(masqueAccount!, h3: true, options: options),
+          // H3 belongs on the registered endpoint (.1), not
+          // the H2 edge .2 whose certificate differs.
+          masqueConfigJson(
+            masqueAccount!,
+            address: masqueAccount!.endpoint.isEmpty
+                ? '162.159.198.1'
+                : warpEndpointHost(masqueAccount!.endpoint),
+            h3: true,
+            options: options,
+          ),
         ),
     ];
     final added = addGeneratedLinks(entries);
@@ -3890,6 +4191,14 @@ class Store extends ChangeNotifier {
   void stopWild() {
     _wildCancel = true;
     _connectToken++;
+    // Release the run flag at once (generation bump makes the
+    // old run's finally a no-op): stop-then-connect must not
+    // be refused as "Wild already running" while the old
+    // sweep is still unwinding its current attempt.
+    _wildGen++;
+    wildRunning = false;
+    _connectGen++;
+    _connecting = false;
     wildStatus = 'stopping';
     notifyListeners();
     unawaited(psiphon.disconnect());
@@ -3910,6 +4219,7 @@ class Store extends ChangeNotifier {
       log('Wild: wait for the real test to finish first');
       return false;
     }
+    final gen = ++_wildGen;
     wildRunning = true;
     _wildCancel = false;
     wildResults = [];
@@ -3918,7 +4228,8 @@ class Store extends ChangeNotifier {
     psiphonAttempts++;
     save();
     final token = ++_connectToken;
-    bool cancelled() => _wildCancel || token != _connectToken;
+    bool cancelled() =>
+        gen != _wildGen || _wildCancel || token != _connectToken;
     try {
       if (engine.state.phase != Phase.idle &&
           engine.state.phase != Phase.failed) {
@@ -3938,7 +4249,12 @@ class Store extends ChangeNotifier {
         userRegion: psiCountry,
         lastWinFamily: psiWildFamily,
         lastWinRegion: psiWildRegion,
+        // VPN/combo layer on top kills meek: don't sweep it.
+        meekAllowed: psiMode == 'proxy',
       );
+      if (psiCountry.isNotEmpty) {
+        log('Wild: country pin $psiCountry honoured for every attempt');
+      }
       log(
         'Wild: sweeping ${plan.length} protocol/region combinations, '
         '${attemptTimeout.inSeconds}s each, first real traffic wins',
@@ -3956,14 +4272,18 @@ class Store extends ChangeNotifier {
         }
         if (cancelled()) break;
         final sw = Stopwatch()..start();
-        await psiphon.configure(
-          egressRegion: a.region,
-          upstreamProxy: _upstreamProxy(),
+        if (!await _configurePsiphon(
           protocols: a.family.protocols,
+          region: a.region,
           exactRegion: true,
-          socksPort: extra.psiSocksPort,
-          httpPort: extra.psiHttpPort,
-        );
+        )) {
+          // Configure failure is a bridge failure, not this
+          // combination's verdict: stop the sweep and surface
+          // it instead of burning every attempt on it.
+          wildStatus = 'failed';
+          return false;
+        }
+        if (cancelled()) break;
         await psiphon.connect();
         var settled = false;
         while (!cancelled() && sw.elapsed < attemptTimeout) {
@@ -4031,10 +4351,22 @@ class Store extends ChangeNotifier {
         log('Wild: all ${plan.length} combinations failed on this network');
       }
       return false;
+    } catch (e) {
+      if (gen == _wildGen) {
+        wildStatus = 'failed';
+        psiphonVpnError = 'Wild failed: $e';
+      }
+      log('Wild: sweep failed: $e');
+      return false;
     } finally {
-      psiphon.autoRetryEnabled = true;
-      wildRunning = false;
-      notifyListeners();
+      // Generation-owned cleanup: a superseded sweep must not
+      // re-enable auto-retry or clear the flag under its
+      // replacement.
+      if (gen == _wildGen) {
+        psiphon.autoRetryEnabled = true;
+        wildRunning = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -4081,6 +4413,7 @@ class Store extends ChangeNotifier {
     String label = '',
   }) async {
     if (smartGroupBusy || links.isEmpty) return false;
+    final gen = ++_smartGen;
     smartGroupBusy = true;
     smartGroupStatus = 'testing';
     notifyListeners();
@@ -4089,6 +4422,9 @@ class Store extends ChangeNotifier {
           psiphon.state.phase == PsiphonPhase.connected) {
         await disconnectAll();
       }
+      // Captured after our own disconnect-first: only a LATER
+      // user disconnect aborts the group.
+      final token = _connectToken;
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final need = smartNeedsTest(
         links,
@@ -4105,6 +4441,10 @@ class Store extends ChangeNotifier {
           'real-delay testing ${need.length} of ${links.length} configs',
         );
         await testPings(need);
+        if (token != _connectToken) {
+          smartGroupStatus = 'stopped';
+          return false; // user disconnected during the test
+        }
       }
       final ranked = rankSmartGroup(
         links,
@@ -4121,6 +4461,10 @@ class Store extends ChangeNotifier {
         return false;
       }
       for (var i = 0; i < candidates.length; i++) {
+        if (token != _connectToken) {
+          smartGroupStatus = 'stopped';
+          return false;
+        }
         smartGroupStatus = 'connecting ${i + 1}/${candidates.length}';
         notifyListeners();
         final r = ranked.firstWhere((x) => x.link == candidates[i]);
@@ -4144,13 +4488,69 @@ class Store extends ChangeNotifier {
         'Smart group: top ${candidates.length} candidates all failed to connect',
       );
       return false;
+    } catch (e) {
+      if (gen == _smartGen) smartGroupStatus = 'failed';
+      log('Smart group failed: $e');
+      return false;
     } finally {
-      smartGroupBusy = false;
-      notifyListeners();
+      if (gen == _smartGen) {
+        smartGroupBusy = false;
+        notifyListeners();
+      }
     }
   }
 
+  /// Psiphon fallback (Auto/Smart) connected: Home must show
+  /// the live tunnel, not the providers' failure. Mode moves
+  /// to Psiphon (Home renders the Psiphon view from mode) and
+  /// the engine's failed phase is cleared; the Psiphon phase
+  /// itself is already connected.
+  void _psiphonFallbackConnected(String fromMode) {
+    mode = 'psiphon';
+    engine.clearFailure();
+    save();
+    log(
+      '$fromMode: connected via Psiphon fallback; '
+      'Home now shows Psiphon mode',
+    );
+    notifyListeners();
+  }
+
   Future<void> connect() async {
+    if (_connecting) {
+      log('Connect already in progress; ignoring the extra tap');
+      return;
+    }
+    final gen = ++_connectGen;
+    _connecting = true;
+    try {
+      await _connect();
+    } catch (e) {
+      // A connect must never die as an unhandled async error
+      // with the UI stuck on CONNECTING: surface it on the
+      // surface the user is looking at.
+      log('Connect failed: $e');
+      if (mode == 'psiphon') {
+        psiphonVpnError = 'Connect failed: $e';
+      } else if (engine.state.phase != Phase.connected &&
+          psiphon.state.phase != PsiphonPhase.connected) {
+        engine.failWith('Connect failed: $e');
+      }
+      notifyListeners();
+    } finally {
+      if (gen == _connectGen) {
+        _connecting = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _connect() async {
+    final token0 = _connectToken;
+    if (wildRunning) {
+      log('Wild sweep already running; stop it before connecting');
+      return;
+    }
     // A real test is using the core right now; starting a connect on
     // top of it would corrupt both. The test is short per config, and
     // the log tells the user to wait for it.
@@ -4214,18 +4614,14 @@ class Store extends ChangeNotifier {
       // time by hand. Never after a manual disconnect (token
       // guard), never once connected.
       for (var attempt = 0; attempt < 2; attempt++) {
-        await psiphon.configure(
-          egressRegion: psiCountry,
-          upstreamProxy: upstream,
-          protocols: _psiProtocols(),
-          socksPort: extra.psiSocksPort,
-          httpPort: extra.psiHttpPort,
-        );
+        if (token0 != _connectToken) return;
+        if (!await _configurePsiphon(protocols: _psiProtocols())) return;
+        if (token0 != _connectToken) return;
         await psiphon.connect();
         if (psiMode == 'proxy') return;
         // Wait for the tunnel itself (no artificial timeout: Psiphon can
         // take minutes on a filtered network), then layer VPN/combo on top.
-        final token = _connectToken;
+        final token = token0;
         while (token == _connectToken &&
             psiphon.state.phase == PsiphonPhase.connecting) {
           await Future.delayed(const Duration(seconds: 1));
@@ -4261,6 +4657,7 @@ class Store extends ChangeNotifier {
       if (mode == 'warp') await _buildWarpCandidates();
     }
     await _prepare();
+    if (token0 != _connectToken) return;
     log('Mode: $mode');
     if (mode == 'smart') {
       // Smart Connect: providers first, then CDN fronting, then Psiphon,
@@ -4315,13 +4712,13 @@ class Store extends ChangeNotifier {
       log('Smart Connect: CDN failed, trying Psiphon');
       psiphonAttempts++;
       save();
-      await psiphon.configure(
-        egressRegion: psiCountry,
-        upstreamProxy: _upstreamProxy(),
-        protocols: _psiProtocols(),
-        socksPort: extra.psiSocksPort,
-        httpPort: extra.psiHttpPort,
-      );
+      if (!await _configurePsiphon(protocols: _psiProtocols())) {
+        engine.failWith(
+          'Smart Connect: providers and CDN failed, Psiphon configure failed. Tap again to retry.',
+        );
+        return;
+      }
+      if (token != _connectToken) return;
       await psiphon.connect();
       // Psiphon starts event-driven and keeps trying on its own: wait
       // for it to settle instead of inventing a timeout that would cut
@@ -4337,6 +4734,7 @@ class Store extends ChangeNotifier {
         // Psiphon: if it fails, Smart still counts Psiphon itself as
         // connected (local proxy), exactly like direct Psiphon mode.
         if (psiMode != 'proxy') await _applyPsiphonLayer();
+        if (token == _connectToken) _psiphonFallbackConnected('Smart');
         return;
       }
       engine.failWith(
@@ -4366,14 +4764,12 @@ class Store extends ChangeNotifier {
       log('Automatic: all providers failed, trying Psiphon');
       psiphonAttempts++;
       save();
-      await psiphon.configure(
-        egressRegion: psiCountry,
-        upstreamProxy: _upstreamProxy(),
-        protocols: _psiProtocols(),
-        socksPort: extra.psiSocksPort,
-        httpPort: extra.psiHttpPort,
-      );
-      await psiphon.connect();
+      if (!await _configurePsiphon(protocols: _psiProtocols())) {
+        log('Automatic: Psiphon configure failed, trying WARP');
+      } else {
+        if (token != _connectToken) return;
+        await psiphon.connect();
+      }
       final psiDeadline = DateTime.now().add(const Duration(seconds: 60));
       while (token == _connectToken &&
           psiphon.state.phase == PsiphonPhase.connecting &&
@@ -4383,6 +4779,7 @@ class Store extends ChangeNotifier {
       if (token != _connectToken) return;
       if (psiphon.state.phase == PsiphonPhase.connected) {
         if (psiMode != 'proxy') await _applyPsiphonLayer();
+        if (token == _connectToken) _psiphonFallbackConnected('Automatic');
         return;
       }
       if (psiphon.state.phase == PsiphonPhase.connecting) {
@@ -4454,11 +4851,16 @@ class Store extends ChangeNotifier {
       if (mode == 'personal' && single != null) {
         if (engine.state.phase == Phase.connected) {
           trafficFailed.remove(single);
-        } else {
+          save();
+          notifyListeners();
+        } else if (engine.state.phase == Phase.failed) {
           trafficFailed.add(single!);
+          save();
+          notifyListeners();
         }
-        save();
-        notifyListeners();
+        // Idle/connecting here means the user cancelled: a
+        // cancel is not a traffic verdict, so the config's
+        // ping/verdict stays exactly as it was.
       }
     }
   }
@@ -4544,9 +4946,14 @@ class Store extends ChangeNotifier {
     }
     _warpCandidateCache = candidates;
     _warpRound = 0;
+    for (final line in warpIdentityDiagnostics(wg: wg, masque: masqueAccount)) {
+      log(line);
+    }
+    // Name the whole first round: it must visibly cover
+    // MASQUE H3 + H2 and several WireGuard host/ports.
     log(
-      'WARP: ${candidates.length} candidates '
-      '(${candidates.take(4).map(warpCandidateLabel).join(' | ')} ...)',
+      'WARP: ${candidates.length} candidates, round 1: '
+      '${candidates.take(8).map(warpCandidateLabel).join(' | ')}',
     );
   }
 
@@ -5383,6 +5790,7 @@ class Store extends ChangeNotifier {
     e.iranDirect = iranDirect;
     e.dnsMode = dnsMode;
     e.blockQuic = blockQuic;
+    e.muxEnabled = extra.muxEnabled;
     e.blockAds = extra.blockAds;
     e.blockMalicious = extra.blockMalicious;
     e.geoExtReady = extra.geoReady;
@@ -5670,6 +6078,17 @@ class Store extends ChangeNotifier {
       trafficFailed.remove(l);
     }
     notifyListeners();
+    // try/finally: an exception in either stage must never
+    // leave `testing` stuck true (every ping button dead).
+    try {
+      await _testPingsStages(links);
+    } finally {
+      testing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _testPingsStages(List<String> links) async {
     // Stage 1: fast TCP/TLS probe, only to filter out unreachable hosts.
     // Its results are deliberately NOT written to pings: in v34 they were,
     // so the list first showed every config green and then flipped them
@@ -5772,12 +6191,16 @@ class Store extends ChangeNotifier {
     // Counts from the batch's final verdicts, not onResult
     // tallies: cancelled-before-retry timeouts and untested
     // configs were dropped by the tally (0/0/0 phone log).
-    verified = batchResults.where((r) => r.verdict == RealDelayVerdict.ok).length;
-    failed = batchResults.where((r) => r.verdict == RealDelayVerdict.failed).length;
-    timedOut = batchResults.where((r) => r.verdict == RealDelayVerdict.timeout).length;
+    verified = batchResults
+        .where((r) => r.verdict == RealDelayVerdict.ok)
+        .length;
+    failed = batchResults
+        .where((r) => r.verdict == RealDelayVerdict.failed)
+        .length;
+    timedOut = batchResults
+        .where((r) => r.verdict == RealDelayVerdict.timeout)
+        .length;
     if (failed > 0 || verified > 0 || timedOut > 0) save();
-    testing = false;
-    notifyListeners();
     log(
       _pingCancel
           ? 'Real test cancelled: $verified verified, $failed failed traffic, $timedOut timeout'
@@ -5940,14 +6363,25 @@ class Store extends ChangeNotifier {
     save();
   }
 
-  void deleteInvalidFavorites() {
-    final dead = favorites
-        .where((l) => pings[l] == -1 || trafficFailed.contains(l))
-        .toList();
+  /// Fresh-invalid links in [links] (see [invalidLinks]):
+  /// the count a delete-invalid confirm shows, and the exact
+  /// set the delete then removes. Stale verdicts never count.
+  ({List<String> fresh, int stale}) invalidIn(List<String> links) =>
+      invalidLinks(
+        links,
+        pings: pings,
+        trafficFailed: trafficFailed,
+        pingAt: pingAt,
+        nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+
+  int deleteInvalidFavorites() {
+    final dead = invalidIn(favorites).fresh;
     for (final l in dead) {
       forgetLink(l);
     }
-    save();
+    if (dead.isNotEmpty) save();
+    return dead.length;
   }
 
   void connectFavorite(String l) => connectLink(l);
@@ -5983,15 +6417,25 @@ class Store extends ChangeNotifier {
   bool tested(List<String> l) =>
       l.any((x) => pings.containsKey(x) || trafficFailed.contains(x));
 
-  void deleteInvalidMy() {
-    final dead = myLinks
-        .where((l) => pings[l] == -1 || trafficFailed.contains(l))
-        .toList();
+  int deleteInvalidMy() {
+    final dead = invalidIn(myLinks).fresh;
     myLinks.removeWhere(dead.contains);
     for (final l in dead) {
       forgetLink(l);
     }
-    save();
+    if (dead.isNotEmpty) save();
+    return dead.length;
+  }
+
+  /// Same delete-invalid for one subscription: same predicate,
+  /// same forgetLink cleanup as Configs/Favorites (the sub
+  /// path used to skip trafficFailed verdicts and leave the
+  /// stale verdict behind to resurrect on refresh).
+  int deleteInvalidSub(String u) {
+    final dead = invalidIn(subLinks[u] ?? const []).fresh;
+    if (dead.isEmpty) return 0;
+    removeFromSub(u, dead);
+    return dead.length;
   }
 
   Future<void> testSub(String u) async {
@@ -6012,6 +6456,13 @@ class Store extends ChangeNotifier {
     // server-owned, so removal hides until
     // the next refresh brings the current list back.
     subLinks[u]?.removeWhere((l) => ls.contains(l));
+    // Same cleanup as every other delete path: verdict and
+    // favourite go too, so a refresh re-adding the link does
+    // not resurrect a stale red verdict.
+    for (final l in ls) {
+      forgetLink(l);
+      sel.remove(l);
+    }
     save();
   }
 
@@ -6034,13 +6485,35 @@ class Store extends ChangeNotifier {
     save();
   }
 
+  /// True while any session is live or coming up. Entry
+  /// points disconnect first when this holds: connecting over
+  /// a live session silently kept the old server (engine
+  /// returns early while a session is wanted).
+  bool get _sessionActive =>
+      (engine.state.phase != Phase.idle &&
+          engine.state.phase != Phase.failed) ||
+      psiphon.state.phase != PsiphonPhase.idle ||
+      psiphonVpnActive ||
+      psiComboActive ||
+      psiComboBusy ||
+      wildRunning;
+
   void startCdn() {
+    final gen = ++_linkGen;
     mode = 'cdn';
     single = null;
     activeSub = null;
     save();
     go(0);
-    connect();
+    unawaited(() async {
+      try {
+        if (_sessionActive) await disconnectAll();
+        if (gen != _linkGen) return;
+        await connect();
+      } catch (e) {
+        log('CDN connect failed: $e');
+      }
+    }());
   }
 
   // v10.1.4: tapping a server while another session is active used
@@ -6062,9 +6535,7 @@ class Store extends ChangeNotifier {
     activeSub = subUrl;
     save();
     go(0);
-    if ((engine.state.phase != Phase.idle &&
-            engine.state.phase != Phase.failed) ||
-        psiphon.state.phase != PsiphonPhase.idle) {
+    if (_sessionActive) {
       await disconnectAll();
     }
     if (gen != _linkGen) return;
@@ -6083,16 +6554,27 @@ class Store extends ChangeNotifier {
     List<ProviderBundle> bundles, {
     bool keepBad = false,
   }) async {
-    mode = 'auto';
-    save();
-    engine.announce(t('connecting'));
-    await _prepare();
-    await engine.connectOrdered(
-      bundles,
-      refetch: () async => bundles,
-      keepBad: keepBad,
-    );
-    return engine.state.phase == Phase.connected;
+    try {
+      // Disconnect first: over a live Psiphon/engine session
+      // the ordered connect would silently keep the old
+      // tunnel and report its state as this call's result.
+      if (_sessionActive) await disconnectAll();
+      final token = _connectToken;
+      mode = 'auto';
+      save();
+      engine.announce(t('connecting'));
+      await _prepare();
+      if (token != _connectToken) return false;
+      await engine.connectOrdered(
+        bundles,
+        refetch: () async => bundles,
+        keepBad: keepBad,
+      );
+      return engine.state.phase == Phase.connected;
+    } catch (e) {
+      log('Automatic (chat) connect failed: $e');
+      return false;
+    }
   }
 
   Future<bool> connectChain(String entryLink, String exitLink) async {
@@ -6114,13 +6596,22 @@ class Store extends ChangeNotifier {
   }
 
   void connectSub(String u) {
+    final gen = ++_linkGen;
     mode = 'personal';
     connectedViaTab = kTabServers;
     activeSub = u;
     single = null;
     save();
     go(0);
-    connect();
+    unawaited(() async {
+      try {
+        if (_sessionActive) await disconnectAll();
+        if (gen != _linkGen) return;
+        await connect();
+      } catch (e) {
+        log('Subscription connect failed: $e');
+      }
+    }());
   }
 
   /// v10.1.9: the Subs tab's Connect button. Tries the sub's
@@ -6248,6 +6739,15 @@ class Store extends ChangeNotifier {
     hostTesting = true;
     hostMs.clear();
     notifyListeners();
+    try {
+      await _testHostsRun();
+    } finally {
+      hostTesting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _testHostsRun() async {
     final rng = Random();
     final ip = cleanIp.isNotEmpty ? cleanIp : randomIpIn('104.16.0.0/13', rng);
     // v1.0.7: tests presets + user-imported hosts (allHosts), not
@@ -6271,7 +6771,6 @@ class Store extends ChangeNotifier {
     }
 
     await Future.wait(List.generate(4, (_) => worker()));
-    hostTesting = false;
     final ok = hostMs.entries.where((e) => e.value > 0).toList()
       ..sort((a, b) => a.value.compareTo(b.value));
     if (ok.isNotEmpty) frontHost = ok.first.key;
@@ -6474,12 +6973,15 @@ class Store extends ChangeNotifier {
     final psiOn = psiphon.state.phase == PsiphonPhase.connected;
     if (!engOn && !psiOn) return t('sharenotconn');
     final relay = ShareRelay();
-    final coreCands = <int>[10808, 10807];
+    final coreCands = <int>[kLocalSocksPort, 10807];
     if (engOn && engine.localProxyPort != null)
       coreCands.add(engine.localProxyPort!);
+    final coreAuth = engOn ? engine.localProxyAuth : null;
     final target = await relay.detectTarget(
       psiphonSocks: psiOn ? psiphon.state.socksPort : null,
       coreCandidates: coreCands,
+      coreUser: coreAuth?.user ?? '',
+      corePass: coreAuth?.pass ?? '',
     );
     if (target == null) return t('shareunavail');
     // v10.1.12: fresh credentials per share session.
@@ -6495,6 +6997,8 @@ class Store extends ChangeNotifier {
         targetPort: target.port,
         user: shareUser,
         pass: sharePass,
+        upstreamUser: target.user,
+        upstreamPass: target.pass,
       );
     } catch (e) {
       return '${t('sharefailed')} $e';
@@ -6746,6 +7250,15 @@ class Store extends ChangeNotifier {
     scanTotal = 0;
     scanStageNo = 1;
     notifyListeners();
+    try {
+      await _runScanRun();
+    } finally {
+      scanning = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _runScanRun() async {
     if (scanCdn == 'Akamai' || scanCdn == 'Fastly') {
       // Edge scan: DNS-seeded neighbourhoods + range-random,
       // TLS-cert-validated (see edge_scanner.dart).
@@ -6765,7 +7278,6 @@ class Store extends ChangeNotifier {
         },
         cancelled: () => _scanStop,
       );
-      scanning = false;
       log('Scan finished: ${scanHits.length} stable IPs on $scanCdn');
       notifyListeners();
       return;
@@ -6787,7 +7299,6 @@ class Store extends ChangeNotifier {
       },
       cancelled: () => _scanStop,
     );
-    scanning = false;
     log('Scan finished: ${scanHits.length} stable IPs on $scanCdn');
     notifyListeners();
   }
@@ -6811,6 +7322,15 @@ class Store extends ChangeNotifier {
     }
     validatingScan = true;
     notifyListeners();
+    try {
+      await _validateScanRun(base);
+    } finally {
+      validatingScan = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _validateScanRun(String base) async {
     for (final h in scanHits.take(10)) {
       final link = applyFronting(base, ip: h.ip, host: frontHost);
       final parsed = core.parse(link);
@@ -6830,8 +7350,6 @@ class Store extends ChangeNotifier {
       final rb = (b.realMs ?? 0) > 0 ? b.realMs! : 1 << 30;
       return ra != rb ? ra.compareTo(rb) : b.score.compareTo(a.score);
     });
-    validatingScan = false;
-    notifyListeners();
   }
 
   /// Latest release tag + page URL from GitHub, or null when the
@@ -6986,9 +7504,19 @@ class Store extends ChangeNotifier {
   }
 
   Future<void> speedTest() async {
+    if (speedBusy) return;
     speedBusy = true;
     speedResult = '';
     notifyListeners();
+    try {
+      await _speedTestRun();
+    } finally {
+      speedBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _speedTestRun() async {
     speedResult = await engine.speedTest();
     final m = RegExp(r'([0-9]+(?:\.[0-9]+)?)\s*Mbps').firstMatch(speedResult);
     final link = engine.currentLink;
@@ -6997,8 +7525,6 @@ class Store extends ChangeNotifier {
       save();
     }
     log('Speed test through the tunnel: $speedResult');
-    speedBusy = false;
-    notifyListeners();
   }
 
   /// v10.1.8: DNS servers declared by the currently connected
@@ -7155,10 +7681,29 @@ class Store extends ChangeNotifier {
     return m;
   }
 
-  void resetAll() {
-    // v10.1.12: reset means reset — favourites, names, history,
-    // verdicts and provider ticks go too (settings like theme
-    // and language stay, they are preferences not data).
+  /// Bumped by resetAll (and backup restore via load) so
+  /// persistent pages (Settings/Tools) refresh their text
+  /// controllers instead of showing pre-reset values that a
+  /// later Apply would write back.
+  int dataGeneration = 0;
+
+  Future<void> resetAll() async {
+    // Reset means reset: disconnect first (a live tunnel must
+    // not keep running on data that no longer exists), stop
+    // background work, then clear every user-data field.
+    // Language/theme/accent and AI provider keys stay — they
+    // are preferences/credentials the reset text names.
+    cancelPingTest();
+    stopScan();
+    stopWild();
+    await disconnectAll();
+    mode = 'auto';
+    connType = 'vpn';
+    appMode = 'all';
+    appSet = {};
+    cleanIp = '';
+    frontHost = '';
+    bypass = '';
     myLinks = [];
     mySubs = [];
     cdnLinks = [];
@@ -7173,21 +7718,93 @@ class Store extends ChangeNotifier {
     activeProfile = '';
     activeSub = null;
     single = null;
+    curLink = null;
     favorites = [];
+    tgProxies = [];
     trafficFailed.clear();
     speedHistory = [];
+    configSpeeds = {};
     pings.clear();
     pingAt.clear();
     sel.clear();
+    userHosts = [];
+    hostMs.clear();
+    scanHits = [];
+    liveRanges.clear();
+    rangesStamp.clear();
     srcCache = {};
     _cacheVersion++;
     _srcCacheVersion++;
     providerLastRefresh = {};
+    providerStatus.clear();
+    providerEnabled = {
+      for (final p in kProviders)
+        p.id: (String.fromEnvironment('PROVIDERS_B64').isNotEmpty
+            ? p.defaultEnabled
+            : true),
+    };
+    providerOrder = [
+      ...kDefaultProviderOrder.where((id) => kProviders.any((p) => p.id == id)),
+      ...kProviders
+          .map((p) => p.id)
+          .where((id) => !kDefaultProviderOrder.contains(id)),
+    ];
     fastSeal = '';
     lastGoodProvider = '';
+    lastWarpLink = '';
+    bestByProvider = {};
+    bestBySub = {};
+    bestAt = {};
     warpAccount = null;
     masqueAccount = null;
+    // Extra settings carry WARP keys, Psiphon ports/combo and
+    // blocking choices: back to defaults wholesale.
+    extra = ExtraSettings();
+    psiMode = 'vpn';
+    psiCountry = '';
+    psiComboLinks = '';
+    psiComboUseApp = false;
+    psiProxyCustom = false;
+    psiProxyIp = '';
+    psiProxyPort = '';
+    psiWildFamily = '';
+    psiWildRegion = '';
+    wildResults = [];
+    wildStatus = '';
+    psiInproxy = false;
+    psiInproxyMaxClients = 10;
+    psiInproxyMbps = 2;
+    _syncInproxy();
+    fragment = true;
+    fragAll = false;
+    fragLen = '100-200';
+    fragInt = '10-20';
+    strict = true;
+    testUrl = 'http://cp.cloudflare.com/';
+    autoSortAfterTest = true;
+    deleteConfirm = false;
+    useIpv6 = false;
+    iranDirect = false;
+    dnsMode = 'auto';
+    echConfig = '';
+    cipherSuites = '';
+    blockQuic = true;
+    autoFailover = true;
+    coreLogLevel = 'warning';
+    sharedProxyHost = '';
+    sharedProxyPort = 18080;
+    sharedProxyUser = '';
+    sharedProxyPass = '';
+    sharePort = 18080;
+    shareUser = '';
+    sharePass = '';
+    sessionData = null;
+    psiSessionData = null;
+    psiphonAttempts = 0;
+    logs.clear();
+    dataGeneration++;
     save();
+    log('All data reset');
   }
 
   static const _pal = {
@@ -7212,7 +7829,13 @@ class Store extends ChangeNotifier {
     final light = theme == 'light';
     final base = Color(p[0]);
     final surf = Color(p[1]);
-    final acc = Color(accent);
+    // Light theme: darken the accent until it reads on
+    // near-white (yellow/green/teal were ~2:1 raw). Dark
+    // themes keep the picked colour exactly.
+    final acc = accentForBrightness(
+      light ? Brightness.light : Brightness.dark,
+      Color(accent),
+    );
     // Unified glass palette: ONE hue family for the whole app.
     // Every surface (scaffold, app bar, nav, drawer, dialogs,
     // sheets, menus, cards, chips, inputs) is derived from the

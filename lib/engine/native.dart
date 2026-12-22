@@ -53,6 +53,67 @@ class Native {
     }
   }
 
+  /// Exit geo through a throwaway Xray core built from the
+  /// connected config (MainActivity): known free SOCKS port +
+  /// generated auth the app itself sets, each geo URL fetched
+  /// through it, bodies returned for Dart-side consensus
+  /// (parseGeoBody/geoConsensus). This is the VPN-mode path:
+  /// flutter_vless's native side rewrites every managed live
+  /// inbound to random credentials Dart never sees, so the
+  /// live inbounds cannot answer a geo lookup there. Returns
+  /// null when the native side is unavailable.
+  static Future<List<String>?> geoLookup(
+    String config,
+    List<String> urls,
+    Duration timeout,
+  ) async {
+    try {
+      final r = await _c
+          .invokeMethod<List<dynamic>>('geoLookup', {
+            'config': config,
+            'urls': urls,
+            'timeoutMs': timeout.inMilliseconds,
+          })
+          .timeout(timeout + const Duration(seconds: 3));
+      if (r == null) return null;
+      return [for (final e in r) '$e'];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// System share sheet for plain text (sidebar Share).
+  /// False when no share target handled it; caller falls
+  /// back to copying, and says so.
+  static Future<bool> shareText(String text) async {
+    try {
+      return await _c.invokeMethod<bool>('shareText', {'text': text}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Whether Android currently allows this app to post
+  /// notifications (always true before Android 13).
+  static Future<bool> notificationPermission() async {
+    try {
+      return await _c.invokeMethod<bool>('notificationPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Asks for the notification permission and resolves with
+  /// the user's actual answer, never an assumed yes.
+  static Future<bool> requestNotificationPermission() async {
+    try {
+      return await _c.invokeMethod<bool>('requestNotificationPermission') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> shareImage(Uint8List bytes) async {
     try {
       return await _c.invokeMethod<bool>('shareImage', {'bytes': bytes}) ??

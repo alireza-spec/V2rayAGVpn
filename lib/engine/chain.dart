@@ -79,7 +79,9 @@ String applyWarpFragment(String cfgJson, WarpOptions o) {
       if (out is! Map<String, dynamic>) continue;
       final proto = '${out['protocol']}';
       if (const {'freedom', 'blackhole', 'dns'}.contains(proto)) continue;
-      if (o.fragMux && proto != 'wireguard') {
+      // Mux: never on WireGuard, and the MASQUE outbound does
+      // not support Mux at all (Xray docs).
+      if (o.fragMux && proto != 'wireguard' && proto != 'masque') {
         out['mux'] = {'enabled': true, 'concurrency': 8};
       }
       final ss = Map<String, dynamic>.from(

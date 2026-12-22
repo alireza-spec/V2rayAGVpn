@@ -699,16 +699,13 @@ class _ShellState extends State<Shell> {
           IconButton(
             tooltip: s.t('favorites'),
             icon: const Icon(Icons.star_border),
-            onPressed: () {
-              if (s.favorites.isEmpty) {
-                toast(ctx, s.t('nofav'));
-              } else {
-                Navigator.push(
-                  ctx,
-                  MaterialPageRoute(builder: (_) => FavoritesPage(s)),
-                );
-              }
-            },
+            // Always open: with zero favourites the page's
+            // Import action is the only way in, so an empty
+            // list must not dead-end on a toast.
+            onPressed: () => Navigator.push(
+              ctx,
+              MaterialPageRoute(builder: (_) => FavoritesPage(s)),
+            ),
           ),
           IconButton(
             icon: const Icon(Icons.article_outlined),
@@ -837,14 +834,22 @@ class _ShellState extends State<Shell> {
                                       ),
                                     ),
                                     Text(
-                                      'SECURE · FAST · RELIABLE · PROXY',
+                                      _tr2(
+                                        s,
+                                        'SECURE · FAST · RELIABLE · PROXY',
+                                        'امن · سریع · مطمئن · پروکسی',
+                                      ),
                                       style: TextStyle(
                                         fontSize: 9,
-                                        letterSpacing: 1,
+                                        letterSpacing: s.fa ? 0 : 1,
                                       ),
                                     ),
                                     Text(
-                                      'Powered by HashtagAlireza',
+                                      _tr2(
+                                        s,
+                                        'Powered by HashtagAlireza',
+                                        'ساخته HashtagAlireza',
+                                      ),
                                       style: TextStyle(
                                         fontSize: 9,
                                         color: mutedColor(context),
@@ -1000,7 +1005,16 @@ class _ShellState extends State<Shell> {
                               tab: 3,
                             ),
                             head(s.t('shortcuts')),
-                            item(Icons.radar, s.t('scanner'), () => s.go(2)),
+                            item(
+                              Icons.radar,
+                              s.t('scanner'),
+                              () => Navigator.push(
+                                ctx,
+                                MaterialPageRoute(
+                                  builder: (_) => IpScannerPage(s),
+                                ),
+                              ),
+                            ),
                             item(
                               Icons.shield_moon_outlined,
                               s.t('psisettings'),
@@ -1102,7 +1116,8 @@ class _ShellState extends State<Shell> {
                                     Semantics(
                                       button: true,
                                       selected: s.theme == t,
-                                      label: '${_tr2(s, 'Theme', 'پوسته')}: $t',
+                                      label:
+                                          '${s.t('theme')}: ${s.t('theme_$t')}',
                                       child: GestureDetector(
                                         onTap: () {
                                           s.theme = t;
@@ -1180,11 +1195,14 @@ class _ShellState extends State<Shell> {
                                     )
                                   : null,
                             ),
-                            item(
-                              Icons.share_outlined,
-                              s.t('share'),
-                              () => copyText(ctx, s, 'V2rayAG  $kTelegram'),
-                            ),
+                            item(Icons.share_outlined, s.t('share'), () async {
+                              final ok = await Native.shareText(
+                                'V2rayAG  $kTelegram',
+                              );
+                              if (!ok && ctx.mounted) {
+                                copyText(ctx, s, 'V2rayAG  $kTelegram');
+                              }
+                            }),
                             item(
                               Icons.info_outline,
                               s.t('about'),
@@ -1768,10 +1786,17 @@ class _HomeState extends State<HomePage> {
                   child: Column(
                     children: [
                       infoRow(s.t('server'), e.configName ?? '-'),
+                      // Exit IP (measured through the tunnel)
+                      // and Server IP (the server host resolved,
+                      // ingress) are separate rows: one row used
+                      // to flip its label between the two and
+                      // showed blank whenever the exit lookup
+                      // had not landed.
                       infoRowW(
-                        s.t(e.exitIpMeasured ? 'ip' : 'serverip'),
+                        s.t('ip'),
                         geoValue(loading: e.geoLoading, value: e.exitIp),
                       ),
+                      infoRow(s.t('serverip'), e.serverIp ?? '-'),
                       infoRowW(
                         s.t('loc'),
                         geoValue(
@@ -2525,12 +2550,12 @@ class _SpeedTestRowState extends State<SpeedTestRow> {
             ? null
             : () async {
                 setState(() => busy = true);
-                final r = await widget.run();
-                if (mounted)
-                  setState(() {
-                    busy = false;
-                    result = r;
-                  });
+                try {
+                  final r = await widget.run();
+                  if (mounted) setState(() => result = r);
+                } finally {
+                  if (mounted) setState(() => busy = false);
+                }
               },
       ),
       const SizedBox(width: 12),
@@ -3173,6 +3198,12 @@ class _TryNextState extends State<TryNextSubButton> {
                   }
                   setState(() => _busy = true);
                   s.connectSub(next);
+                  // connectSub is fire-and-forget; clear the
+                  // spinner after a bounded wait so a failed
+                  // attempt never leaves the button dead.
+                  Future<void>.delayed(const Duration(seconds: 20), () {
+                    if (mounted && _busy) setState(() => _busy = false);
+                  });
                 },
         ),
       ),
@@ -4374,6 +4405,125 @@ Widget pingOrFailed(Store s, String l) => Builder(
       : pingText(s.pings[l]),
 );
 
+/// Settings field validation (pure, unit-tested). A clean IP
+/// is a real IPv4/IPv6 address or a hostname — not "999.1.1.1",
+/// ".." or "-". Empty is allowed (clears the field).
+bool validCleanIp(String v) {
+  final t = v.trim();
+  if (t.isEmpty) return true;
+  if (RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(t)) {
+    return t.split('.').every((p) {
+      final n = int.tryParse(p);
+      return n != null && n >= 0 && n <= 255 && p == '$n';
+    });
+  }
+  if (t.contains(':')) {
+    // IPv6 literal: hex groups and colons only.
+    return RegExp(r'^[0-9A-Fa-f:]+$').hasMatch(t) && t.contains('::') ||
+        RegExp(r'^([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}$').hasMatch(t);
+  }
+  return validFrontHost(t);
+}
+
+/// A front/SNI hostname: labels of letters/digits/hyphens,
+/// no leading/trailing hyphen or dot, real TLD. Empty clears.
+bool validFrontHost(String v) {
+  final t = v.trim();
+  if (t.isEmpty) return true;
+  if (t.length > 253 || t.startsWith('.') || t.endsWith('.')) return false;
+  return RegExp(
+    r'^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\.[A-Za-z]{2,}$',
+  ).hasMatch(t);
+}
+
+/// Fragment "a-b" range with a floor: length must start at
+/// >=1 (a 0-length fragment is nonsense), interval may be 0.
+bool validFragRange(String text, {required int min, required int max}) {
+  final m = RegExp(r'^(\d+)-(\d+)$').firstMatch(text.trim());
+  if (m == null) return false;
+  final a = int.parse(m.group(1)!);
+  final b = int.parse(m.group(2)!);
+  return a >= min && b > a && b <= max;
+}
+
+/// ECH config list: empty, or base64/base64url tokens only
+/// (comma/space separated). Anything else would be handed to
+/// the core verbatim and fail the connect.
+bool validEchConfig(String v) {
+  final t = v.trim();
+  if (t.isEmpty) return true;
+  return t
+      .split(RegExp(r'[\s,]+'))
+      .where((e) => e.isNotEmpty)
+      .every((e) => RegExp(r'^[A-Za-z0-9+/=_-]+$').hasMatch(e));
+}
+
+/// Cipher suites: empty, or colon-separated TLS suite names.
+bool validCipherSuites(String v) {
+  final t = v.trim();
+  if (t.isEmpty) return true;
+  return t
+      .split(':')
+      .every((e) => RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(e.trim()));
+}
+
+/// A typed API key / account id: empty clears, otherwise no
+/// whitespace inside (a pasted key with spaces is a mistake,
+/// not a key).
+bool validKeyField(String v) {
+  final t = v.trim();
+  return t.isEmpty || !RegExp(r'\s').hasMatch(t);
+}
+
+/// Delete-invalid with the same guard everywhere: never
+/// while a test is running (verdicts are moving), never on a
+/// stale/undated verdict (retest first), and a confirm that
+/// names the exact count before anything is removed.
+Future<void> deleteInvalidFlow(
+  BuildContext ctx,
+  Store s,
+  List<String> links,
+  int Function() delete,
+) async {
+  if (s.testing) {
+    toast(
+      ctx,
+      _tr2(s, 'Wait for the ping test to finish', 'صبر کن تست پینگ تمام شود'),
+    );
+    return;
+  }
+  if (!s.tested(links)) {
+    toast(ctx, s.t('testfirst'));
+    return;
+  }
+  final inv = s.invalidIn(links);
+  if (inv.fresh.isEmpty) {
+    toast(
+      ctx,
+      inv.stale > 0
+          ? _tr2(
+              s,
+              '${inv.stale} invalid verdicts are too old — ping again first',
+              '${inv.stale} نتیجه نامعتبر قدیمی است — اول دوباره پینگ بگیر',
+            )
+          : _tr2(s, 'No invalid configs', 'کانفیگ نامعتبری نیست'),
+    );
+    return;
+  }
+  final ok = await confirm(
+    ctx,
+    s,
+    _tr2(
+      s,
+      'Delete ${inv.fresh.length} invalid configs?',
+      '${inv.fresh.length} کانفیگ نامعتبر حذف شود؟',
+    ),
+  );
+  if (!ok || !ctx.mounted) return;
+  final n = delete();
+  toast(ctx, _tr2(s, 'Deleted $n invalid configs', '$n کانفیگ نامعتبر حذف شد'));
+}
+
 Future<bool> confirm(BuildContext c, Store s, String title) async =>
     (await showDialog<bool>(
       context: c,
@@ -4523,13 +4673,38 @@ Widget cfgTile(
                   }
                 }
                 if (v == 'qr') {
+                  if (qrPayloadTooLong(l)) {
+                    toast(
+                      ctx,
+                      _tr2(
+                        s,
+                        'This config is too long for one QR code — copy it instead',
+                        'این کانفیگ برای یک QR زیادی بلند است — کپی‌اش کن',
+                      ),
+                    );
+                    return;
+                  }
                   // Built once: dialog rebuilds reuse the identical
                   // widget instead of regenerating the QR matrix.
                   final qr = RepaintBoundary(
                     child: Container(
                       color: Colors.white,
                       padding: const EdgeInsets.all(12),
-                      child: QrImageView(data: l, version: QrVersions.auto),
+                      child: QrImageView(
+                        data: l,
+                        version: QrVersions.auto,
+                        errorStateBuilder: (context, error) => Center(
+                          child: Text(
+                            _tr2(
+                              s,
+                              'This config does not fit in a QR code',
+                              'این کانفیگ توی QR جا نمی‌شود',
+                            ),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.black),
+                          ),
+                        ),
+                      ),
                     ),
                   );
                   showDialog(
@@ -4546,6 +4721,7 @@ Widget cfgTile(
                   if (sub == null) {
                     s.myLinks.remove(l);
                     s.sel.remove(l);
+                    s.forgetLink(l);
                     s.save();
                   } else {
                     s.removeFromSub(sub, [l]);
@@ -4858,10 +5034,32 @@ class _FavoritesState extends State<FavoritesPage> {
                 child: Center(
                   child: Padding(
                     padding: const EdgeInsets.all(32),
-                    child: Text(
-                      s.t('nofav'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: mutedColor(context)),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          s.t('nofav'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: mutedColor(context)),
+                        ),
+                        if (s.favorites.isEmpty) ...[
+                          const SizedBox(height: 16),
+                          FilledButton.tonalIcon(
+                            icon: const Icon(
+                              Icons.file_download_outlined,
+                              size: 18,
+                            ),
+                            label: Text(
+                              _tr2(
+                                s,
+                                'Import to Favourites',
+                                'وارد کردن به علاقه‌مندی‌ها',
+                              ),
+                            ),
+                            onPressed: () => _importFavoritesDialog(ctx),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ),
@@ -4953,13 +5151,12 @@ class _FavoritesState extends State<FavoritesPage> {
                           fit: BoxFit.scaleDown,
                           child: Text(s.t('deleteinvalid')),
                         ),
-                        onPressed: () {
-                          if (!s.tested(list)) {
-                            toast(ctx, s.t('testfirst'));
-                            return;
-                          }
-                          s.deleteInvalidFavorites();
-                        },
+                        onPressed: () => deleteInvalidFlow(
+                          ctx,
+                          s,
+                          s.favorites,
+                          s.deleteInvalidFavorites,
+                        ),
                       ),
                     ),
                   ],
@@ -5221,13 +5418,12 @@ class _ServersState extends State<ServersPage> {
                     btn(
                       Icons.cleaning_services_outlined,
                       s.t('deleteinvalid'),
-                      () {
-                        if (!s.tested(s.myLinks)) {
-                          toast(ctx, s.t('testfirst'));
-                          return;
-                        }
-                        s.deleteInvalidMy();
-                      },
+                      () => deleteInvalidFlow(
+                        ctx,
+                        s,
+                        s.myLinks,
+                        s.deleteInvalidMy,
+                      ),
                     ),
                     btn(
                       Icons.delete_sweep_outlined,
@@ -5594,11 +5790,16 @@ class _SubsState extends State<SubsPage> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      icon: const Icon(Icons.speed, size: 16),
+                      icon: Icon(
+                        s.testing ? Icons.stop : Icons.speed,
+                        size: 16,
+                      ),
                       label: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          s.t('pingall'),
+                          s.testing
+                              ? '${s.t('stop')} ${s.pingDone}/${s.pingTotal}'
+                              : s.t('pingall'),
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
@@ -5609,12 +5810,21 @@ class _SubsState extends State<SubsPage> {
                         ),
                       ),
                       onPressed: () async {
+                        // While running, this button is Stop:
+                        // cancel stops the current sub AND the
+                        // loop never moves on to the next one.
+                        if (s.testing) {
+                          s.cancelPingTest();
+                          return;
+                        }
                         if (_pingBlocked(ctx, s)) return;
                         for (final u in List<String>.from(s.mySubs)) {
                           if ((s.subLinks[u] ?? []).isEmpty)
                             await s.refreshOneSub(u);
+                          if (!ctx.mounted) return;
                           PingFeedback.begin(s, s.subLinks[u] ?? []);
                           await s.testSub(u);
+                          if (s.pingCancelled) break;
                         }
                       },
                     ),
@@ -5902,12 +6112,12 @@ class _SubsState extends State<SubsPage> {
                     ),
                     gap(),
                     act(
-                      Icons.speed,
+                      s.testing ? Icons.stop : Icons.speed,
                       s.testing
-                          ? '${s.pingDone}/${s.pingTotal}'
+                          ? '${s.t('stop')} ${s.pingDone}/${s.pingTotal}'
                           : s.t('testsub'),
                       s.testing
-                          ? null
+                          ? s.cancelPingTest
                           : () {
                               if (_pingBlocked(ctx, s)) return;
                               PingFeedback.begin(s, links);
@@ -5924,16 +6134,12 @@ class _SubsState extends State<SubsPage> {
                     act(
                       Icons.cleaning_services_outlined,
                       s.t('deleteinvalid'),
-                      () {
-                        if (!s.tested(links)) {
-                          toast(ctx, s.t('testfirst'));
-                          return;
-                        }
-                        s.removeFromSub(
-                          u,
-                          links.where((l) => s.pings[l] == -1).toList(),
-                        );
-                      },
+                      () => deleteInvalidFlow(
+                        ctx,
+                        s,
+                        s.subLinks[u] ?? const [],
+                        () => s.deleteInvalidSub(u),
+                      ),
                     ),
                   ],
                 ),
@@ -6122,6 +6328,8 @@ class _ToolsState extends State<ToolsPage> {
   late final ipCtl = TextEditingController(text: widget.s.cleanIp);
   late final hostCtl = TextEditingController(text: widget.s.frontHost);
   String myIp = '';
+  bool myIpBusy = false;
+  int _seenDataGen = -1;
   bool hostsExpanded = false;
   bool _hostsEverOpened = false;
   final _throttle = _RebuildThrottle();
@@ -6211,38 +6419,59 @@ class _ToolsState extends State<ToolsPage> {
       }
     }
 
-    await Future.wait(List.generate(8, (_) => worker()));
-    if (mounted) setState(() => testingImported = false);
+    try {
+      await Future.wait(List.generate(8, (_) => worker()));
+    } finally {
+      if (mounted) setState(() => testingImported = false);
+    }
   }
 
   Future<void> _myIp() async {
+    if (myIpBusy) return;
+    setState(() => myIpBusy = true);
     var out = '';
-    for (final url in [
-      'https://ipwho.is/',
-      'https://api.ipify.org?format=json',
-    ]) {
-      final c = HttpClient();
-      try {
-        final r = await (await c.getUrl(Uri.parse(url)))
-            .close()
-            .timeout(const Duration(seconds: 8));
-        final j = jsonDecode(await r.transform(utf8.decoder).join());
-        if (r.statusCode == 200 &&
-            j is Map &&
-            j['success'] != false &&
-            '${j['ip'] ?? ''}'.isNotEmpty) {
-          out =
-              '${j['ip']}${j['city'] == null ? '' : '  ${j['city']} ${j['country'] ?? ''}'}';
-          break;
+    try {
+      for (final url in [
+        'https://ipwho.is/',
+        'https://api.ipify.org?format=json',
+      ]) {
+        final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+        try {
+          // Timeout covers connect AND body read: a server
+          // that accepts then stalls must not hang the check.
+          final j = await () async {
+            final r = await (await c.getUrl(Uri.parse(url))).close();
+            final body = await r.transform(utf8.decoder).join();
+            return (r.statusCode, jsonDecode(body));
+          }().timeout(const Duration(seconds: 8));
+          final data = j.$2;
+          if (j.$1 == 200 &&
+              data is Map &&
+              data['success'] != false &&
+              '${data['ip'] ?? ''}'.isNotEmpty) {
+            out =
+                '${data['ip']}${data['city'] == null ? '' : '  ${data['city']} ${data['country'] ?? ''}'}';
+            break;
+          }
+        } catch (_) {
+          // try the next endpoint
+        } finally {
+          c.close(force: true);
         }
-      } catch (_) {
-        // try the next endpoint
-      } finally {
-        c.close(force: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          myIpBusy = false;
+          // Via label: this fetch is direct (the app bypasses
+          // its own tunnel), so it is the real IP even while
+          // connected — never pose it as the exit IP.
+          myIp = out.isEmpty
+              ? widget.s.t('checkfailed')
+              : '${_tr2(widget.s, 'Real IP (direct, not via VPN)', 'IP واقعی (مستقیم، نه از VPN)')}: $out';
+        });
       }
     }
-    if (mounted)
-      setState(() => myIp = out.isEmpty ? widget.s.t('checkfailed') : out);
   }
 
   @override
@@ -6291,6 +6520,19 @@ class _ToolsState extends State<ToolsPage> {
   @override
   Widget build(BuildContext context) {
     final s = widget.s;
+    if (_seenDataGen != s.dataGeneration) {
+      _seenDataGen = s.dataGeneration;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          ipCtl.text = s.cleanIp;
+          hostCtl.text = s.frontHost;
+          myIp = '';
+          importedIps.clear();
+          importedIpMs.clear();
+        });
+      });
+    }
     if (_hostsCacheKey != s.userHosts.length) {
       _hostsCacheKey = s.userHosts.length;
       _hostsCache = s.allHosts;
@@ -6831,9 +7073,15 @@ class _ToolsState extends State<ToolsPage> {
                   },
                 ),
                 OutlinedButton.icon(
-                  icon: const Icon(Icons.public),
+                  icon: myIpBusy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.public),
                   label: Text(s.t('myip')),
-                  onPressed: _myIp,
+                  onPressed: myIpBusy ? null : _myIp,
                 ),
               ],
             ),
@@ -7394,6 +7642,25 @@ class _SettingsState extends State<SettingsPage> {
   bool _showCfKey = false;
   bool _warpBusy = false;
   bool _updateBusy = false;
+  int _seenDataGen = -1;
+
+  /// After reset/restore the store values changed under the
+  /// persistent Settings page: refresh every controller so a
+  /// later Apply cannot write pre-reset values back.
+  void _refreshControllers() {
+    _testUrl.text = s.testUrl;
+    _bypass.text = s.bypass;
+    _cleanIp.text = s.cleanIp;
+    _frontHost.text = s.frontHost;
+    _fragLen.text = s.fragLen;
+    _fragInt.text = s.fragInt;
+    _aiRemote.text = s.aiRemoteUrl;
+    _cfAccount.text = s.cfAccountId;
+    _cfKey.text = s.cfApiKey;
+    _ech.text = s.echConfig;
+    _ciphers.text = s.cipherSuites;
+    _dirtyConnection = false;
+  }
 
   @override
   void dispose() {
@@ -7627,14 +7894,6 @@ class _SettingsState extends State<SettingsPage> {
     if (mounted) toast(context, text);
   }
 
-  bool _validRange(String text, int max) {
-    final m = RegExp(r'^(\d+)-(\d+)$').firstMatch(text.trim());
-    if (m == null) return false;
-    final a = int.parse(m.group(1)!);
-    final b = int.parse(m.group(2)!);
-    return a >= 0 && b > a && b <= max;
-  }
-
   String get _fragPreset {
     final pair = '${s.fragLen}/${s.fragInt}';
     return switch (pair) {
@@ -7665,6 +7924,12 @@ class _SettingsState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_seenDataGen != s.dataGeneration) {
+      _seenDataGen = s.dataGeneration;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(_refreshControllers);
+      });
+    }
     final accent = Theme.of(context).colorScheme.primary;
     final modeNames = <String, String>{
       'smart': s.t('smart'),
@@ -7681,7 +7946,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFFA58BFF),
         title: s.t('cat_appearance'),
         desc: s.t('cat_appearance_d'),
-        keywords: 'language theme accent color appearance زبان پوسته رنگ',
+        keywords: 'language theme accent color appearance english persian farsi dark light زبان پوسته رنگ تأکید فارسی انگلیسی روشن تیره',
 
         children: [
           _label(s.t('language')),
@@ -7755,8 +8020,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF2BD67B),
         title: s.t('cat_connection'),
         desc: s.t('cat_connection_d'),
-        keywords:
-            'mode vpn proxy apps bypass strict failover حالت پروکسی برنامه',
+        keywords: 'mode vpn proxy apps bypass strict failover notification traffic personal smart automatic حالت پروکسی برنامه اعلان ترافیک شخصی هوشمند خودکار',
 
         children: [
           _label(s.t('defaultmode'), s.t('defaultmode_d')),
@@ -7765,6 +8029,11 @@ class _SettingsState extends State<SettingsPage> {
               (value: 'smart', label: s.t('smart'), icon: Icons.auto_awesome),
               (value: 'auto', label: s.t('auto'), icon: Icons.bolt),
               (value: 'cdn', label: s.t('cdn'), icon: Icons.cloud_outlined),
+              (
+                value: 'personal',
+                label: s.t('personal'),
+                icon: Icons.person_outline,
+              ),
               (
                 value: 'psiphon',
                 label: s.t('psiphon'),
@@ -7810,7 +8079,7 @@ class _SettingsState extends State<SettingsPage> {
           ),
           _field(
             controller: _bypass,
-            label: s.t('testurl'),
+            label: s.t('bypass'),
             helper: s.t('bypass_h'),
             maxLines: 3,
             onApply: () {
@@ -7850,9 +8119,27 @@ class _SettingsState extends State<SettingsPage> {
           _switch(
             icon: Icons.notifications_active_outlined,
             title: s.t('notiftraffic'),
-            desc: s.t('notiftrafficdesc'),
+            desc: s.notifPermissionDenied
+                ? _tr2(
+                    s,
+                    'Notification permission is denied in Android settings, so this cannot show.',
+                    'اجازه اعلان در تنظیمات اندروید رد شده، پس این نشان داده نمی‌شود.',
+                  )
+                : s.t('notiftrafficdesc'),
             value: s.notifTraffic,
-            onChanged: (v) => s.setNotifTraffic(v),
+            onChanged: (v) async {
+              final on = await s.setNotifTraffic(v);
+              if (v && !on) {
+                _toast(
+                  _tr2(
+                    s,
+                    'Notification permission denied — enable it in Android settings',
+                    'اجازه اعلان رد شد — از تنظیمات اندروید فعالش کن',
+                  ),
+                );
+              }
+              if (mounted) setState(() {});
+            },
           ),
         ],
       ),
@@ -7862,7 +8149,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF5AA2FF),
         title: s.t('cat_routing'),
         desc: s.t('cat_routing_d'),
-        keywords: 'dns routing iran ipv6 quic kill switch leak مسیریابی نشت',
+        keywords: 'dns routing iran ipv6 quic kill switch leak ads malicious block extra tools مسیریابی نشت تبلیغات مسدودسازی ابزار',
         children: [
           _label(s.t('dnsmode'), s.t('dnsmode_d')),
           _chips(
@@ -7982,7 +8269,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFFF0B429),
         title: s.t('cat_antifilter'),
         desc: s.t('cat_antifilter_d'),
-        keywords: 'fragment clean ip front host sni cdn فرگمنت آیپی تمیز هاست',
+        keywords: 'fragment clean ip front host sni cdn preset balanced strong gentle فرگمنت آیپی تمیز هاست پیش‌تنظیم',
         children: [
           _switch(
             icon: Icons.call_split_outlined,
@@ -7991,6 +8278,18 @@ class _SettingsState extends State<SettingsPage> {
             value: s.fragAll,
             connection: true,
             onChanged: (v) => s.fragAll = v,
+          ),
+          _switch(
+            icon: Icons.merge_type_outlined,
+            title: _tr2(s, 'Mux', 'مکس (Mux)'),
+            desc: _tr2(
+              s,
+              'Multiplex streams over one connection (concurrency 8), like other clients. Skipped automatically for flow configs.',
+              'چند جریان روی یک اتصال (هم‌زمانی ۸)، مثل بقیه کلاینت‌ها. برای کانفیگ‌های flow خودکار رد می‌شود.',
+            ),
+            value: s.extra.muxEnabled,
+            connection: true,
+            onChanged: (v) => s.extra.muxEnabled = v,
           ),
           _switch(
             icon: Icons.cloud_outlined,
@@ -8038,8 +8337,8 @@ class _SettingsState extends State<SettingsPage> {
                   label: s.t('fraglen'),
                   keyboardType: TextInputType.text,
                   onApply: () {
-                    if (!_validRange(_fragLen.text, 1000) ||
-                        !_validRange(_fragInt.text, 1000)) {
+                    if (!validFragRange(_fragLen.text, min: 1, max: 1000) ||
+                        !validFragRange(_fragInt.text, min: 0, max: 1000)) {
                       _toast(s.t('frag_values_invalid'));
                       return;
                     }
@@ -8057,8 +8356,8 @@ class _SettingsState extends State<SettingsPage> {
                   label: s.t('fragint'),
                   keyboardType: TextInputType.text,
                   onApply: () {
-                    if (!_validRange(_fragLen.text, 1000) ||
-                        !_validRange(_fragInt.text, 1000)) {
+                    if (!validFragRange(_fragLen.text, min: 1, max: 1000) ||
+                        !validFragRange(_fragInt.text, min: 0, max: 1000)) {
                       _toast(s.t('frag_values_invalid'));
                       return;
                     }
@@ -8078,7 +8377,7 @@ class _SettingsState extends State<SettingsPage> {
             keyboardType: TextInputType.url,
             onApply: () {
               final v = _cleanIp.text.trim();
-              if (v.isNotEmpty && !RegExp(r'^[A-Za-z0-9.\-:]+$').hasMatch(v)) {
+              if (!validCleanIp(v)) {
                 _toast(s.t('set_invalid'));
                 return;
               }
@@ -8094,8 +8393,7 @@ class _SettingsState extends State<SettingsPage> {
             keyboardType: TextInputType.url,
             onApply: () {
               final v = _frontHost.text.trim();
-              if (v.isNotEmpty &&
-                  !RegExp(r'^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$').hasMatch(v)) {
+              if (!validFrontHost(v)) {
                 _toast(s.t('set_invalid'));
                 return;
               }
@@ -8119,6 +8417,10 @@ class _SettingsState extends State<SettingsPage> {
             label: s.t('ech'),
             helper: s.t('ech_d'),
             onApply: () {
+              if (!validEchConfig(_ech.text)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
               s.echConfig = _ech.text.trim();
               _changed(connection: true);
               _toast(s.t('set_saved'));
@@ -8129,6 +8431,10 @@ class _SettingsState extends State<SettingsPage> {
             label: s.t('ciphers'),
             helper: s.t('ciphers_d'),
             onApply: () {
+              if (!validCipherSuites(_ciphers.text)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
               s.cipherSuites = _ciphers.text.trim();
               _changed(connection: true);
               _toast(s.t('set_saved'));
@@ -8142,8 +8448,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF3CC4BA),
         title: s.t('cat_modes'),
         desc: s.t('cat_modes_d'),
-        keywords:
-            'psiphon warp masque cdn emergency key identity سایفون وارپ کلید',
+        keywords: 'psiphon warp masque cdn emergency key identity country region سایفون وارپ کلید کشور منطقه هویت',
         children: [
           _nav(
             icon: Icons.shield_moon_outlined,
@@ -8198,10 +8503,31 @@ class _SettingsState extends State<SettingsPage> {
                 onPressed: _connected || _busy || _warpBusy
                     ? null
                     : () async {
+                        if (!await confirm(
+                          context,
+                          s,
+                          _tr2(
+                            s,
+                            'Replace the saved WARP identity with a new one?',
+                            'هویت ذخیره‌شده WARP با یک هویت جدید جایگزین شود؟',
+                          ),
+                        ))
+                          return;
                         setState(() => _warpBusy = true);
-                        final ok = await s.refreshWarpIdentity();
-                        if (mounted) setState(() => _warpBusy = false);
-                        _toast(s.t(ok ? 'warp_key_done' : 'warp_key_failed'));
+                        try {
+                          final ok = await s.refreshWarpIdentity();
+                          _toast(
+                            ok
+                                ? _tr2(
+                                    s,
+                                    'New WARP identity saved; it applies on next connect',
+                                    'هویت جدید WARP ذخیره شد؛ از اتصال بعدی اعمال می‌شود',
+                                  )
+                                : s.t('warp_key_failed'),
+                          );
+                        } finally {
+                          if (mounted) setState(() => _warpBusy = false);
+                        }
                       },
               ),
               OutlinedButton.icon(
@@ -8230,8 +8556,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF5FD068),
         title: s.t('cat_providers'),
         desc: s.t('cat_providers_d'),
-        keywords:
-            'providers subscriptions update order پروایدر اشتراک به‌روزرسانی',
+        keywords: 'providers subscriptions update order enable disable پروایدر اشتراک به‌روزرسانی ترتیب فعال',
         children: [ProvidersPanel(s: s, locked: _connected || _busy)],
       ),
       _section(
@@ -8240,7 +8565,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFFFF6B6B),
         title: s.t('cat_testing'),
         desc: s.t('cat_testing_d'),
-        keywords: 'ping delay test sort delete url پینگ تست مرتب حذف',
+        keywords: 'ping delay test sort delete url confirm auto sort پینگ تست مرتب حذف تأیید',
         children: [
           _field(
             controller: _testUrl,
@@ -8294,7 +8619,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF4DA3FF),
         title: s.t('cat_sharing'),
         desc: s.t('cat_sharing_d'),
-        keywords: 'share lan hotspot proxy join اشتراک هات‌اسپات',
+        keywords: 'share lan hotspot proxy join port اشتراک هات‌اسپات پورت',
         children: [
           _nav(
             icon: Icons.share_outlined,
@@ -8314,7 +8639,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFFB388FF),
         title: s.t('cat_ai'),
         desc: s.t('cat_ai_d'),
-        keywords: 'ai chat model key remote psiphon هوش مصنوعی چت مدل کلید',
+        keywords: 'ai chat model key remote psiphon cloudflare account هوش مصنوعی چت مدل کلید حساب',
         children: [
           _nav(
             icon: Icons.auto_awesome,
@@ -8336,7 +8661,6 @@ class _SettingsState extends State<SettingsPage> {
             value: s.aiViaPsiphon,
             onChanged: (v) => s.aiViaPsiphon = v,
           ),
-          _label(s.t('airemote'), s.t('airemote_h')),
           _field(
             controller: _aiRemote,
             label: s.t('airemote'),
@@ -8373,6 +8697,10 @@ class _SettingsState extends State<SettingsPage> {
             controller: _cfAccount,
             label: s.t('cfaccount'),
             onApply: () {
+              if (!validKeyField(_cfAccount.text)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
               s.cfAccountId = _cfAccount.text.trim();
               _changed();
               _toast(s.t('set_saved'));
@@ -8394,6 +8722,10 @@ class _SettingsState extends State<SettingsPage> {
               onPressed: () => setState(() => _showCfKey = !_showCfKey),
             ),
             onApply: () {
+              if (!validKeyField(_cfKey.text)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
               s.cfApiKey = _cfKey.text.trim();
               _changed();
               _toast(s.t('set_saved'));
@@ -8407,7 +8739,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF26A69A),
         title: s.t('cat_data'),
         desc: s.t('cat_data_d'),
-        keywords: 'backup restore export reset data پشتیبان بازیابی بازنشانی',
+        keywords: 'backup restore export reset data delete clear پشتیبان بازیابی بازنشانی حذف پاک',
         children: [
           Text(
             s.t('cat_backup_d'),
@@ -8565,8 +8897,10 @@ class _SettingsState extends State<SettingsPage> {
             ),
             onTap: () async {
               if (await confirm(context, s, s.t('reset'))) {
-                s.resetAll();
-                _toast(s.t('set_saved'));
+                await s.resetAll();
+                _refreshControllers();
+                if (mounted) setState(() {});
+                _toast(_tr2(s, 'All data reset', 'همه داده‌ها بازنشانی شد'));
               }
             },
           ),
@@ -8578,7 +8912,7 @@ class _SettingsState extends State<SettingsPage> {
         color: const Color(0xFF90A4AE),
         title: s.t('cat_about'),
         desc: s.t('cat_about_d'),
-        keywords: 'logs update version about telegram developer گزارش نسخه به‌روزرسانی',
+        keywords: 'logs update version about telegram developer diagnostics battery گزارش نسخه به‌روزرسانی عیب‌یابی باتری',
         children: [
           _label(s.t('coreloglevel'), s.t('coreloglevel_d')),
           _chips(
@@ -8643,15 +8977,21 @@ class _SettingsState extends State<SettingsPage> {
                 ? null
                 : () async {
                     setState(() => _updateBusy = true);
-                    final r = await s.checkUpdate();
-                    if (mounted) setState(() => _updateBusy = false);
-                    _toast(r);
+                    try {
+                      _toast(await s.checkUpdate());
+                    } finally {
+                      if (mounted) setState(() => _updateBusy = false);
+                    }
                   },
           ),
           _nav(
             icon: Icons.bug_report_outlined,
             title: s.t('diag_export'),
-            subtitle: s.t('cat_about_d'),
+            subtitle: _tr2(
+              s,
+              'Copy a redacted report for support',
+              'گزارش پاک‌سازی‌شده برای پشتیبانی کپی کن',
+            ),
             trailing: const Icon(Icons.copy_outlined),
             onTap: () => copyText(context, s, s.diagnosticsText()),
           ),
@@ -8829,6 +9169,33 @@ class _SettingsState extends State<SettingsPage> {
             });
           }),
         ),
+        if (s.storeWriteError.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: dangerColor(context).withOpacity(.12),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: dangerColor(context).withOpacity(.5)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.error_outline, color: dangerColor(context)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _tr2(
+                      s,
+                      'Saving failed — changes may not persist. Free some storage and restart the app.',
+                      'ذخیره نشد — تغییرات ممکن است نماند. کمی فضا خالی کن و برنامه را دوباره باز کن.',
+                    ),
+                    style: const TextStyle(height: 1.4),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         if (_dirtyConnection && _connected) ...[
           const SizedBox(height: 12),
           Container(

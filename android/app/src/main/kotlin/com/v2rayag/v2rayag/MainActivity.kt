@@ -44,10 +44,34 @@ class MainActivity : FlutterActivity() {
     // recreated activity must reuse the running tunnel, not orphan it.
     private val psiphon get() = PsiphonBridgeHolder.get(applicationContext)
 
+    // Pending Dart result for requestNotificationPermission:
+    // resolved with the user's real answer, never assumed.
+    private var notifPermResult: MethodChannel.Result? = null
+
+    private fun notificationGranted(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        // No permission request on launch: it is asked when the
+        // user turns the traffic notification on (Settings), so
+        // a denial is a deliberate choice the UI can report.
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            notifPermResult?.success(granted)
+            notifPermResult = null
         }
     }
 
@@ -71,12 +95,45 @@ class MainActivity : FlutterActivity() {
                         Handler(Looper.getMainLooper()).post { result.success(ms) }
                     }.start()
                 }
+                "geoLookup" -> {
+                    val cfg = call.argument<String>("config") ?: ""
+                    val urls = call.argument<List<String>>("urls") ?: emptyList()
+                    val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong() ?: 25000L)
+                        .coerceIn(1000L, 60000L)
+                    Thread {
+                        val bodies = geoLookup(cfg, urls, timeoutMs)
+                        Handler(Looper.getMainLooper()).post { result.success(bodies) }
+                    }.start()
+                }
                 "trafficNotification" -> result.success(
                     trafficNotification(
                         call.argument<String>("title") ?: "V2rayAG",
                         call.argument<String>("text") ?: ""
                     )
                 )
+                "notificationPermission" -> result.success(notificationGranted())
+                "requestNotificationPermission" -> {
+                    if (notificationGranted()) {
+                        result.success(true)
+                    } else {
+                        notifPermResult?.success(false)
+                        notifPermResult = result
+                        requestPermissions(
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1
+                        )
+                    }
+                }
+                "shareText" -> {
+                    try {
+                        val i = Intent(Intent.ACTION_SEND)
+                        i.type = "text/plain"
+                        i.putExtra(Intent.EXTRA_TEXT, call.argument<String>("text") ?: "")
+                        startActivity(Intent.createChooser(i, "V2rayAG"))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
                 "cancelTrafficNotification" -> {
                     trafficNotificationManager().cancel(TRAFFIC_NOTIFICATION_ID)
                     result.success(true)
@@ -262,10 +319,241 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Exit geo through a throwaway Xray core built from the
+     * connected config: a SOCKS inbound on a free port with
+     * generated username/password auth that this app sets and
+     * therefore knows (never the plugin's random unknown
+     * credentials — in VPN mode flutter_vless rewrites every
+     * managed live inbound to a secret Dart never sees, which
+     * is why config connects showed blank IP/location). Each
+     * geo URL is fetched through that inbound; bodies go back
+     * to Dart, which alone decides consensus (>=2 agreeing
+     * sources, strict majority) — a lone or disagreeing answer
+     * stays unknown there. The config arrives routing-pinned
+     * to its proxy outbound (delayTestConfig), and this core
+     * runs under our UID (excluded from our TUN), so answers
+     * describe the connected config's exit, never the phone.
+     * Sequential, hard deadline, process always destroyed.
+     */
+    private fun geoLookup(configJson: String, urls: List<String>, timeoutMs: Long): List<String> {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        var process: java.lang.Process? = null
+        val file = File(noBackupFilesDir, "geo-" + UUID.randomUUID() + ".json")
+        val bodies = ArrayList<String>()
+        try {
+            val socksPort = ServerSocket(0).use { it.localPort }
+            val user = "v2rayag-" + UUID.randomUUID().toString().replace("-", "").take(16)
+            val pass = UUID.randomUUID().toString().replace("-", "")
+            val json = JSONObject(configJson)
+            json.put("log", JSONObject().put("loglevel", "none"))
+            json.remove("api"); json.remove("stats")
+            json.remove("observatory"); json.remove("burstObservatory")
+            json.put("inbounds", JSONArray().put(
+                JSONObject().put("tag", "socks-in").put("listen", "127.0.0.1")
+                    .put("port", socksPort).put("protocol", "socks")
+                    .put("settings", JSONObject().put("auth", "password")
+                        .put("accounts", JSONArray().put(
+                            JSONObject().put("user", user).put("pass", pass)))
+                        .put("udp", false))
+                    .put("sniffing", JSONObject().put("enabled", true)
+                        .put("routeOnly", true)
+                        .put("destOverride", JSONArray().put("http").put("tls")))
+            ))
+            file.writeText(json.toString())
+            for (name in listOf("geoip.dat", "geosite.dat")) {
+                val out = File(filesDir, name)
+                if (!out.exists()) {
+                    try {
+                        assets.open(name).use { input ->
+                            out.outputStream().use { input.copyTo(it) }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            val exe = File(applicationInfo.nativeLibraryDir, "libxray.so")
+            if (!exe.exists()) return bodies
+            val builder = ProcessBuilder(exe.absolutePath, "run", "-config", file.absolutePath)
+                .directory(noBackupFilesDir).redirectErrorStream(true)
+            builder.environment()["XRAY_LOCATION_ASSET"] = filesDir.absolutePath
+            process = builder.start()
+            Thread {
+                try {
+                    process.inputStream.use { stream ->
+                        val buf = ByteArray(4096)
+                        while (stream.read(buf) >= 0) {}
+                    }
+                } catch (_: Exception) {}
+            }.apply { isDaemon = true; start() }
+            // Wait for the inbound to accept (core boot), bounded.
+            var up = false
+            while (System.nanoTime() < deadline && !up) {
+                if (!process.isAlive) return bodies
+                try {
+                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", socksPort), 300) }
+                    up = true
+                } catch (_: Exception) { Thread.sleep(150) }
+            }
+            if (!up) return bodies
+            var locatedBodies = 0
+            for ((index, url) in urls.withIndex()) {
+                if (System.nanoTime() >= deadline) break
+                if (!process.isAlive) break
+                // Four located answers are enough for consensus;
+                // plain-IP sources only matter when located ones fail.
+                if (locatedBodies >= 4) break
+                val remaining = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
+                if (remaining <= 0) break
+                val uri = try { URI(url) } catch (_: Exception) { continue }
+                val host = uri.host ?: continue
+                val secure = uri.scheme == "https"
+                val targetPort = if (uri.port >= 0) uri.port else if (secure) 443 else 80
+                val body = socksHttpGetBody(
+                    socksPort, host, targetPort, secure, uri,
+                    remaining.coerceAtMost(6000), user, pass)
+                if (body != null) {
+                    bodies.add(body)
+                    if (index < 4) locatedBodies++
+                }
+            }
+            return bodies
+        } catch (_: Exception) {
+            return bodies
+        } finally {
+            try {
+                process?.destroy()
+                if (process?.waitFor(1, TimeUnit.SECONDS) == false) process.destroyForcibly()
+            } catch (_: Exception) {}
+            file.delete()
+        }
+    }
+
+    /** SOCKS5 CONNECT (known auth) + HTTP GET; response body on
+     *  HTTP 200 (chunked decoded), else null. Capped at 64 KiB. */
+    private fun socksHttpGetBody(
+        socksPort: Int, host: String, targetPort: Int,
+        secure: Boolean, uri: URI, budgetMs: Int,
+        user: String, pass: String
+    ): String? {
+        var socket: Socket? = null
+        try {
+            socket = Socket()
+            socket.connect(InetSocketAddress("127.0.0.1", socksPort),
+                budgetMs.coerceIn(200, 2000))
+            socket.soTimeout = budgetMs.coerceAtLeast(200)
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+            output.write(byteArrayOf(5, 2, 0, 2)); output.flush()
+            if (input.read() != 5) return null
+            when (input.read()) {
+                0 -> {}
+                2 -> {
+                    val u = user.toByteArray(Charsets.US_ASCII)
+                    val pw = pass.toByteArray(Charsets.US_ASCII)
+                    output.write(byteArrayOf(1, u.size.toByte()) + u +
+                        byteArrayOf(pw.size.toByte()) + pw)
+                    output.flush()
+                    if (input.read() != 1 || input.read() != 0) return null
+                }
+                else -> return null
+            }
+            val name = host.toByteArray(Charsets.US_ASCII)
+            output.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()) + name +
+                byteArrayOf((targetPort shr 8).toByte(), targetPort.toByte()))
+            output.flush()
+            val head = ByteArray(4)
+            if (!readFully(input, head)) return null
+            if (head[0].toInt() != 5 || head[1].toInt() != 0) return null
+            val addrLen = when (head[3].toInt()) {
+                1 -> 4; 4 -> 16; 3 -> input.read(); else -> return null
+            }
+            if (addrLen < 0 || !readFully(input, ByteArray(addrLen + 2))) return null
+            var transport: Socket = socket
+            if (secure) {
+                val factory = javax.net.ssl.SSLSocketFactory.getDefault()
+                        as javax.net.ssl.SSLSocketFactory
+                val tls = factory.createSocket(socket, host, targetPort, true)
+                        as javax.net.ssl.SSLSocket
+                tls.sslParameters = tls.sslParameters.apply {
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
+                tls.soTimeout = budgetMs.coerceAtLeast(200)
+                tls.startHandshake()
+                transport = tls
+            }
+            val path = (uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/") +
+                (uri.rawQuery?.let { "?" + it } ?: "")
+            transport.getOutputStream().write(
+                ("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n" +
+                    "User-Agent: V2rayAG\r\nAccept: application/json\r\n" +
+                    "Connection: close\r\n\r\n")
+                    .toByteArray(Charsets.US_ASCII))
+            transport.getOutputStream().flush()
+            val raw = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            val tin = transport.getInputStream()
+            while (raw.size() <= 65536) {
+                val n = tin.read(buf)
+                if (n < 0) break
+                raw.write(buf, 0, n)
+            }
+            return httpBody(raw.toByteArray())
+        } catch (_: Exception) {
+            return null
+        } finally {
+            try { socket?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /** Body of a raw HTTP/1.1 response; only 200 counts,
+     *  chunked and content-length both decoded, else null. */
+    private fun httpBody(bytes: ByteArray): String? {
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val headEnd = text.indexOf("\r\n\r\n")
+        if (headEnd < 0) return null
+        val headLines = text.substring(0, headEnd).split("\r\n")
+        if (headLines.isEmpty() || !headLines.first().contains(" 200")) return null
+        var chunked = false
+        var length: Int? = null
+        for (line in headLines.drop(1)) {
+            val i = line.indexOf(':')
+            if (i <= 0) continue
+            val k = line.substring(0, i).trim().lowercase()
+            val v = line.substring(i + 1).trim().lowercase()
+            if (k == "transfer-encoding" && v.contains("chunked")) chunked = true
+            if (k == "content-length") length = v.toIntOrNull()
+        }
+        var body = bytes.copyOfRange(headEnd + 4, bytes.size)
+        if (chunked) {
+            val out = ByteArrayOutputStream()
+            var pos = 0
+            while (true) {
+                var eol = -1
+                for (i in pos until body.size - 1) {
+                    if (body[i] == 13.toByte() && body[i + 1] == 10.toByte()) { eol = i; break }
+                }
+                if (eol < 0) return null
+                val size = String(body, pos, eol - pos, Charsets.US_ASCII)
+                    .trim().split(';').first().toIntOrNull(16) ?: return null
+                if (size == 0) break
+                val start = eol + 2
+                if (start + size > body.size) return null
+                out.write(body, start, size)
+                pos = start + size + 2
+                if (pos > body.size) return null
+            }
+            body = out.toByteArray()
+        } else if (length != null && body.size > length) {
+            body = body.copyOfRange(0, length)
+        }
+        return String(body, Charsets.UTF_8)
+    }
+
     /** SOCKS5 CONNECT + HTTP GET; ms to the status line, or -1. */
     private fun socksHttpGet(
         socksPort: Int, host: String, targetPort: Int,
-        secure: Boolean, uri: URI, budgetMs: Int
+        secure: Boolean, uri: URI, budgetMs: Int,
+        user: String = "", pass: String = ""
     ): Int {
         var socket: Socket? = null
         try {
@@ -276,8 +564,27 @@ class MainActivity : FlutterActivity() {
             socket.soTimeout = budgetMs.coerceAtLeast(200)
             val input = socket.getInputStream()
             val output = socket.getOutputStream()
-            output.write(byteArrayOf(5, 1, 0)); output.flush()
-            if (input.read() != 5 || input.read() != 0) return -1
+            if (user.isEmpty()) {
+                output.write(byteArrayOf(5, 1, 0)); output.flush()
+                if (input.read() != 5 || input.read() != 0) return -1
+            } else {
+                // Known-auth inbound: offer username/password
+                // (RFC 1929) alongside no-auth, answer if picked.
+                output.write(byteArrayOf(5, 2, 0, 2)); output.flush()
+                if (input.read() != 5) return -1
+                when (input.read()) {
+                    0 -> {}
+                    2 -> {
+                        val u = user.toByteArray(Charsets.US_ASCII)
+                        val pw = pass.toByteArray(Charsets.US_ASCII)
+                        output.write(byteArrayOf(1, u.size.toByte()) + u +
+                            byteArrayOf(pw.size.toByte()) + pw)
+                        output.flush()
+                        if (input.read() != 1 || input.read() != 0) return -1
+                    }
+                    else -> return -1
+                }
+            }
             val name = host.toByteArray(Charsets.US_ASCII)
             output.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()) + name +
                 byteArrayOf((targetPort shr 8).toByte(), targetPort.toByte()))
@@ -356,14 +663,24 @@ class MainActivity : FlutterActivity() {
         ) return false
         val nm = trafficNotificationManager()
         if (Build.VERSION.SDK_INT >= 26) {
+            // IMPORTANCE_DEFAULT (silent): a LOW channel's icon
+            // is shade-only on stock/OEM SystemUI, so the
+            // antlered V never reached the status bar and only
+            // the plugin foreground notification's generic "i"
+            // showed there. New channel id because importance
+            // cannot be raised on an existing channel. Sound
+            // and vibration stay off; onlyAlertOnce below keeps
+            // the per-second updates silent.
             nm.createNotificationChannel(
                 NotificationChannel(
                     TRAFFIC_CHANNEL_ID,
                     "Live traffic",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Download/upload speed and session total while connected"
                     setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
                 }
             )
         }
@@ -391,7 +708,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val TRAFFIC_CHANNEL_ID = "v2rayag_traffic"
+        private const val TRAFFIC_CHANNEL_ID = "v2rayag_traffic_v2"
         private const val TRAFFIC_NOTIFICATION_ID = 741001
     }
 

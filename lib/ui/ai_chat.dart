@@ -1870,7 +1870,16 @@ class _AiChatState extends State<AiChatPage> {
     final ph = s.psiphon.state.phase;
     if (ph == PsiphonPhase.connected) return true;
     if (ph != PsiphonPhase.connecting) {
-      await s.psiphon.configure(egressRegion: s.psiCountry);
+      // Proxy form only (no VPN layer), so meek stays allowed;
+      // the country pin is exact. A configure failure is
+      // surfaced as a failed start, never a connect on a
+      // stale setup.
+      s.psiphon.allowMeek = true;
+      final configured = await s.psiphon.configure(
+        egressRegion: s.psiCountry,
+        exactRegion: s.psiCountry.isNotEmpty,
+      );
+      if (!configured) return false;
       await s.psiphon.connect();
       _psiStartedByAi = true;
     }

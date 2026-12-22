@@ -72,6 +72,31 @@ Color readableAccentFor(Brightness b, Color c) =>
 Color readableAccent(BuildContext context, Color c) =>
     readableAccentFor(Theme.of(context).brightness, c);
 
+/// WCAG contrast ratio between two colours (1..21). Pure.
+double contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  final hi = la > lb ? la : lb;
+  final lo = la > lb ? lb : la;
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/// The accent as actually used for primary text/icons/buttons.
+/// Dark themes keep the picked colour exactly. On the light
+/// theme several accents (yellow, green, teal) sit near 2:1 on
+/// near-white, so darken toward black until the accent reads
+/// at >= 4.5:1 against the light surface; hue is preserved.
+/// Pure, so every accent x theme pair is unit-tested.
+Color accentForBrightness(Brightness b, Color accent) {
+  if (b != Brightness.light) return accent;
+  const surface = Color(0xFFFFFFFF);
+  var c = accent;
+  for (var i = 0; i < 40 && contrastRatio(c, surface) < 4.5; i++) {
+    c = Color.lerp(c, Colors.black, .08)!;
+  }
+  return c;
+}
+
 /// Connected/ok green (was 0xFF2BD67B, ~1.9:1 on white).
 Color connectedGreenFor(Brightness b) =>
     b == Brightness.light ? const Color(0xFF15803D) : const Color(0xFF2BD67B);

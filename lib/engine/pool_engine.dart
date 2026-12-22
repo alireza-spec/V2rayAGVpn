@@ -72,6 +72,242 @@ List<Candidate> dedupeCandidatesByLink(List<Candidate> cands) {
   ];
 }
 
+/// Identity of a candidate for dedupe: protocol + endpoint
+/// (host:port) + credential (uuid/password) + the transport
+/// fields that can change where traffic actually goes (network,
+/// security, SNI/Host/path/service, REALITY keys, flow). The
+/// remark and cosmetic params (fp, alpn, allowInsecure, ech)
+/// are NOT part of it: phone log 2026-12-22, Automatic
+/// real-delay tested the same TR Gaming server 10 times because
+/// the bundle carried it 10 times under links that differed
+/// only outside the endpoint+credential, and exact-link dedupe
+/// saw 10 distinct configs. Distinct endpoint, credential or
+/// transport keeps a candidate distinct. Falls back to the
+/// link without its fragment when the config cannot be read.
+String candidateIdentityKey(Candidate c) {
+  try {
+    final d = jsonDecode(c.config);
+    if (d is Map<String, dynamic>) {
+      final obs = d['outbounds'];
+      if (obs is List) {
+        for (final o in obs) {
+          if (o is! Map<String, dynamic>) continue;
+          final proto = '${o['protocol'] ?? ''}'.toLowerCase();
+          if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns') {
+            continue;
+          }
+          final s = o['settings'];
+          if (s is! Map<String, dynamic>) break;
+          String host = '';
+          var port = 0;
+          var cred = '';
+          final vn = s['vnext'];
+          if (vn is List && vn.isNotEmpty && vn.first is Map) {
+            final v0 = (vn.first as Map).cast<String, dynamic>();
+            host = '${v0['address'] ?? ''}';
+            port = (v0['port'] as num?)?.toInt() ?? 0;
+            final users = v0['users'];
+            if (users is List && users.isNotEmpty && users.first is Map) {
+              final u0 = (users.first as Map).cast<String, dynamic>();
+              cred = '${u0['id'] ?? u0['password'] ?? ''}';
+              final flow = '${u0['flow'] ?? ''}';
+              if (flow.isNotEmpty) cred = '$cred|$flow';
+            }
+          }
+          if (host.isEmpty) host = '${s['address'] ?? ''}';
+          if (port <= 0) port = (s['port'] as num?)?.toInt() ?? 0;
+          if (cred.isEmpty) {
+            cred = '${s['id'] ?? s['password'] ?? s['secretKey'] ?? ''}';
+          }
+          final servers = s['servers'];
+          if (servers is List && servers.isNotEmpty && servers.first is Map) {
+            final s0 = (servers.first as Map).cast<String, dynamic>();
+            if (host.isEmpty) host = '${s0['address'] ?? ''}';
+            if (port <= 0) port = (s0['port'] as num?)?.toInt() ?? 0;
+            if (cred.isEmpty) {
+              cred =
+                  '${s0['password'] ?? s0['method'] ?? ''}'
+                  '${s0['users'] is List && (s0['users'] as List).isNotEmpty ? '|${((s0['users'] as List).first as Map)['id'] ?? ''}' : ''}';
+            }
+          }
+          final peers = s['peers'];
+          if (host.isEmpty &&
+              peers is List &&
+              peers.isNotEmpty &&
+              peers.first is Map) {
+            final ep = '${(peers.first as Map)['endpoint'] ?? ''}';
+            final cut = ep.lastIndexOf(':');
+            if (cut > 0) {
+              host = ep.substring(0, cut);
+              port = int.tryParse(ep.substring(cut + 1)) ?? 0;
+            }
+          }
+          if (host.isEmpty || port <= 0) break;
+          final ss = o['streamSettings'];
+          var transport = '';
+          if (ss is Map) {
+            final m = ss.cast<String, dynamic>();
+            String nested(String key, List<String> fields) {
+              final v = m[key];
+              if (v is! Map) return '';
+              return fields.map((f) => '${v[f] ?? ''}').join('/');
+            }
+
+            transport = [
+              '${m['network'] ?? ''}',
+              '${m['security'] ?? ''}',
+              nested('tlsSettings', ['serverName']),
+              nested('realitySettings', ['serverName', 'publicKey', 'shortId']),
+              nested('wsSettings', ['path']),
+              nested('httpupgradeSettings', ['path', 'host']),
+              nested('xhttpSettings', ['path', 'host', 'mode']),
+              nested('splithttpSettings', ['path', 'host']),
+              nested('grpcSettings', ['serviceName']),
+              nested('hysteriaSettings', ['version']),
+            ].join('|');
+            // MASQUE/WireGuard variants on one endpoint are NOT
+            // duplicates: alpn picks H3 vs H2, finalmask picks
+            // fragment/noise — deduping them would silently drop
+            // the fragment candidate from its only window.
+            if (proto == 'masque' || proto == 'wireguard') {
+              transport =
+                  '$transport|${nested('tlsSettings', ['alpn'])}'
+                  '|${m['finalmask'] == null ? '' : 'finalmask'}';
+            }
+            // ws Host header can route to a different backend.
+            final ws = m['wsSettings'];
+            if (ws is Map && ws['headers'] is Map) {
+              transport = '$transport|${(ws['headers'] as Map)['Host'] ?? ''}';
+            }
+          }
+          return '$proto|${host.toLowerCase()}|$port|$cred|$transport';
+        }
+      }
+    }
+  } catch (_) {}
+  final hash = c.link.indexOf('#');
+  return hash < 0 ? c.link : c.link.substring(0, hash);
+}
+
+/// Dedupe by [candidateIdentityKey], first occurrence wins
+/// (input order is already ranked/sampled). This is the dedupe
+/// Automatic ranking and the attempt set use; exact-link
+/// dedupe alone let 10 copies of one server burn the whole
+/// real-delay test set.
+List<Candidate> dedupeCandidates(List<Candidate> cands) {
+  final seen = <String>{};
+  return [
+    for (final c in cands)
+      if (seen.add(candidateIdentityKey(c))) c,
+  ];
+}
+
+/// Known loopback inbounds the app itself adds to every config
+/// it starts, so the exit-IP/geo lookup (and traffic proof)
+/// always has a local SOCKS/HTTP proxy whose port AND auth the
+/// app knows. The flutter_vless-generated config carries only
+/// its tun2socks SOCKS inbound (10807), and in VPN mode the
+/// plugin's native side rewrites every managed inbound's
+/// accounts to random credentials the Dart side never sees —
+/// that is why config connects showed blank IP/location while
+/// Psiphon (known 10818/10819, no auth) filled in. Managed
+/// tags (socks-in/http-in) + loopback listen are the shape the
+/// plugin's session authorization accepts; a custom tag is
+/// rejected INVALID_CONFIG. In proxy-only mode the known auth
+/// survives and the lookup rides these inbounds directly; in
+/// VPN mode the native rewrite still locks them, so the geo
+/// lookup then falls back to a throwaway core built from the
+/// same config with a known-auth SOCKS inbound (see
+/// Native.geoLookup) — either way the measured exit is the
+/// connected config's exit, never a guess.
+const kLocalSocksPort = 10808;
+const kLocalHttpPort = 10809;
+
+/// Returns [cfgJson] with the known-auth loopback SOCKS
+/// (127.0.0.1:[kLocalSocksPort], tag socks-in) and HTTP
+/// (127.0.0.1:[kLocalHttpPort], tag http-in) inbounds ensured:
+/// an existing socks/http inbound on one of those ports is
+/// normalized to the known tag/listen/auth, a missing one is
+/// added, and every other inbound (the plugin's tun2socks
+/// SOCKS on 10807, user JSON inbounds) is left untouched.
+/// Returns the input unchanged on any parse failure — never
+/// break a start on a patch failure.
+String ensureLocalInbounds(
+  String cfgJson, {
+  required String user,
+  required String pass,
+}) {
+  try {
+    final d = jsonDecode(cfgJson);
+    if (d is! Map<String, dynamic>) return cfgJson;
+    final raw = d['inbounds'];
+    final inbounds = <Map<String, dynamic>>[
+      if (raw is List)
+        for (final i in raw)
+          if (i is Map) i.cast<String, dynamic>(),
+    ];
+    Map<String, dynamic> known(String proto, int port, String tag) => {
+      'tag': tag,
+      'listen': '127.0.0.1',
+      'port': port,
+      'protocol': proto,
+      'settings': {
+        if (proto == 'socks') 'auth': 'password',
+        'accounts': [
+          {'user': user, 'pass': pass},
+        ],
+        if (proto == 'socks') 'udp': true,
+      },
+      'sniffing': {
+        'enabled': true,
+        'destOverride': ['http', 'tls', 'quic'],
+        'routeOnly': true,
+      },
+    };
+    for (final (proto, port, tag) in [
+      ('socks', kLocalSocksPort, 'socks-in'),
+      ('http', kLocalHttpPort, 'http-in'),
+    ]) {
+      final idx = inbounds.indexWhere(
+        (i) =>
+            '${i['protocol']}'.toLowerCase() == proto &&
+            (i['port'] as num?)?.toInt() == port,
+      );
+      if (idx >= 0) {
+        // Keep an existing managed tag (routing rules may
+        // reference it); a custom tag would be rejected by the
+        // plugin's VPN session authorization, so it is renamed.
+        final existingTag = '${inbounds[idx]['tag'] ?? ''}';
+        const managed = {'socks', 'socks-in', 'http', 'http-in'};
+        inbounds[idx] = known(
+          proto,
+          port,
+          managed.contains(existingTag) ? existingTag : tag,
+        );
+      } else if (!inbounds.any((i) => (i['port'] as num?)?.toInt() == port)) {
+        // Port free: add ours. If another protocol already owns
+        // the port, leave the config alone rather than clash.
+        inbounds.add(known(proto, port, tag));
+      }
+    }
+    d['inbounds'] = inbounds;
+    return jsonEncode(d);
+  } catch (_) {
+    return cfgJson;
+  }
+}
+
+/// Geo lookup retry schedule (background, never blocks
+/// Connected): quick first retry while the tunnel settles,
+/// then backing off. The old single 20s retry left the card
+/// blank for the whole session when it also failed.
+const kGeoRetryDelays = <Duration>[
+  Duration(seconds: 5),
+  Duration(seconds: 15),
+  Duration(seconds: 30),
+  Duration(seconds: 60),
+];
+
 /// Bounded attempt set for one connect run: reachable / real-proven
 /// first (input order is already ranked), then the rest, at most
 /// [maxAttempts]. A real-delay timeout is unknown, never a reason
@@ -91,7 +327,9 @@ List<Candidate> selectAttemptCandidates(
   final proven = <Candidate>[];
   final rest = <Candidate>[];
   for (final c in ranked) {
-    if (!seen.add(c.link) ||
+    // Identity, not exact link: 10 copies of one server must
+    // not fill the whole attempt set either.
+    if (!seen.add(candidateIdentityKey(c)) ||
         rejected.contains(c.link) ||
         alreadyTried.contains(c.link)) {
       continue;
@@ -702,6 +940,17 @@ List<String> extractSubUrls(String text) {
 /// v10.1.7: display name of a JSON config: its server, or a
 /// generic label when the server cannot be read.
 String jsonConfigName(String cfg) {
+  // A declared remark is the candidate's identity (WARP
+  // candidates carry 'MASQUE H3 162.159.198.1:443' /
+  // 'WireGuard 162.159.192.1:2408' there); bare host:port made
+  // plain/fragment/H3 attempts indistinguishable in the log.
+  try {
+    final d = jsonDecode(cfg);
+    if (d is Map<String, dynamic>) {
+      final r = '${d['remarks'] ?? ''}'.trim();
+      if (r.isNotEmpty && r != 'null') return r;
+    }
+  } catch (_) {}
   final hp = jsonServerHostPort(cfg);
   if (hp == null) return 'JSON config';
   return '${hp.host}:${hp.port}';
@@ -863,8 +1112,10 @@ String? httpBodyFromResponse(List<int> bytes) {
   for (final line in lines.skip(1)) {
     final i = line.indexOf(':');
     if (i > 0) {
-      headers[line.substring(0, i).trim().toLowerCase()] =
-          line.substring(i + 1).trim().toLowerCase();
+      headers[line.substring(0, i).trim().toLowerCase()] = line
+          .substring(i + 1)
+          .trim()
+          .toLowerCase();
     }
   }
   var body = bytes.sublist(headEnd + 4);
@@ -1025,6 +1276,11 @@ class EngineState {
   final int step; // 0 fetch, 1 test, 2 connect, 3 verify
   final String message;
   final String? configName, exitIp, location, realIp, proxyInfo, providerName;
+  // The connected server's own host resolved to an IP (ingress),
+  // shown on its own row, separate from the measured exit IP:
+  // the two differ on relay/CDN configs and conflating them
+  // showed the server's city as the exit location before.
+  final String? serverIp;
   // v10.1.1: the exit country code (lowercase, e.g. 'us'), for the
   // Home button's flag wash. Separate from location (which embeds
   // a flag emoji + name) so the button never has to parse text.
@@ -1050,6 +1306,7 @@ class EngineState {
     this.message = '',
     this.configName,
     this.exitIp,
+    this.serverIp,
     this.location,
     this.realIp,
     this.proxyInfo,
@@ -1119,6 +1376,7 @@ String tuneConfig(
   bool blockMalicious = false,
   bool geoExtReady = false,
   String customDns = '',
+  bool mux = true,
 }) {
   try {
     final m = jsonDecode(cfgJson);
@@ -1135,7 +1393,11 @@ String tuneConfig(
       'servers',
       () => dnsServersFor(dnsMode, customDns: customDns),
     );
-    dns['queryStrategy'] = ipv6 ? 'UseIPv6' : 'UseIPv4';
+    // UseIP (both families, happy-eyeballs order) rather than
+    // UseIPv6-only: on an IPv4-only network AAAA-only answers
+    // stall, while UseIP keeps IPv6 where it really works.
+    // This is the other clients' default shape.
+    dns['queryStrategy'] = ipv6 ? 'UseIP' : 'UseIPv4';
     m['dns'] = dns;
     // Sniffing lets domain rules (Iran-direct) see hostnames on
     // TUN traffic that otherwise arrives as bare IPs.
@@ -1155,6 +1417,51 @@ String tuneConfig(
       }
     }
     final obs = m['outbounds'];
+    // Mux (other clients' default: on, concurrency 8): one
+    // connection carries many streams, fewer handshakes for DPI
+    // to fingerprint and faster page loads. Only where it is
+    // safe: proxy protocols that support it, never over a
+    // flow (xtls-rprx-vision is incompatible with mux), never
+    // overriding a mux the config already carries, and never
+    // on freedom/blackhole/dns/wireguard/socks outbounds.
+    if (mux && obs is List) {
+      for (final o in obs) {
+        if (o is! Map) continue;
+        if (!const {
+          'vless',
+          'vmess',
+          'trojan',
+          'shadowsocks',
+        }.contains(o['protocol'])) {
+          continue;
+        }
+        if (o['mux'] != null) continue;
+        var hasFlow = false;
+        final settings = o['settings'];
+        if (settings is Map) {
+          final vnext = settings['vnext'];
+          if (vnext is List) {
+            for (final v in vnext) {
+              if (v is Map && v['users'] is List) {
+                for (final u in v['users'] as List) {
+                  if (u is Map && '${u['flow'] ?? ''}'.isNotEmpty) {
+                    hasFlow = true;
+                  }
+                }
+              }
+            }
+          }
+          if ('${settings['flow'] ?? ''}'.isNotEmpty) hasFlow = true;
+        }
+        if (hasFlow) continue;
+        o['mux'] = {
+          'enabled': true,
+          'concurrency': 8,
+          'xudpConcurrency': 8,
+          'xudpProxyUDP443': blockQuic ? 'reject' : 'allow',
+        };
+      }
+    }
     // Stage 3: optional ECH config list + TLS cipher suites from
     // Settings, applied only where the config has TLS settings
     // and does not already carry its own ECH value.
@@ -1327,6 +1634,7 @@ class PoolEngine {
   String dnsMode = 'auto';
   bool blockQuic = true;
   bool blockAds = false, blockMalicious = false, geoExtReady = false;
+  bool muxEnabled = true;
   String customDns = '';
   bool autoFailover = true;
   String coreLogLevel = 'warning';
@@ -1404,6 +1712,18 @@ class PoolEngine {
     _emit();
   }
 
+  /// A fallback outside this engine connected (Auto/Smart ->
+  /// Psiphon): the providers' failure is no longer the Home
+  /// state, so clear it instead of leaving NOT CONNECTED +
+  /// the failure text over a live tunnel. Only a failed phase
+  /// is cleared; a live engine session is never touched.
+  void clearFailure() {
+    if (_phase != Phase.failed) return;
+    _phase = Phase.idle;
+    _msg = '';
+    _emit();
+  }
+
   int _skipped = 0, _usableSubs = 0;
   int _fails = 0, _step = 0, _off = 0;
   // Give-up diagnosis counters (cumulative across providers, reset
@@ -1440,6 +1760,20 @@ class PoolEngine {
   Phase _phase = Phase.idle;
   String _msg = '';
   String? _name, _ip, _loc, _realIp, _proxyInfo, _cc;
+  String? _serverIp, _serverHost, _curCfg;
+  // Known auth for the local inbounds this engine adds
+  // (ensureLocalInbounds), rotated per connect run and kept
+  // for the session so geo/proof/share can authenticate.
+  String _localUser = '', _localPass = '';
+  ({String user, String pass})? get localProxyAuth =>
+      _localUser.isEmpty ? null : (user: _localUser, pass: _localPass);
+  void _rotateLocalAuth() {
+    String token() =>
+        List.generate(16, (_) => '0123456789abcdef'[_rng.nextInt(16)]).join();
+    _localUser = 'v2rayag-${token()}';
+    _localPass = token() + token();
+  }
+
   bool _ipMeasured = false;
   int? _delay;
   SubInfo? _sub;
@@ -1475,6 +1809,7 @@ class PoolEngine {
     message: _msg,
     configName: _name,
     exitIp: _ip,
+    serverIp: _serverIp,
     exitIpMeasured: _ipMeasured,
     location: _loc,
     realIp: _realIp,
@@ -1491,6 +1826,7 @@ class PoolEngine {
 
   Future<void> connect() async {
     if (_wanted) return; // serialized: one connect op at a time
+    _rotateLocalAuth();
     final gen = ++_gen;
     _wanted = true;
     // A plain connect must not inherit Automatic's per-bundle cap:
@@ -1528,7 +1864,8 @@ class PoolEngine {
       // session's location: clear the card fields here (disconnect
       // already does, but a session can also start after a failure
       // without one). _finish fills them again on success.
-      _name = _ip = _loc = _proxyInfo = _cc = null;
+      _name = _ip = _loc = _proxyInfo = _cc = _serverIp = _serverHost =
+          _curCfg = null;
       _ipMeasured = false;
       _socksPort = null;
       await _hardStop();
@@ -1565,6 +1902,7 @@ class PoolEngine {
     bool fastAuto = false,
   }) async {
     if (_wanted) return; // serialized: one connect op at a time
+    _rotateLocalAuth();
     final gen = ++_gen;
     _maxTriesPerBundle = maxTriesPerBundle;
     _fastAuto = fastAuto;
@@ -1595,7 +1933,8 @@ class PoolEngine {
       _ranked = [];
       _cur = null;
       // v10.1.4: same stale-location clearing as connect().
-      _name = _ip = _loc = _proxyInfo = _cc = null;
+      _name = _ip = _loc = _proxyInfo = _cc = _serverIp = _serverHost =
+          _curCfg = null;
       _ipMeasured = false;
       _socksPort = null;
       await _hardStop();
@@ -1653,6 +1992,8 @@ class PoolEngine {
     'at': _connectedAt?.millisecondsSinceEpoch,
     'b0': _b0,
     'proxyInfo': _proxyInfo,
+    'serverIp': _serverIp,
+    'serverHost': _serverHost,
     'subUrl': _subUrl,
   };
 
@@ -1668,6 +2009,8 @@ class PoolEngine {
     _delay = (j['delay'] as num?)?.toInt();
     _pingOk = j['pingOk'] == true;
     _proxyInfo = j['proxyInfo'] as String?;
+    _serverIp = j['serverIp'] as String?;
+    _serverHost = j['serverHost'] as String?;
     _subUrl = j['subUrl'] as String?;
     if (_subUrl != null && _subUrl!.isNotEmpty)
       _sub = SubInfo(url: _subUrl!, known: false);
@@ -1707,6 +2050,9 @@ class PoolEngine {
       final link = _restoredLink;
       if (link != null && link.isNotEmpty) _refreshGeoInBackground(link);
     }
+    if (_serverHost != null && _serverHost!.isNotEmpty) {
+      unawaited(_refreshServerIp(_serverHost!));
+    }
     _refreshSub();
     return true;
   }
@@ -1723,7 +2069,8 @@ class PoolEngine {
     _bad.clear();
     _ranked = [];
     _cur = null;
-    _name = _ip = _loc = _proxyInfo = _cc = null;
+    _name = _ip = _loc = _proxyInfo = _cc = _serverIp = _serverHost = _curCfg =
+        null;
     _ipMeasured = false;
     _restoredLink = null;
     _delay = null;
@@ -1796,7 +2143,8 @@ class PoolEngine {
       _live = null;
       _sub = null;
       _subUrl = null;
-      _name = _ip = _loc = _proxyInfo = _cc = null;
+      _name = _ip = _loc = _proxyInfo = _cc = _serverIp = _serverHost =
+          _curCfg = null;
       _ipMeasured = false;
       _delay = null;
       _connectedAt = null;
@@ -1973,8 +2321,20 @@ class PoolEngine {
         _step = 1;
         _msg = 'Testing servers on your network';
         _emit();
+        // Identity dedupe before probing/ranking: duplicate
+        // rows of one server (same endpoint+credential, other
+        // remark) collapse to one candidate, so the real-delay
+        // test set spends its slots on distinct servers.
+        final deduped = dedupeCandidates(c);
+        if (deduped.length < c.length) {
+          _emitLog(
+            'Deduped ${c.length - deduped.length} duplicate config(s) '
+            '(same server endpoint and credential); '
+            '${deduped.length} distinct configs to test',
+          );
+        }
         _ranked = await _probe(
-          dedupeCandidatesByLink(c)
+          deduped
               .where(
                 (x) =>
                     !_bad.contains(x.link) &&
@@ -2082,19 +2442,24 @@ class PoolEngine {
           try {
             await core.start(
               c.remark,
-              tuneConfig(
-                x,
-                ipv6: useIpv6,
-                iranDirect: iranDirect,
-                dnsMode: dnsMode,
-                blockQuic: blockQuic,
-                logLevel: coreLogLevel,
-                echConfig: echConfig,
-                cipherSuites: cipherSuites,
-                blockAds: blockAds,
-                blockMalicious: blockMalicious,
-                geoExtReady: geoExtReady,
-                customDns: customDns,
+              ensureLocalInbounds(
+                tuneConfig(
+                  x,
+                  ipv6: useIpv6,
+                  iranDirect: iranDirect,
+                  dnsMode: dnsMode,
+                  blockQuic: blockQuic,
+                  logLevel: coreLogLevel,
+                  echConfig: echConfig,
+                  cipherSuites: cipherSuites,
+                  blockAds: blockAds,
+                  blockMalicious: blockMalicious,
+                  geoExtReady: geoExtReady,
+                  customDns: customDns,
+                  mux: muxEnabled,
+                ),
+                user: _localUser,
+                pass: _localPass,
               ),
               blockedApps: blockedApps,
               proxyOnly: proxyOnly,
@@ -2134,7 +2499,7 @@ class PoolEngine {
           _b0 = await Native.bytes();
           _bl = _b0;
           if (!_alive(g)) return; // stop probing/starting once superseded
-          _finish(c, p);
+          _finish(c, p, x);
           return;
         }
         try {
@@ -2228,9 +2593,16 @@ class PoolEngine {
     if (_alive(g)) await _select(gen: g);
   }
 
-  void _finish(Candidate c, _Proof p) {
+  void _finish(Candidate c, _Proof p, String startedCfg) {
     _cur = c;
+    _curCfg = startedCfg;
     _name = c.remark;
+    // Server host (ingress) for its own row, resolved separately
+    // from the exit lookup: config first (IP-swapped variant
+    // included), then the share link's host.
+    _serverHost =
+        jsonServerHostPort(startedCfg)?.host ?? serverHostFromLink(c.link);
+    _serverIp = null;
     _sub = c.sub;
     _subUrl = c.sub.url;
     _ip = p.geo?['ip'];
@@ -2254,6 +2626,40 @@ class PoolEngine {
     // v1.0.5: location was decoupled from the verdict above; fill it
     // in the background now that the session is connected.
     if (p.geo == null) _refreshGeoInBackground(c.link);
+    if (_serverHost != null && _serverHost!.isNotEmpty) {
+      unawaited(_refreshServerIp(_serverHost!));
+    }
+  }
+
+  /// Resolves the connected server's host to an IP for the
+  /// Server IP row. This is the ingress address, shown as
+  /// itself and never used as the exit IP/location. A literal
+  /// IP host is shown as-is; an unresolvable host stays unknown
+  /// ("-"), never guessed. Retries once after 10s (DNS can lag
+  /// a fresh connect); a stale session's answer is dropped.
+  Future<void> _refreshServerIp(String host) async {
+    bool stale() =>
+        !_wanted || _phase != Phase.connected || _serverHost != host;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        await Future.delayed(const Duration(seconds: 10));
+        if (stale()) return;
+      }
+      try {
+        final literal = InternetAddress.tryParse(host);
+        final addrs = literal != null
+            ? [literal]
+            : await InternetAddress.lookup(
+                host,
+                type: InternetAddressType.IPv4,
+              ).timeout(const Duration(seconds: 5));
+        if (stale() || addrs.isEmpty) continue;
+        _serverIp = addrs.first.address;
+        _emitLog('Server IP: $_serverIp ($host)');
+        _emit();
+        return;
+      } catch (_) {}
+    }
   }
 
   /// Truth test, in order:
@@ -2299,9 +2705,9 @@ class PoolEngine {
       }
       if (ping > 0) {
         if (_proxyPort != null) {
-          final socks = await _portOpen(10808);
+          final socks = await _portOpen(kLocalSocksPort);
           _proxyInfo =
-              'HTTP 127.0.0.1:$_proxyPort${socks ? '  SOCKS5 127.0.0.1:10808' : ''}';
+              'HTTP 127.0.0.1:$_proxyPort${socks ? '  SOCKS5 127.0.0.1:$kLocalSocksPort' : ''}';
         } else if (_socksPort != null) {
           _proxyInfo = 'SOCKS5 127.0.0.1:$_socksPort';
         }
@@ -2342,8 +2748,9 @@ class PoolEngine {
   /// to the session that requested it: if a failover already moved
   /// to another server, the stale answer is dropped instead of
   /// overwriting the new session's location.
-  /// The exit is measured THROUGH the tunnel only (local HTTP
-  /// proxy, else local SOCKS — see _lookupIp), with multi-source
+  /// The exit is measured THROUGH the tunnel only (known-auth
+  /// local HTTP/SOCKS inbound, else a throwaway core built from
+  /// the connected config — see _lookupIp), with multi-source
   /// consensus. There is deliberately no server-host fallback:
   /// the connected server's own IP geolocates its ingress, not
   /// the exit, and a Turkish tunnel whose relay host sits in
@@ -2351,11 +2758,9 @@ class PoolEngine {
   /// requester-IP lookup is likewise never used: the app's own
   /// traffic bypasses its own tunnel, so that returns the REAL
   /// IP. When the tunnel lookup cannot reach consensus the card
-  /// stays unknown ("-") and one retry runs after 20s. This
+  /// stays unknown ("-") and retries run with backoff. This
   /// still never blocks "Connected".
   Future<void> _refreshGeoInBackground(String link) async {
-    Future<(Map<String, String>?, bool)> fetch() async =>
-        (await _lookupIp(), true);
     // A restored session has no _cur; its link is _restoredLink.
     bool stale() =>
         !_wanted ||
@@ -2375,31 +2780,53 @@ class PoolEngine {
 
     _geoLoading = true;
     _emit();
-    var (geo, measured) = await fetch();
-    if (geo == null) {
-      _emitLog('Location lookup failed, retrying in 20s');
-      await Future.delayed(const Duration(seconds: 20));
+    // Attempt, then retry with backoff (kGeoRetryDelays). An
+    // IP-only consensus (exit IP proven, place not) is shown
+    // immediately and the retries keep hunting for a located
+    // consensus; a located consensus ends the hunt. No
+    // consensus at all after every retry: location stays
+    // unknown, never a guessed city.
+    for (var attempt = 0; ; attempt++) {
+      final geo = await _lookupIp();
       if (stale()) {
         clear();
         return;
       }
-      (geo, measured) = await fetch();
+      if (geo != null && (geo['ip'] ?? '').isNotEmpty) {
+        _ip = geo['ip'];
+        _ipMeasured = true;
+        if ((geo['loc'] ?? '').isNotEmpty) {
+          _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc']}'.trim();
+          _cc = _normCc(geo['cc']);
+          _geoLoading = false;
+          _emitLog('Location: $_loc (exit IP ${geo['ip']})');
+          _emit();
+          return;
+        }
+        _emit(); // exit IP fills in while location retries run
+      }
+      if (attempt >= kGeoRetryDelays.length) {
+        _geoLoading = false;
+        _emitLog(
+          (_ip ?? '').isEmpty
+              ? 'Location lookup failed: exit IP and location unknown '
+                    '(no geo consensus through the tunnel)'
+              : 'Location: unknown (exit IP $_ip, no geo consensus)',
+        );
+        _emit();
+        return;
+      }
+      final wait = kGeoRetryDelays[attempt];
+      _emitLog(
+        'Location lookup failed, retrying in ${wait.inSeconds}s '
+        '(attempt ${attempt + 2}/${kGeoRetryDelays.length + 1})',
+      );
+      await Future.delayed(wait);
+      if (stale()) {
+        clear();
+        return;
+      }
     }
-    if (geo == null || stale()) {
-      clear();
-      return;
-    }
-    _ip = geo['ip'];
-    _ipMeasured = measured;
-    _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc'] ?? ''}'.trim();
-    _cc = _normCc(geo['cc']);
-    _geoLoading = false;
-    _emitLog(
-      (_loc ?? '').isEmpty
-          ? 'Location: unknown (exit IP ${geo['ip']}, no geo consensus)'
-          : 'Location: $_loc',
-    );
-    _emit();
   }
 
   Future<bool> _portOpen(int port) async {
@@ -2416,16 +2843,26 @@ class PoolEngine {
     }
   }
 
+  /// findProxy value for a local HTTP proxy port, with the
+  /// known auth when it is the inbound this engine added
+  /// (kLocalHttpPort). Dart sends Proxy-Authorization from the
+  /// userinfo; without it the known-auth inbound 407s.
+  String _proxyDirective(int port) =>
+      port == kLocalHttpPort && _localUser.isNotEmpty
+      ? 'PROXY $_localUser:$_localPass@127.0.0.1:$port'
+      : 'PROXY 127.0.0.1:$port';
+
   /// The core's local HTTP proxy, if it exposes one: it is the cleanest proof a config works.
-  /// Plugin-generated configs expose SOCKS only, never HTTP, so
-  /// _prove also tries a SOCKS CONNECT (see _socksProve) when the
-  /// HTTP ping finds nothing — otherwise proxy mode could never
-  /// verify a working server.
+  /// Every config this engine starts carries the known-auth
+  /// HTTP inbound (ensureLocalInbounds); in VPN mode the plugin
+  /// native side rewrites its auth to random credentials, the
+  /// ping then fails closed and _prove falls back to SOCKS /
+  /// connectedDelay, unchanged.
   Future<int?> _findProxy(String? cfg, {Duration? timeout}) async {
     final cands = <int>{
+      kLocalHttpPort,
       if (cfg != null && inboundPort(cfg, 'http') != null)
         inboundPort(cfg, 'http')!,
-      10809,
     };
     for (final p in cands) {
       if (!await _portOpen(p)) continue;
@@ -2439,19 +2876,19 @@ class PoolEngine {
   /// SOCKS port proven by [_socksProve], for the session card.
   int? _socksPort;
 
-  /// SOCKS traffic proof for configs with no HTTP proxy (what the
-  /// plugin generates: a SOCKS inbound only, never HTTP). Tries the
-  /// config's own SOCKS port, then the plugin's defaults 10807/10808.
+  /// SOCKS traffic proof through a local SOCKS inbound: the
+  /// known-auth inbound this engine added first, then the
+  /// config's own SOCKS port and the plugin's tun2socks port.
   /// A successful CONNECT to a real host means the server really
   /// carries TCP traffic. Returns the CONNECT round-trip in ms, or
-  /// -1. In VPN mode the native side forces credentials, so the
-  /// greeting fails there and the caller falls back to its existing
-  /// checks, unchanged.
+  /// -1. In VPN mode the native side rewrites managed inbounds
+  /// to random credentials, so the known-auth greeting fails
+  /// there and the caller falls back to its existing checks.
   Future<int> _socksProve(String cfg, {Duration? timeout}) async {
     final cands = <int>{
+      kLocalSocksPort,
       if (inboundPort(cfg, 'socks') != null) inboundPort(cfg, 'socks')!,
       10807,
-      10808,
     };
     for (final p in cands) {
       if (!await _portOpen(p)) continue;
@@ -2482,12 +2919,18 @@ class PoolEngine {
       final done = Completer<int>();
       final buf = <int>[];
       final sw = Stopwatch();
-      var phase = 0; // 0 greeting, 1 reply
+      var phase = 0; // 0 greeting, 1 auth reply, 2 connect reply
       var replyNeed = 0;
       late StreamSubscription sub;
       Timer? timer;
       void fail() {
         if (!done.isCompleted) done.complete(-1);
+      }
+
+      void sendConnect() {
+        final host = utf8.encode('cp.cloudflare.com');
+        sw.start();
+        sock.add([0x05, 0x01, 0x00, 0x03, host.length, ...host, 0x01, 0xBB]);
       }
 
       timer = Timer(
@@ -2500,26 +2943,37 @@ class PoolEngine {
         (chunk) {
           buf.addAll(chunk);
           if (phase == 0 && buf.length >= 2) {
-            if (buf[0] != 0x05 || buf[1] != 0x00) {
+            if (buf[0] != 0x05 || (buf[1] != 0x00 && buf[1] != 0x02)) {
+              fail();
+              return;
+            }
+            final method = buf[1];
+            buf.removeRange(0, 2);
+            if (method == 0x02) {
+              // Known-auth inbound (kLocalSocksPort): RFC 1929.
+              if (port != kLocalSocksPort || _localUser.isEmpty) {
+                fail();
+                return;
+              }
+              phase = 1;
+              final u = utf8.encode(_localUser);
+              final pw = utf8.encode(_localPass);
+              sock.add([0x01, u.length, ...u, pw.length, ...pw]);
+            } else {
+              phase = 2;
+              sendConnect();
+            }
+          }
+          if (phase == 1 && buf.length >= 2) {
+            if (buf[0] != 0x01 || buf[1] != 0x00) {
               fail();
               return;
             }
             buf.removeRange(0, 2);
-            phase = 1;
-            final host = utf8.encode('cp.cloudflare.com');
-            sw.start();
-            sock.add([
-              0x05,
-              0x01,
-              0x00,
-              0x03,
-              host.length,
-              ...host,
-              0x01,
-              0xBB,
-            ]);
+            phase = 2;
+            sendConnect();
           }
-          if (phase == 1) {
+          if (phase == 2) {
             if (replyNeed == 0 && buf.length >= 4) {
               final atyp = buf[3];
               replyNeed = atyp == 0x01
@@ -2544,7 +2998,13 @@ class PoolEngine {
         onError: (_) => fail(),
         onDone: () => fail(),
       );
-      sock.add([0x05, 0x01, 0x00]);
+      // Offer no-auth and (for the known-auth inbound)
+      // username/password; the server picks.
+      sock.add(
+        port == kLocalSocksPort && _localUser.isNotEmpty
+            ? [0x05, 0x02, 0x00, 0x02]
+            : [0x05, 0x01, 0x00],
+      );
       final ms = await done.future;
       await sub.cancel();
       timer.cancel();
@@ -2561,7 +3021,7 @@ class PoolEngine {
   HttpClient _client(Duration ct) {
     final c = HttpClient()..connectionTimeout = ct;
     final p = _proxyPort;
-    if (p != null) c.findProxy = (_) => 'PROXY 127.0.0.1:$p';
+    if (p != null) c.findProxy = (_) => _proxyDirective(p);
     return c;
   }
 
@@ -2706,6 +3166,7 @@ class PoolEngine {
     if (p == null) return -1;
     testingReal = true;
     _realTestCancelled = false;
+    _rotateLocalAuth();
     try {
       await _hardStop();
       final cfg = cdnFragment
@@ -2713,19 +3174,24 @@ class PoolEngine {
           : p.config;
       await core.start(
         p.remark,
-        tuneConfig(
-          cfg,
-          ipv6: useIpv6,
-          iranDirect: iranDirect,
-          dnsMode: dnsMode,
-          blockQuic: blockQuic,
-          logLevel: coreLogLevel,
-          echConfig: echConfig,
-          cipherSuites: cipherSuites,
-          blockAds: blockAds,
-          blockMalicious: blockMalicious,
-          geoExtReady: geoExtReady,
-          customDns: customDns,
+        ensureLocalInbounds(
+          tuneConfig(
+            cfg,
+            ipv6: useIpv6,
+            iranDirect: iranDirect,
+            dnsMode: dnsMode,
+            blockQuic: blockQuic,
+            logLevel: coreLogLevel,
+            echConfig: echConfig,
+            cipherSuites: cipherSuites,
+            blockAds: blockAds,
+            blockMalicious: blockMalicious,
+            geoExtReady: geoExtReady,
+            customDns: customDns,
+            mux: muxEnabled,
+          ),
+          user: _localUser,
+          pass: _localPass,
         ),
         proxyOnly: true,
       );
@@ -2834,6 +3300,11 @@ class PoolEngine {
     final priLinks = <String>[];
     final restLinks = <String>[];
     final seenDirect = <String>{};
+    // Identity dedupe during sampling too: duplicate rows of
+    // one server must not consume the 60 sample slots (the
+    // post-gather dedupe in _select is the backstop).
+    final seenIdentity = <String>{};
+    var dupSkipped = 0;
     for (final l in filtered) {
       if (!seenDirect.add(l)) continue;
       // v10.1.7: pasted full-JSON configs are not share links, so
@@ -2845,7 +3316,12 @@ class PoolEngine {
         if (out.length < maxCandidates) {
           final cfg = decodeJsonLink(l);
           if (cfg != null && configLooksValid(cfg)) {
-            out.add(Candidate(l, jsonConfigName(cfg), cfg, none));
+            final cand = Candidate(l, jsonConfigName(cfg), cfg, none);
+            if (seenIdentity.add(candidateIdentityKey(cand))) {
+              out.add(cand);
+            } else {
+              dupSkipped++;
+            }
           } else {
             invalidFields++;
           }
@@ -2879,7 +3355,12 @@ class PoolEngine {
           invalidFields++;
           continue;
         }
-        out.add(Candidate(tl, p.remark, p.config, sub));
+        final cand = Candidate(tl, p.remark, p.config, sub);
+        if (!seenIdentity.add(candidateIdentityKey(cand))) {
+          dupSkipped++;
+          continue;
+        }
+        out.add(cand);
         good = true;
       }
       return good;
@@ -2981,6 +3462,10 @@ class PoolEngine {
     _emitLog(
       'Pool refreshed. Subscriptions: $ok usable, $skipped expired or out of data, $failed unreachable. ${out.length} configs to test${directLinks.length > staged ? ' (sampled from ${directLinks.length} direct configs)' : ''}',
     );
+    if (dupSkipped > 0)
+      _emitLog(
+        'Deduped $dupSkipped duplicate config(s) (same server endpoint and credential)',
+      );
     if (invalidSkipped > 0)
       _emitLog('Skipped $invalidSkipped configs the core rejected before');
     if (invalidFields > 0)
@@ -3105,11 +3590,18 @@ class PoolEngine {
   /// is found, and a hard time budget so connecting never stalls.
   Future<List<Candidate>> _realRank(List<Candidate> ranked, {int? gen}) async {
     if (ranked.isEmpty) return ranked;
+    // Distinct servers only, and the priority loop is capped
+    // like every other loop: it used to add EVERY priority
+    // candidate uncapped, so 10 copies of TR Gaming filled the
+    // whole test set (phone log 2026-12-22) and no distinct
+    // server was ever real-tested.
+    ranked = dedupeCandidates(ranked);
+    final rankCap = _fastAuto ? 6 : 12;
     final testSet = <Candidate>[];
     for (final c in ranked) {
-      if (_isPriority(c) && !testSet.contains(c)) testSet.add(c);
+      if (testSet.length >= rankCap) break;
+      if (_isPriority(c)) testSet.add(c);
     }
-    final rankCap = _fastAuto ? 6 : 12;
     for (final c in ranked) {
       if (testSet.length >= rankCap) break;
       if (c.link.startsWith('json:') && !testSet.contains(c)) testSet.add(c);
@@ -3464,51 +3956,87 @@ class PoolEngine {
     return null;
   }
 
-  /// True exit IP and place, measured THROUGH the tunnel only:
-  /// the local HTTP proxy when the session has one, else the
-  /// local SOCKS inbound. It NEVER falls back to a direct
-  /// requester-IP lookup (the app's own traffic bypasses its own
-  /// tunnel, so direct reports the REAL IP — Tehran) and never
-  /// to the server host's geo (ingress, not exit). All sources
-  /// are asked concurrently and must reach consensus (see
-  /// geoConsensus); disagreement or a lone answer returns null
-  /// and the card shows unknown, not a guessed city. In VPN
-  /// mode the plugin locks its inbounds with random credentials,
-  /// so both paths can fail closed there — unknown is the honest
-  /// answer in that case, never the server's city.
+  /// Geo sources, JSON (city/country) first, plain-IP last.
+  /// Four located sources, because one shared tunnel exit can
+  /// be rate-limited on any single service and consensus needs
+  /// at least two located answers.
+  static const _geoUrls = [
+    'http://ip-api.com/json',
+    'https://ipwho.is/',
+    'https://ipinfo.io/json',
+    'https://ipapi.co/json/',
+    'https://api.ipify.org?format=json',
+    'https://api64.ipify.org?format=json',
+    'https://checkip.amazonaws.com',
+    'https://ifconfig.me/ip',
+  ];
+
+  /// The connected config for a throwaway-core geo lookup: the
+  /// exact variant that started, else the candidate's config,
+  /// else re-parsed from the restored link (json: links decode
+  /// directly). Null when none can be read.
+  String? _connectedCfg() {
+    if (_curCfg != null && _curCfg!.isNotEmpty) return _curCfg;
+    if (_cur != null) return _cur!.cfg;
+    final link = _restoredLink;
+    if (link == null || link.isEmpty) return null;
+    if (link.startsWith('json:')) return decodeJsonLink(link);
+    return core.parse(link)?.config;
+  }
+
+  /// True exit IP and place, measured THROUGH the tunnel only,
+  /// in order:
+  /// 1. the known-auth local HTTP inbound (proxy-only mode,
+  ///    where the plugin preserves the auth this app set);
+  /// 2. the known-auth local SOCKS inbound, same condition;
+  /// 3. a throwaway Xray core built from the connected config
+  ///    (Native.geoLookup: known free SOCKS port + generated
+  ///    auth, routing pinned to the proxy outbound by
+  ///    delayTestConfig). This is the VPN-mode path: there the
+  ///    plugin native side rewrites every managed inbound to
+  ///    random credentials, so no live inbound can ever answer
+  ///    the Dart side — the old lookup failed closed forever
+  ///    and IP/location stayed blank on config connects while
+  ///    Psiphon's known ports worked. The throwaway core dials
+  ///    the same server with the same credential under the
+  ///    app's own UID (excluded from the TUN), so its exit IS
+  ///    the connected config's exit.
+  /// It NEVER falls back to a direct requester-IP lookup (the
+  /// app's own traffic bypasses its own tunnel, so direct
+  /// reports the REAL IP — Tehran) and never to the server
+  /// host's geo (ingress, not exit; that is the separate
+  /// Server IP row). All sources must reach consensus (see
+  /// geoConsensus: >=2 agreeing, strict majority); disagreement
+  /// or a lone answer returns at most an IP-only consensus,
+  /// and the card shows location unknown, not a guessed city.
   Future<Map<String, String>?> _lookupIp() async {
-    // JSON sources first (city/country), plain-IP sources last
-    // (IP only). Four located sources, because one shared tunnel
-    // exit can be rate-limited on any single service and
-    // consensus needs at least two located answers.
-    const urls = [
-      'http://ip-api.com/json',
-      'https://ipwho.is/',
-      'https://ipinfo.io/json',
-      'https://ipapi.co/json/',
-      'https://api.ipify.org?format=json',
-      'https://api64.ipify.org?format=json',
-      'https://checkip.amazonaws.com',
-      'https://ifconfig.me/ip',
-    ];
+    const urls = _geoUrls;
     Map<String, String>? ipOnly;
-    final httpPort = _proxyPort;
-    if (httpPort != null) {
+    // 1+2: live known-auth inbounds. _proxyPort is only set
+    // when the HTTP inbound actually answered a ping; also try
+    // the known HTTP port directly in case proof came via
+    // SOCKS/connectedDelay but the HTTP inbound is alive.
+    final httpCands = <int>{
+      if (_proxyPort != null) _proxyPort!,
+      kLocalHttpPort,
+    };
+    for (final httpPort in httpCands) {
+      if (!await _portOpen(httpPort)) continue;
       final answers = await Future.wait(
         urls.map((u) => _geoViaHttpProxy(httpPort, u)),
       );
+      if (!answers.any((a) => a != null)) continue;
+      _proxyPort = httpPort;
       final geo = geoConsensus(answers);
       if (geo != null && (geo['loc'] ?? '').isNotEmpty) return geo;
-      ipOnly = geo;
+      ipOnly ??= geo;
+      break;
     }
-    // SOCKS path: the proven port first, then the config's own
-    // SOCKS inbound, then the plugin defaults. Only a no-auth
-    // greeting can work; an auth-locked inbound fails closed.
     final socksCands = <int>{
+      kLocalSocksPort,
       if (_socksPort != null) _socksPort!,
       if (_cur != null && inboundPort(_cur!.cfg, 'socks') != null)
         inboundPort(_cur!.cfg, 'socks')!,
-      10808,
       10807,
     };
     for (final p in socksCands) {
@@ -3521,12 +4049,27 @@ class PoolEngine {
       ipOnly ??= geo;
       break;
     }
+    if (ipOnly != null && (ipOnly['loc'] ?? '').isNotEmpty) return ipOnly;
+    // 3: throwaway core from the connected config.
+    final cfg = _connectedCfg();
+    if (cfg != null && cfg.isNotEmpty) {
+      final bodies = await Native.geoLookup(
+        delayTestConfig(cfg),
+        urls,
+        const Duration(seconds: 25),
+      );
+      if (bodies != null && bodies.isNotEmpty) {
+        final geo = geoConsensus([for (final b in bodies) parseGeoBody(b)]);
+        if (geo != null && (geo['loc'] ?? '').isNotEmpty) return geo;
+        ipOnly ??= geo;
+      }
+    }
     return ipOnly;
   }
 
   Future<Map<String, String>?> _geoViaHttpProxy(int port, String url) async {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 4);
-    c.findProxy = (_) => 'PROXY 127.0.0.1:$port';
+    c.findProxy = (_) => _proxyDirective(port);
     try {
       final res = await (await c.getUrl(Uri.parse(url)))
           .close()
@@ -3561,11 +4104,28 @@ class PoolEngine {
         timeout: const Duration(seconds: 4),
       );
       reader = _BufferedSocket(raw);
-      raw.add([0x05, 0x01, 0x00]);
+      // Offer no-auth plus username/password for the known-auth
+      // inbound; an auth-locked inbound (VPN mode native
+      // rewrite) picks 0x02 and then rejects our credentials,
+      // failing closed to the throwaway-core path.
+      final knownAuth = port == kLocalSocksPort && _localUser.isNotEmpty;
+      raw.add(knownAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]);
       final greet = await reader
           .read(2)
           .timeout(const Duration(seconds: 4), onTimeout: () => null);
-      if (greet == null || greet[0] != 0x05 || greet[1] != 0x00) return null;
+      if (greet == null || greet[0] != 0x05) return null;
+      if (greet[1] == 0x02) {
+        if (!knownAuth) return null;
+        final u = utf8.encode(_localUser);
+        final pw = utf8.encode(_localPass);
+        raw.add([0x01, u.length, ...u, pw.length, ...pw]);
+        final auth = await reader
+            .read(2)
+            .timeout(const Duration(seconds: 4), onTimeout: () => null);
+        if (auth == null || auth[0] != 0x01 || auth[1] != 0x00) return null;
+      } else if (greet[1] != 0x00) {
+        return null;
+      }
       final hostBytes = utf8.encode(host);
       raw.add([
         0x05,

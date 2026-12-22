@@ -732,9 +732,17 @@ String warpConfigJson(
   final ep = normalizeWarpEndpoint(endpoint ?? a.endpointHost);
   final v4 = _cleanAddr(a.addressV4);
   final v6 = _cleanAddr(a.addressV6);
+  // The remark IS the candidate label, so every engine log line
+  // (real delay / trying / no traffic) names the exact transport,
+  // endpoint and variant instead of a bare host:port shared by
+  // plain/fragment/H3 attempts (2026-12-22 log: indistinguishable).
+  final label =
+      'WireGuard${noise && options.noiseOn ? '+noise' : ''} $ep';
   return jsonEncode({
     'log': {'loglevel': 'warning'},
-    if (options.remark.trim().isNotEmpty) 'remarks': options.remark.trim(),
+    'remarks': options.remark.trim().isEmpty
+        ? label
+        : '${options.remark.trim()} | $label',
     'outbounds': [
       {
         'protocol': 'wireguard',
@@ -829,8 +837,28 @@ List<String> warpCandidateEndpoints(
     add(formatWarpEndpoint(options.ip.trim(), options.port));
   }
   add(formatWarpEndpoint(host, 2408));
-  // Registered IPv6 endpoint early: on an IPv6-capable phone
-  // it is a genuinely different path from every IPv4 host.
+  // Diverse head: distinct anycast hosts on distinct survivable
+  // ports, so the first connect round already covers
+  // 2408/500/1701/4500/4443/8443/8095 instead of grinding 2408
+  // (and IPv6, which errors out on IPv4-only networks) first.
+  // 2026-12-22 log: WG was never reached at all in round 1.
+  const head = [
+    ('162.159.192.1', 2408),
+    ('162.159.193.1', 500),
+    ('162.159.195.1', 1701),
+    ('188.114.96.1', 4500),
+    ('188.114.97.1', 4443),
+    ('188.114.98.1', 8443),
+    ('188.114.99.1', 8095),
+    ('162.159.192.1', 500),
+    ('162.159.193.1', 2408),
+  ];
+  for (final (h, port) in head) {
+    add('$h:$port');
+  }
+  // Registered IPv6 endpoint after the IPv4 head: on an
+  // IPv6-capable phone it is a genuinely different path; on an
+  // IPv4-only network the probe skips it instead of erroring.
   if (a.endpointV6.isNotEmpty) {
     add(formatWarpEndpoint(a.endpointV6, 2408));
   }
@@ -1416,13 +1444,25 @@ String masqueConfigJson(
   int port = 443,
   bool h3 = false,
   bool fragment = false,
+  String serverName = '',
   WarpOptions options = const WarpOptions(),
 }) {
   final frag = fragment || (options.fragEnabled && !h3);
   final fakeHost = options.fragEnabled ? options.fragFakeHost.trim() : '';
+  final sni = fakeHost.isNotEmpty
+      ? fakeHost
+      : serverName.isNotEmpty
+      ? serverName
+      : 'consumer-masque.cloudflareclient.com';
+  final label =
+      'MASQUE ${h3 ? 'H3' : 'H2'}${frag && !h3 ? '+fragment' : ''}'
+      '${sni == 'consumer-masque.cloudflareclient.com' ? '' : ' sni=$sni'} '
+      '${formatWarpEndpoint(address, port)}';
   return jsonEncode({
     'log': {'loglevel': 'warning'},
-    if (options.remark.trim().isNotEmpty) 'remarks': options.remark.trim(),
+    'remarks': options.remark.trim().isEmpty
+        ? label
+        : '${options.remark.trim()} | $label',
     'outbounds': [
       {
         'protocol': 'masque',
@@ -1434,6 +1474,12 @@ String masqueConfigJson(
         'streamSettings': {
           'method': 'masque',
           'masqueSettings': {
+            // Explicit per Xray docs: with warp set, host/path
+            // default to cloudflareaccess.com + '/'. Stating
+            // them keeps a fake-host SNI from ever becoming the
+            // CONNECT-IP :authority (host > serverName priority).
+            'host': 'cloudflareaccess.com',
+            'path': '/',
             'warp': {
               // PKCS#8 for Xray's transport; saved SEC1 keys
               // are rewrapped here (see masquePrivateKeyPkcs8B64).
@@ -1448,10 +1494,11 @@ String masqueConfigJson(
           },
           'security': 'tls',
           'tlsSettings': {
-            'serverName': fakeHost.isNotEmpty
-                ? fakeHost
-                : 'consumer-masque.cloudflareclient.com',
+            'serverName': sni,
             'alpn': [h3 ? 'h3' : 'h2'],
+            // H2 TLS fingerprint defaults to chrome in Xray;
+            // state it so a core default change cannot drift.
+            if (!h3) 'fingerprint': 'chrome',
           },
           if (frag && !h3)
             'finalmask': {
@@ -1485,8 +1532,8 @@ String masqueConfigJson(
             },
           if (h3 && options.noiseOn) 'finalmask': warpNoiseMask(options),
         },
-        if (options.fragEnabled && options.fragMux)
-          'mux': {'enabled': true, 'concurrency': 8},
+        // No 'mux': the MASQUE outbound does not support Mux
+        // (Xray docs), whatever the fragment settings say.
         'tag': 'proxy',
       },
       {'protocol': 'freedom', 'tag': 'direct'},
@@ -1527,27 +1574,56 @@ List<String> masqueCandidateConfigs(
     if (seen.add(cfg)) out.add(cfg);
   }
 
+  // Order (2026-12-22 phone log: every H2 .2 port carried no
+  // traffic and H3 was never reached in round 1):
+  //  1. H3 on the REGISTERED endpoint (.1): the endpoint the
+  //     API issued and the publicKey pin belongs to. Xray docs
+  //     warn .1 returns a different certificate than the .2 H2
+  //     edge, so .1 must be tried as H3 with the API pin, and
+  //     .2 H2 must not be assumed pin-identical — both go early
+  //     and the traffic proof decides.
+  //  2. H2 .2:443 plain, then +fragment (SNI hello split).
+  //  3. H2 .2:8443, H2 with zt-masque SNI (usque's recommended
+  //     name; consumer-masque is the most filterable string),
+  //     H3 .1 alt port.
+  final epHost = warpEndpointHost(a.endpoint.trim());
+  final h3Host = epHost.isNotEmpty ? epHost : '162.159.198.1';
+  add(masqueConfigJson(a, address: h3Host, h3: true, options: options));
   add(masqueConfigJson(a, options: options)); // H2 .2:443
-  add(masqueConfigJson(a, port: 8443, options: options));
   add(masqueConfigJson(a, fragment: true, options: options));
+  add(masqueConfigJson(a, port: 8443, options: options));
+  add(
+    masqueConfigJson(
+      a,
+      serverName: 'zt-masque.cloudflareclient.com',
+      options: options,
+    ),
+  );
+  add(
+    masqueConfigJson(
+      a,
+      address: h3Host,
+      port: 8443,
+      h3: true,
+      options: options,
+    ),
+  );
   add(masqueConfigJson(a, port: 8095, options: options));
   add(masqueConfigJson(a, port: 4443, options: options));
-  // Registered endpoint: H3 host from the API (.1 by
-  // default); a non-standard registered host also gets H2.
-  final epHost = warpEndpointHost(a.endpoint.trim());
-  if (epHost.isNotEmpty && epHost != '162.159.198.2') {
-    add(masqueConfigJson(a, address: epHost, h3: true, options: options));
-    if (epHost != '162.159.198.1') {
-      add(masqueConfigJson(a, address: epHost, options: options));
-    }
+  if (epHost.isNotEmpty &&
+      epHost != '162.159.198.1' &&
+      epHost != '162.159.198.2') {
+    add(masqueConfigJson(a, address: epHost, options: options));
   }
   add(
     masqueConfigJson(a, address: '162.159.198.1', h3: true, options: options),
   );
-  add(masqueConfigJson(a, h3: true, options: options)); // H3 .2:443
   add(masqueConfigJson(a, port: 500, options: options));
   add(masqueConfigJson(a, port: 1701, options: options));
   add(masqueConfigJson(a, port: 4500, options: options));
+  // H3 on .2 very late: .2 is the H2 edge and its certificate
+  // differs from .1's, so the API pin may never match there.
+  add(masqueConfigJson(a, h3: true, options: options)); // H3 .2:443
   // IPv6: registered host first, then the known 103:: pair.
   if (a.endpointV6.isNotEmpty) {
     add(masqueConfigJson(a, address: a.endpointV6, h3: true, options: options));
@@ -1618,14 +1694,17 @@ List<String> warpCandidateConfigs({
   if (wg != null && options.hasInternal && options.noiseOn) {
     add(w(0, noise: true));
   }
-  add(m(0)); // MASQUE H2 198.2:443
+  // First round (8) ALWAYS covers both transports, whatever
+  // the probes said: MASQUE H3 .1, H2 .2 plain+fragment, and
+  // WireGuard on 5 host/port pairs (2408/2408/500/1701/4500).
+  add(m(0)); // MASQUE H3 registered/.1:443
   add(w(0)); // WG registered/internal endpoint
-  add(w(1)); // WG 2408 anycast
-  add(m(1)); // MASQUE alt host or 8443
-  add(w(2));
-  add(w(3));
-  add(m(2));
-  add(w(4));
+  add(w(1)); // WG 162.159.192.1:2408
+  add(m(1)); // MASQUE H2 198.2:443
+  add(w(2)); // WG 162.159.193.1:500
+  add(m(2)); // MASQUE H2+fragment 198.2:443
+  add(w(3)); // WG 162.159.195.1:1701
+  add(w(4)); // WG 188.114.96.1:4500
   // Remaining MASQUE and WG interleaved 1:2 (WG has far more
   // port/host combinations worth covering).
   var mi = 3, wi = 5;
@@ -1669,7 +1748,9 @@ String warpCandidateLabel(String cfgJson) {
         final alpn =
             ((ss['tlsSettings'] as Map)['alpn'] as List).first as String;
         final frag = ss['finalmask'] != null && alpn == 'h2';
-        return 'MASQUE ${alpn.toUpperCase()}${frag ? '+fragment' : ''} '
+        final sni = '${(ss['tlsSettings'] as Map)['serverName'] ?? ''}';
+        return 'MASQUE ${alpn.toUpperCase()}${frag ? '+fragment' : ''}'
+            '${sni.isEmpty || sni == 'consumer-masque.cloudflareclient.com' ? '' : ' sni=$sni'} '
             '${formatWarpEndpoint('${s['address']}', (s['port'] as num).toInt())}';
       }
     }
@@ -2101,8 +2182,29 @@ Future<List<String>> probeWarpEndpoints(
     log?.call('WARP probe: could not build handshake (${e.runtimeType})');
     return const [];
   }
+  // Local IPv6 route check: without a global IPv6 address,
+  // IPv6 endpoints can only produce socket errors (2026-12-22
+  // log: 42 errors for 40 endpoints — ICMP/send errors were
+  // counted per event, not per endpoint, and IPv6 targets on
+  // an IPv4-only network errored instead of being skipped).
+  var hasV6 = false;
+  try {
+    final ifaces = await NetworkInterface.list(
+      includeLoopback: false,
+      type: InternetAddressType.IPv6,
+    );
+    hasV6 = ifaces.any(
+      (i) => i.addresses.any((a) => !a.isLinkLocal && !a.isLoopback),
+    );
+  } catch (_) {
+    hasV6 = false;
+  }
   final answered = <String>{};
-  var socketErrors = 0;
+  // Per-endpoint outcome, counted ONCE per endpoint:
+  // answered | no-reply | socket-error | dns-error |
+  // skipped-no-ipv6. Error total can never exceed targets.
+  final outcome = <String, String>{};
+  final errorKind = <String, String>{};
   final sockets = <RawDatagramSocket>[];
   try {
     await Future.wait([
@@ -2113,21 +2215,45 @@ Future<List<String>> probeWarpEndpoints(
           final senderIndex = baseIndex + i;
           final parsed = parseWarpEndpoint(ep);
           final port = parsed.port ?? 2408;
+          final wantV6 = parsed.host.contains(':');
+          if (wantV6 && !hasV6) {
+            outcome[ep] = 'skipped-no-ipv6';
+            return;
+          }
+          var closed = false;
+          Timer? resend;
           try {
-            final addrs = await InternetAddress.lookup(parsed.host)
-                .timeout(timeout);
-            if (addrs.isEmpty) return;
-            // Prefer the family the endpoint names: a bracketed
-            // IPv6 host must not silently become IPv4.
-            final wantV6 = parsed.host.contains(':');
-            final addr = addrs.firstWhere(
-              (a) =>
-                  a.type ==
-                  (wantV6
-                      ? InternetAddressType.IPv6
-                      : InternetAddressType.IPv4),
-              orElse: () => addrs.first,
-            );
+            // IP literals skip DNS; hostnames prefer IPv4
+            // (engage resolves both families; an IPv6 pick on
+            // an IPv4-only network was pure socket errors).
+            final literal = InternetAddress.tryParse(parsed.host);
+            final InternetAddress addr;
+            if (literal != null) {
+              addr = literal;
+            } else {
+              final addrs = await InternetAddress.lookup(
+                parsed.host,
+                type: hasV6
+                    ? InternetAddressType.any
+                    : InternetAddressType.IPv4,
+              ).timeout(timeout);
+              if (addrs.isEmpty) {
+                outcome[ep] = 'dns-error';
+                return;
+              }
+              addr = addrs.firstWhere(
+                (a) =>
+                    a.type ==
+                    (wantV6
+                        ? InternetAddressType.IPv6
+                        : InternetAddressType.IPv4),
+                orElse: () => addrs.first,
+              );
+              if (addr.type == InternetAddressType.IPv6 && !hasV6) {
+                outcome[ep] = 'skipped-no-ipv6';
+                return;
+              }
+            }
             final socket = await RawDatagramSocket.bind(
               addr.type == InternetAddressType.IPv6
                   ? InternetAddress.anyIPv6
@@ -2136,8 +2262,13 @@ Future<List<String>> probeWarpEndpoints(
             );
             sockets.add(socket);
             final done = socket
-                .handleError((Object _) {
-                  socketErrors++;
+                .handleError((Object e) {
+                  // ICMP port-unreachable etc.: record once,
+                  // never per event.
+                  if (!answered.contains(ep)) {
+                    outcome[ep] = 'socket-error';
+                    errorKind[ep] = '${e.runtimeType}';
+                  }
                 })
                 .where((e) => e == RawSocketEvent.read)
                 .map((_) => socket.receive())
@@ -2150,14 +2281,17 @@ Future<List<String>> probeWarpEndpoints(
                 )
                 .first
                 .timeout(timeout, onTimeout: () => null);
-            var replied = false;
-            if (socket.send(packet, addr, port) == 0) socketErrors++;
+            if (socket.send(packet, addr, port) == 0) {
+              outcome[ep] = 'socket-error';
+              errorKind[ep] = 'send-0';
+            }
             // One resend halfway with a FRESH packet (new
             // timestamp): resending the identical initiation
             // is a replay the responder discards if the first
-            // copy arrived. Built lazily on the timer.
-            Timer(timeout ~/ 2, () async {
-              if (replied) return;
+            // copy arrived. Cancelled on reply/close so it
+            // never sends on a closed socket.
+            resend = Timer(timeout ~/ 2, () async {
+              if (closed || answered.contains(ep)) return;
               try {
                 final retry = await Isolate.run(
                   () => warpHandshakeInitiation(
@@ -2166,17 +2300,35 @@ Future<List<String>> probeWarpEndpoints(
                     now: DateTime.now(),
                   ),
                 );
-                if (socket.send(retry, addr, port) == 0) socketErrors++;
-              } catch (_) {}
+                if (!closed && socket.send(retry, addr, port) == 0) {
+                  outcome[ep] = 'socket-error';
+                  errorKind[ep] = 'send-0';
+                }
+              } catch (e) {
+                if (!closed && !answered.contains(ep)) {
+                  outcome[ep] = 'socket-error';
+                  errorKind[ep] = '${e.runtimeType}';
+                }
+              }
             });
             if (await done != null) {
-              replied = true;
               answered.add(ep);
+              outcome[ep] = 'answered';
+            } else {
+              outcome.putIfAbsent(ep, () => 'no-reply');
             }
-          } catch (_) {
+          } catch (e) {
             // Unresolvable / unbindable / send-blocked endpoint:
             // not answered, stays in the candidate line.
-            socketErrors++;
+            if (!answered.contains(ep)) {
+              outcome[ep] = e is SocketException
+                  ? 'socket-error'
+                  : 'dns-error';
+              errorKind[ep] = '${e.runtimeType}';
+            }
+          } finally {
+            closed = true;
+            resend?.cancel();
           }
         }(),
     ]);
@@ -2189,12 +2341,26 @@ Future<List<String>> probeWarpEndpoints(
     for (final ep in targets)
       if (answered.contains(ep)) ep,
   ];
+  int count(String kind) => outcome.values.where((v) => v == kind).length;
+  final errors = count('socket-error') + count('dns-error');
+  final skipped = count('skipped-no-ipv6');
+  final probed = targets.length - skipped;
   log?.call(
-    'WARP probe: ${out.length}/${targets.length} WireGuard endpoints '
-    'handshake-answered (identity accepted; not traffic-proven)'
-    '${socketErrors > 0 ? ', $socketErrors socket/send errors (local UDP blocked?)' : ''}'
+    'WARP probe: ${out.length}/$probed WireGuard endpoints '
+    'handshake-answered (identity accepted; not traffic-proven), '
+    '${count('no-reply')} no-reply'
+    '${errors > 0 ? ', $errors socket/dns errors' : ''}'
+    '${skipped > 0 ? ', $skipped IPv6 skipped (no IPv6 route)' : ''}'
     '${out.isEmpty ? '' : ' (${out.take(4).join(', ')})'}',
   );
+  if (errors > 0) {
+    final sample = [
+      for (final ep in targets)
+        if (outcome[ep] == 'socket-error' || outcome[ep] == 'dns-error')
+          '$ep ${outcome[ep]}(${errorKind[ep] ?? '?'})',
+    ].take(4).join(', ');
+    log?.call('WARP probe WG errors: $sample');
+  }
   return out;
 }
 
@@ -2241,10 +2407,28 @@ Future<List<String>> probeMasqueEndpoints(
   }
   final tlsAnswered = <String>{};
   final tcpOnly = <String>{};
+  // Per-endpoint outcome for the log: tls | tcp-only |
+  // no-answer | skipped-no-ipv6 (+ error kind). "1/13 TLS,
+  // 7 TCP-only" alone never said WHICH endpoints or why.
+  final outcome = <String, String>{};
+  var hasV6 = false;
+  try {
+    final ifaces = await NetworkInterface.list(
+      includeLoopback: false,
+      type: InternetAddressType.IPv6,
+    );
+    hasV6 = ifaces.any(
+      (i) => i.addresses.any((a) => !a.isLinkLocal && !a.isLoopback),
+    );
+  } catch (_) {}
   await Future.wait([
     for (final ep in targets)
       () async {
         final label = formatWarpEndpoint(ep.host, ep.port);
+        if (ep.host.contains(':') && !hasV6) {
+          outcome[label] = 'skipped-no-ipv6';
+          return;
+        }
         Socket? raw;
         try {
           raw = await Socket.connect(ep.host, ep.port, timeout: timeout);
@@ -2256,15 +2440,18 @@ Future<List<String>> probeMasqueEndpoints(
               onBadCertificate: (_) => true,
             ).timeout(timeout);
             tlsAnswered.add(label);
+            outcome[label] = 'tls';
             secure.destroy();
-          } catch (_) {
+          } catch (e) {
             // TCP answered; TLS alerted/timed out (client-cert
             // requirement or SNI filtering). Still a live edge.
             tcpOnly.add(label);
+            outcome[label] = 'tcp-only(${e.runtimeType})';
           }
           raw = null;
-        } catch (_) {
+        } catch (e) {
           // No TCP answer: filtered/refused. Stays in line.
+          outcome[label] = 'no-answer(${e.runtimeType})';
         } finally {
           raw?.destroy();
         }
@@ -2278,30 +2465,184 @@ Future<List<String>> probeMasqueEndpoints(
       if (tcpOnly.contains(formatWarpEndpoint(ep.host, ep.port)))
         formatWarpEndpoint(ep.host, ep.port),
   ];
+  final skipped = outcome.values
+      .where((v) => v == 'skipped-no-ipv6')
+      .length;
   log?.call(
-    'WARP probe: ${tlsAnswered.length}/${targets.length} MASQUE endpoints '
-    'TLS-answered, ${tcpOnly.length} TCP-answered only '
-    '(TLS alert — client cert required, or SNI filtered; '
-    'neither is traffic-proven)'
+    'WARP probe: ${tlsAnswered.length}/${targets.length - skipped} '
+    'MASQUE endpoints TLS-answered, ${tcpOnly.length} '
+    'TCP-answered only (TLS alert — client cert required, or '
+    'SNI filtered; neither is traffic-proven)'
+    '${skipped > 0 ? ', $skipped IPv6 skipped (no IPv6 route)' : ''}'
     '${out.isEmpty ? '' : ' (${out.take(4).join(', ')})'}',
+  );
+  log?.call(
+    'WARP probe MASQUE detail: '
+    '${[for (final ep in targets) '${formatWarpEndpoint(ep.host, ep.port)}=${outcome[formatWarpEndpoint(ep.host, ep.port)] ?? '?'}'].join(' ')}',
   );
   return out;
 }
 
-/// Moves candidates whose endpoint answered a probe to the
-/// front (stable order). [aliveLabels] holds endpoint strings
-/// as they appear in [warpCandidateLabel] ('162.159.192.1:2408'
-/// or '162.159.198.2:443'). Nothing is removed.
+/// Reorders candidates after the endpoint probes WITHOUT
+/// letting one transport evict the other from round 1.
+///
+/// 2026-12-22 phone log root cause: the old stable partition
+/// moved EVERY probe-answered MASQUE variant (443/8443/
+/// fragment/8095/1701 on 162.159.198.2) to the front; with
+/// WireGuard answering 0/40, the first 8 attempts were all
+/// MASQUE H2 on one host and WG/H3 were never tried.
+///
+/// Here probe-alive candidates rise to the front OF THEIR
+/// TRANSPORT CLASS (MASQUE H3 / MASQUE H2 / WireGuard), then
+/// classes are interleaved WG-heavy, and no endpoint repeats
+/// inside the first 8 (plain+fragment of one endpoint defer).
+/// The earliest probe-alive candidate still goes first overall.
+/// Nothing is removed; with no probe answers the order is the
+/// caller's interleaved scan order, unchanged.
 List<String> promoteProbedWarpCandidates(
   List<String> candidates,
   Set<String> aliveEndpoints,
 ) {
-  if (aliveEndpoints.isEmpty) return candidates;
-  final alive = <String>[], rest = <String>[];
-  for (final c in candidates) {
+  if (aliveEndpoints.isEmpty || candidates.isEmpty) return candidates;
+  String endpointOf(String c) => warpCandidateLabel(c).split(' ').last;
+  String classOf(String c) {
     final label = warpCandidateLabel(c);
-    final ep = label.split(' ').last;
-    (aliveEndpoints.contains(ep) ? alive : rest).add(c);
+    if (label.startsWith('MASQUE H3')) return 'h3';
+    if (label.startsWith('MASQUE')) return 'h2';
+    return 'wg';
   }
-  return [...alive, ...rest];
+
+  final queues = <String, List<String>>{'h3': [], 'h2': [], 'wg': []};
+  // Alive first within each class, stable otherwise.
+  for (final pass in [true, false]) {
+    for (final c in candidates) {
+      if (aliveEndpoints.contains(endpointOf(c)) == pass) {
+        queues[classOf(c)]!.add(c);
+      }
+    }
+  }
+  final out = <String>[];
+  final deferred = <String>[];
+  final usedEndpoints = <String>{};
+  void take(String cls, {bool firstEight = true}) {
+    final q = queues[cls]!;
+    while (q.isNotEmpty) {
+      final c = q.removeAt(0);
+      final ep = endpointOf(c);
+      if (firstEight && out.length < 8 && usedEndpoints.contains(ep)) {
+        deferred.add(c);
+        continue;
+      }
+      usedEndpoints.add(ep);
+      out.add(c);
+      return;
+    }
+  }
+
+  // Earliest probe-alive candidate first overall.
+  final firstAlive = candidates.firstWhere(
+    (c) => aliveEndpoints.contains(endpointOf(c)),
+    orElse: () => '',
+  );
+  if (firstAlive.isNotEmpty) {
+    queues[classOf(firstAlive)]!.remove(firstAlive);
+    usedEndpoints.add(endpointOf(firstAlive));
+    out.add(firstAlive);
+  }
+  // WG-heavy interleave: round 1 keeps >=4 WG slots (when WG
+  // candidates exist) plus H3 and H2, whatever answered.
+  const pattern = ['wg', 'h2', 'wg', 'h3', 'wg', 'h2', 'wg', 'wg'];
+  var pi = 0;
+  while (out.length < 8 &&
+      queues.values.any((q) => q.isNotEmpty)) {
+    final before = out.length;
+    take(pattern[pi++ % pattern.length]);
+    if (out.length == before &&
+        queues.values.every((q) => q.isEmpty)) {
+      break;
+    }
+    // Pattern class exhausted: fill from any class, WG first.
+    if (out.length == before) {
+      for (final cls in const ['wg', 'h3', 'h2']) {
+        take(cls);
+        if (out.length > before) break;
+      }
+      if (out.length == before) break;
+    }
+  }
+  // Rest: deferred same-endpoint variants, then remaining
+  // queues interleaved the same way. Nothing dropped.
+  out.addAll(deferred);
+  pi = 0;
+  while (queues.values.any((q) => q.isNotEmpty)) {
+    final before = out.length;
+    take(pattern[pi++ % pattern.length], firstEight: false);
+    if (out.length == before) {
+      for (final cls in const ['wg', 'h3', 'h2']) {
+        take(cls, firstEight: false);
+        if (out.length > before) break;
+      }
+      if (out.length == before) break;
+    }
+  }
+  return out;
+}
+
+/// Secret-free identity diagnostics for the connect log: key
+/// FORMATS and lengths, reserved bytes, addresses present,
+/// warp_enabled — everything that decides whether a candidate
+/// can carry traffic, none of the key material. A malformed
+/// pin/private key or a [0,0,0] reserved is named here instead
+/// of surfacing as 8 identical "no traffic" lines.
+List<String> warpIdentityDiagnostics({
+  WarpAccount? wg,
+  MasqueAccount? masque,
+}) {
+  int b64Len(String v) {
+    try {
+      return base64
+          .decode(
+            base64.normalize(
+              v
+                  .replaceAll(RegExp(r'-----BEGIN [^-]+-----'), '')
+                  .replaceAll(RegExp(r'-----END [^-]+-----'), '')
+                  .replaceAll(RegExp(r'\s+'), ''),
+            ),
+          )
+          .length;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  final out = <String>[];
+  if (wg != null) {
+    final priv = b64Len(wg.privateKey);
+    final peer = b64Len(wg.peerPublicKey);
+    out.add(
+      'WARP diag WG: warp_enabled=${wg.warpEnabled} '
+      'privateKey=${priv == 32 ? '32B ok' : '${priv}B BAD'} '
+      'peerPublicKey=${peer == 32 ? '32B ok' : '${peer}B BAD'} '
+      'reserved=${wg.reserved.join(',')}'
+      '${wg.reserved.every((e) => e == 0) ? ' (zero: client_id missing?)' : ''} '
+      'addr=${wg.addressV4.isEmpty ? 'MISSING' : wg.addressV4}'
+      '${wg.addressV6.isEmpty ? '' : '+v6'} mtu=1280 '
+      'endpoint=${wg.endpointHost}',
+    );
+  }
+  if (masque != null) {
+    final priv = b64Len(masquePrivateKeyPkcs8B64(masque.privateKey));
+    final pin = b64Len(masque.endpointPublicKey);
+    out.add(
+      'WARP diag MASQUE: warp_enabled=${masque.warpEnabled} '
+      'privateKey=${priv == 138 ? 'PKCS8 P-256 ok' : '${priv}B BAD'} '
+      'endpointPin=${pin == 91 ? 'SPKI P-256 ok' : '${pin}B BAD'} '
+      'addr=${masque.addressV4.isEmpty ? 'MISSING' : masque.addressV4}'
+      '${masque.addressV6.isEmpty ? '' : '+v6'} '
+      'registeredEndpoint=${masque.endpoint} '
+      '(H3 host; H2 edge 162.159.198.2 cert may differ — '
+      'traffic proof decides)',
+    );
+  }
+  return out;
 }

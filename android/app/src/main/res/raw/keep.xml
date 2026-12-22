@@ -1,3 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The plugin looks the status-bar icon up by name
+     (getIdentifier), which the resource shrinker cannot see.
+     Keep the density PNG set; there is deliberately no
+     vector drawable with this name: status-bar small icons
+     are alpha-mask PNGs, and a same-named vector in
+     drawable/ could win resolution on some densities/OEMs
+     and render as a generic glyph. -->
 <resources xmlns:tools="http://schemas.android.com/tools"
     tools:keep="@drawable/ic_stat_v2rayag" />

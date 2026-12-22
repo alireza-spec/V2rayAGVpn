@@ -224,13 +224,39 @@ class FlutterVlessCore implements VpnCore {
   @override
   Stream<CoreStatus> get status => _ctrl.stream;
 
+  /// Status-bar icon the plugin resolves by name at startVless
+  /// time (APPLICATION_ICON = getIdentifier(name, type, pkg);
+  /// 0 falls back to the generic ic_dialog_info "i"). The
+  /// resource is the density PNG set in res/drawable-*/ —
+  /// deliberately no same-named vector — referenced from the
+  /// manifest meta-data and kept by res/raw/keep.xml.
+  static const notificationIconResourceType = 'drawable';
+  static const notificationIconResourceName = 'ic_stat_v2rayag';
+
   @override
-  Future<void> init() => _v.initializeVless(
-    notificationIconResourceType: 'drawable',
-    notificationIconResourceName: 'ic_stat_v2rayag',
-    providerBundleIdentifier: '',
-    groupIdentifier: '',
-  );
+  Future<void> init() async {
+    // initializeVless must land before startVless reads the
+    // plugin's static icon name/type. Retry once and record
+    // the failure in lastError instead of swallowing it: a
+    // silently failed init is exactly how the generic "i"
+    // reached the status bar with no log line to explain it.
+    Object? failure;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await _v.initializeVless(
+          notificationIconResourceType: notificationIconResourceType,
+          notificationIconResourceName: notificationIconResourceName,
+          providerBundleIdentifier: '',
+          groupIdentifier: '',
+        );
+        return;
+      } catch (e) {
+        failure = e;
+      }
+    }
+    _err = 'initializeVless failed (notification icon may be generic): $failure';
+    throw StateError(_err);
+  }
 
   @override
   Future<bool> requestPermission() async => await _v.requestPermission();
@@ -382,7 +408,10 @@ class FlutterVlessCore implements VpnCore {
     // 'i' icon on the phone. initializeVless is idempotent.
     try {
       await init();
-    } catch (_) {}
+    } catch (_) {
+      // Connectivity over icon: start anyway, but lastError
+      // now names the init failure instead of hiding it.
+    }
     final hardened = proxyOnly ? null : hardenPsiphonSocksConfig(config);
     if (hardened != null) {
       await _v.startVless(

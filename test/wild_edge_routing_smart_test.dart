@@ -44,17 +44,17 @@ void main() {
       expect(plan.where((a) => a.key == 'meek|FR').length, 1);
     });
 
-    test('pinned country sweeps its families before all-regions', () {
+    test('pinned country is honoured strictly: no all-regions', () {
       final plan = wildPlan(userRegion: 'NL');
-      expect(plan.map((a) => a.region).toSet(), {'NL', ''});
-      expect(plan.first.key, 'direct|NL');
-      // Diagonal still applies: direct/all-regions is the second
-      // net, then the pinned country's other families.
-      expect(plan[1].key, 'direct|');
-      expect(
-        plan.map((a) => a.key),
-        containsAll(['inproxy|NL', 'meek|NL', 'all|NL']),
-      );
+      // The pin is the user's word: every attempt stays in NL,
+      // families rotate, all-regions never appears.
+      expect(plan.map((a) => a.region).toSet(), {'NL'});
+      expect(plan.map((a) => a.key).toList(), [
+        'direct|NL',
+        'inproxy|NL',
+        'meek|NL',
+        'all|NL',
+      ]);
     });
 
     test('winner outside the pinned country is not reused', () {

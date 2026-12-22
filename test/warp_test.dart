@@ -109,7 +109,7 @@ void main() {
     expect(wrapped?.token, 'device-token');
   });
 
-  test('masque candidates put HTTP/2 TCP before HTTP/3 QUIC', () {
+  test('masque candidates put H3 registered endpoint first, then H2', () {
     const a = MasqueAccount(
       privateKey: 'priv',
       endpointPublicKey: 'endpoint-key',
@@ -126,9 +126,24 @@ void main() {
         ((outbound(cfg)['streamSettings'] as Map)['tlsSettings'] as Map)['alpn']
                 .first
             as String;
-    expect(alpn(configs.first), 'h2');
-    expect(configs.map(alpn).toList().indexOf('h3'), greaterThan(2));
-    final first = outbound(configs.first);
+    // H3 on the registered endpoint first (API pin belongs to
+    // it), H2 .2 plain + fragment right behind.
+    expect(alpn(configs.first), 'h3');
+    expect(
+      (outbound(configs.first)['settings'] as Map)['address'],
+      '162.159.198.2', // this fixture's registered endpoint
+    );
+    expect(configs.map(alpn).take(3).toList(), ['h3', 'h2', 'h2']);
+    final labels = configs.map(warpCandidateLabel).toList();
+    expect(labels[1], 'MASQUE H2 162.159.198.2:443');
+    expect(labels[2], 'MASQUE H2+fragment 162.159.198.2:443');
+    expect(
+      labels,
+      contains(
+        'MASQUE H2 sni=zt-masque.cloudflareclient.com 162.159.198.2:443',
+      ),
+    );
+    final first = outbound(configs[1]);
     expect(first['protocol'], 'masque');
     expect(first['tag'], 'proxy');
     final warp =
@@ -140,6 +155,12 @@ void main() {
       host: '162.159.198.2',
       port: 443,
     ));
+    // Remark carries the candidate label for log diagnostics.
+    expect(jsonConfigName(configs[1]), 'MASQUE H2 162.159.198.2:443');
+    // Explicit CONNECT-IP authority/path per Xray warp docs.
+    final ms = (first['streamSettings'] as Map)['masqueSettings'] as Map;
+    expect(ms['host'], 'cloudflareaccess.com');
+    expect(ms['path'], '/');
     final round = MasqueAccount.fromJson(a.toJson());
     expect(round?.endpoint, a.endpoint);
   });
@@ -172,8 +193,17 @@ void main() {
     );
     expect(
       labels.where((l) => l.startsWith('WireGuard')).length,
-      greaterThanOrEqualTo(4),
+      greaterThanOrEqualTo(5),
     );
+    expect(labels.first, startsWith('MASQUE H3'));
+    expect(labels, contains('MASQUE H2 162.159.198.2:443'));
+    expect(labels, contains('MASQUE H2+fragment 162.159.198.2:443'));
+    // WG head covers distinct ports, not 2408 ground repeatedly.
+    final wgPorts = labels
+        .where((l) => l.startsWith('WireGuard'))
+        .map((l) => l.split(':').last)
+        .toSet();
+    expect(wgPorts, containsAll(['500', '1701', '4500']));
     expect(cfgs.length, greaterThan(32));
     expect(cfgs.toSet().length, cfgs.length);
     final all = cfgs.map(warpCandidateLabel).join(' ');
@@ -223,7 +253,7 @@ void main() {
       '188.114.97.58:1018',
     );
     final j = jsonDecode(warpConfigJson(acct, options: o, noise: true));
-    expect(j['remarks'], 'REvil');
+    expect(j['remarks'], startsWith('REvil | WireGuard'));
     final out = (j['outbounds'] as List).first as Map;
     final st = out['settings'] as Map;
     expect(st['reserved'], [96, 79, 112]);
@@ -286,7 +316,9 @@ void main() {
     );
     final j = jsonDecode(masqueConfigJson(masqueAcct, options: o));
     final out = (j['outbounds'] as List).first as Map;
-    expect((out['mux'] as Map)['enabled'], true);
+    // MASQUE does not support Mux (Xray docs): never emitted,
+    // even with fragment-mux enabled. Chained configs keep it.
+    expect(out.containsKey('mux'), false);
     final ss = out['streamSettings'] as Map;
     expect((ss['tlsSettings'] as Map)['serverName'], 'www.cloudflare.com');
     final frag =
@@ -493,6 +525,53 @@ void main() {
     expect(promoted.length, cfgs.length);
     expect(warpCandidateLabel(promoted.first), contains('162.159.193.1:500'));
     expect(promoteProbedWarpCandidates(cfgs, const {}), cfgs);
+  });
+
+  test('probe promotion never evicts WG/H3 from round 1 (phone log)', () {
+    // 2026-12-22 log: MASQUE probe answered on .2 ports, WG
+    // 0/40 — old promotion made all 8 attempts MASQUE H2 .2.
+    final cfgs = warpCandidateConfigs(wg: wgAcct, masque: masqueAcct);
+    final promoted = promoteProbedWarpCandidates(cfgs, {
+      '162.159.198.10:443',
+      '162.159.198.2:443',
+      '162.159.198.2:8443',
+      '162.159.198.2:8095',
+      '162.159.198.2:1701',
+    });
+    expect(promoted.length, cfgs.length);
+    expect(promoted.toSet().length, cfgs.length);
+    final first8 = promoted.take(8).map(warpCandidateLabel).toList();
+    expect(
+      first8.where((l) => l.startsWith('WireGuard')).length,
+      greaterThanOrEqualTo(4),
+      reason: 'round 1 must cover WireGuard: $first8',
+    );
+    expect(first8.any((l) => l.startsWith('MASQUE H3')), true);
+    expect(first8.any((l) => l.startsWith('MASQUE H2')), true);
+    // No endpoint repeated inside round 1 (plain+fragment defer).
+    final eps = first8.map((l) => l.split(' ').last).toList();
+    expect(eps.toSet().length, eps.length, reason: '$first8');
+  });
+
+  test('identity diagnostics name bad formats, leak no keys', () {
+    final key = p256KeyPairFromPrivate(Uint8List(32)..[31] = 1);
+    final lines = warpIdentityDiagnostics(
+      wg: wgAcct,
+      masque: MasqueAccount(
+        privateKey: key.privateKeyPkcs8B64,
+        endpointPublicKey: key.publicKeyDerB64,
+        addressV4: '172.16.0.2',
+        addressV6: '',
+        endpoint: '162.159.198.1',
+        accountId: 'id',
+        token: 'token',
+        warpEnabled: true,
+      ),
+    );
+    expect(lines.join(' '), contains('PKCS8 P-256 ok'));
+    expect(lines.join(' '), contains('SPKI P-256 ok'));
+    expect(lines.join(' '), contains('reserved=1,2,3'));
+    expect(lines.join(' '), isNot(contains(key.privateKeyPkcs8B64)));
   });
 
   test('warp registration parser: reserved, v6 endpoint, warp_enabled', () {

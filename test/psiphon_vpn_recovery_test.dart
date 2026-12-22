@@ -207,4 +207,43 @@ void main() {
       );
     });
   });
+
+  group('recheck counter label', () {
+    test('never prints 3/2 or 4/2 during the re-dial grace', () {
+      // Phone log 2026-12-22 shape: fails 1..4, ages 3/8/13/16s.
+      final labels = [
+        for (final (fails, age) in [(1, 3), (2, 8), (3, 13), (4, 16)])
+          psiphonRecheckLabel(
+            consecutiveFails: fails,
+            tunnelDeadNotice: true,
+            redialAgeSeconds: age,
+          ),
+      ];
+      expect(labels[0], contains('3s/${kPsiphonRedialGraceSeconds}s grace'));
+      expect(labels[1], contains('8s/${kPsiphonRedialGraceSeconds}s grace'));
+      expect(labels[2], contains('13s/${kPsiphonRedialGraceSeconds}s grace'));
+      expect(labels[2], isNot(contains('3/2')));
+      // Past grace the denominator is dynamic, never exceeded.
+      expect(labels[3], startsWith('4/4'));
+    });
+
+    test('without a dead notice the threshold is 3', () {
+      expect(
+        psiphonRecheckLabel(
+          consecutiveFails: 1,
+          tunnelDeadNotice: false,
+          redialAgeSeconds: 1 << 30,
+        ),
+        '1/3',
+      );
+      expect(
+        psiphonRecheckLabel(
+          consecutiveFails: 5,
+          tunnelDeadNotice: false,
+          redialAgeSeconds: 1 << 30,
+        ),
+        '5/5',
+      );
+    });
+  });
 }

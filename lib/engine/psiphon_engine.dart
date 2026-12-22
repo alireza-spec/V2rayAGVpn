@@ -231,6 +231,30 @@ PsiphonRecheckAction psiphonRecheckAction({
       : PsiphonRecheckAction.fail;
 }
 
+/// Honest recheck counter for the log. The old
+/// 'fails/threshold' shape printed 3/2 and 4/2 during the
+/// re-dial grace: the threshold (2 with a tunnel-dead notice)
+/// was already met, but the grace deliberately keeps probing
+/// instead of acting, so the numerator legitimately passes
+/// the denominator. During grace the label counts grace
+/// seconds instead; past grace (or without a notice) the
+/// denominator is dynamic — max(threshold, fails) — so the
+/// fraction never exceeds itself.
+String psiphonRecheckLabel({
+  required int consecutiveFails,
+  required bool tunnelDeadNotice,
+  required int redialAgeSeconds,
+}) {
+  final threshold = tunnelDeadNotice ? 2 : 3;
+  if (tunnelDeadNotice && redialAgeSeconds < kPsiphonRedialGraceSeconds) {
+    return '$consecutiveFails failed, tunnel re-establishing '
+        '${redialAgeSeconds}s/${kPsiphonRedialGraceSeconds}s grace, waiting';
+  }
+  final denom = consecutiveFails > threshold ? consecutiveFails : threshold;
+  return '$consecutiveFails/$denom'
+      '${tunnelDeadNotice ? ', tunnel-dead notice seen' : ''}';
+}
+
 class PsiphonEngine {
   static const _m = MethodChannel('v2rayag/psiphon');
   static const _e = EventChannel('v2rayag/psiphon/events');
@@ -427,6 +451,14 @@ class PsiphonEngine {
   // sample bootstrap is used, so Psiphon always has servers to try.
   String _region = '';
   bool _userRegion = false;
+  // The egress country the user pinned ('' = none). Auto-retry
+  // and tunnel recovery must stay inside it: dropping the pin
+  // on a retry silently exits in a country the user excluded.
+  String _regionPin = '';
+  // False while a VPN/combo layer will sit on top of the tunnel:
+  // the TUN coming up kills meek transports, so recovery must
+  // not re-dial them. The store sets this before configure().
+  bool allowMeek = true;
   int _regionIdx = 0;
   // Near-Iran egress first when the user picked no country:
   // JP/SG/US exits add 100+ ms and meek to JP took 48s on phone.
@@ -444,7 +476,6 @@ class PsiphonEngine {
   static String _lastGoodRegion = '';
   String? _nextRegion;
   int _diagCandidates = 0, _diagMissingKey = 0;
-  bool _regionFallbackTried = false;
 
   // Last explicit protocol/port choices, kept across the internal
   // auto-retry re-configure so a user restriction (protocol select,
@@ -453,7 +484,11 @@ class PsiphonEngine {
   int _lastSocksPort = 10818;
   int _lastHttpPort = 10819;
 
-  Future<void> configure({
+  /// Returns false when the native bridge rejected the setup.
+  /// The failure is surfaced in state (phase failed + message),
+  /// never swallowed: connecting on a stale previous setup
+  /// silently ignored the user's country/proxy/protocol picks.
+  Future<bool> configure({
     String egressRegion = '',
     String upstreamProxy = '',
     List<String>? protocols,
@@ -463,6 +498,14 @@ class PsiphonEngine {
   }) async {
     if (protocols != null) _lastProtocols = protocols;
     _lastUpstreamProxy = upstreamProxy;
+    // exactRegion = the caller named the region deliberately
+    // (user pin, Wild attempt, internal retry): '' then means
+    // explicit all-regions, not "keep the old pin".
+    if (exactRegion || egressRegion.isNotEmpty) {
+      _regionPin = egressRegion.trim().toUpperCase();
+    } else {
+      _regionPin = '';
+    }
     if (socksPort != null && socksPort >= 1024 && socksPort <= 65535) {
       _lastSocksPort = socksPort;
     }
@@ -479,7 +522,6 @@ class PsiphonEngine {
                   : _preferredRegions.first));
     _nextRegion = null;
     if (!_userRegion) _emitLog('Psiphon: preferring near region $_region');
-    _regionFallbackTried = false;
     final secret = _secretBootstrap();
     var s = '';
     var c = '';
@@ -515,8 +557,19 @@ class PsiphonEngine {
         'inproxyMaxClients': inproxyMaxClients,
         'inproxyLimitMbps': inproxyLimitMbps,
       });
+      return true;
     } catch (e) {
       _emitLog('Psiphon configure failed: $e');
+      if (_s.phase != PsiphonPhase.connected) {
+        _set(
+          _s.copyWith(
+            phase: PsiphonPhase.failed,
+            message: 'Psiphon configure failed: $e',
+            geoLoading: false,
+          ),
+        );
+      }
+      return false;
     }
   }
 
@@ -535,17 +588,28 @@ class PsiphonEngine {
     final gen = _gen;
     try {
       _autoRetryCount++;
-      // v10.1.15: a saved region with no reachable servers must
-      // not dead-end Psiphon; fall back to all regions once.
-      if (_userRegion && _region.isNotEmpty && !_regionFallbackTried) {
-        _regionFallbackTried = true;
-        _emitLog('Psiphon: region $_region failed, retrying with all regions');
-        final keep = _region;
-        await configure(egressRegion: '');
-        _region = '';
-        _userRegion = true;
-        _regionFallbackTried = true;
-        _emitLog('Psiphon: dropped user region $keep for this attempt');
+      // A pinned country is honoured on every retry: the pin is
+      // the user's word, and silently widening to all regions
+      // exits in a country they excluded. The retry re-dials
+      // the same pin (server selection is per-dial, so a fresh
+      // dial still helps) and preserves the upstream proxy,
+      // protocols and ports of the original attempt — the old
+      // configure(egressRegion: '') reset upstreamProxy to ''
+      // and dropped the pin in one call.
+      if (_regionPin.isNotEmpty) {
+        _emitLog(
+          'Psiphon: retrying pinned region $_regionPin '
+          '(country pin honoured, upstream proxy preserved)',
+        );
+        if (!await configure(
+          egressRegion: _regionPin,
+          upstreamProxy: _lastUpstreamProxy,
+          exactRegion: true,
+          socksPort: _lastSocksPort,
+          httpPort: _lastHttpPort,
+        )) {
+          return false;
+        }
       } else if (!_userRegion && _regionIdx < _preferredRegions.length - 1) {
         _regionIdx++;
         _nextRegion = _preferredRegions[_regionIdx];
@@ -553,7 +617,14 @@ class PsiphonEngine {
           'Psiphon: rotating to region ${_nextRegion!.isEmpty ? 'all' : _nextRegion}',
         );
         final idx = _regionIdx;
-        await configure(egressRegion: '');
+        if (!await configure(
+          egressRegion: '',
+          upstreamProxy: _lastUpstreamProxy,
+          socksPort: _lastSocksPort,
+          httpPort: _lastHttpPort,
+        )) {
+          return false;
+        }
         _regionIdx = idx;
       }
       _emitLog(
@@ -1140,6 +1211,8 @@ class PsiphonEngine {
       _recoveryPlan = psiRecoveryPlan(
         currentProtocols: _lastProtocols,
         currentRegion: _region,
+        pinnedRegion: _regionPin,
+        meekAllowed: allowMeek,
       );
     }
     if (_recoveries >= _recoveryPlan.length) {
@@ -1185,7 +1258,8 @@ class PsiphonEngine {
           attempt.family.protocols.length == _lastProtocols.length &&
           attempt.family.protocols.toSet().containsAll(_lastProtocols);
       if (!sameConfig) {
-        await configure(
+        final userPin = _regionPin;
+        final configured = await configure(
           egressRegion: attempt.region,
           upstreamProxy: _lastUpstreamProxy,
           protocols: attempt.family.protocols,
@@ -1194,6 +1268,16 @@ class PsiphonEngine {
           httpPort: _lastHttpPort,
         );
         if (gen != _gen || !_wanted) return;
+        if (!configured) {
+          _emitLog('Psiphon: recovery configure failed, next attempt');
+          _recovering = false;
+          await _recoverDeadTunnel('recovery configure failed');
+          return;
+        }
+        // configure() recorded the attempt region as the pin;
+        // restore the user's pin so later attempts/plans keep
+        // honouring it instead of the recovery attempt's region.
+        _regionPin = userPin;
       }
       _lastRecoveryStartAt = DateTime.now();
       await _m.invokeMethod('start');
@@ -1258,9 +1342,7 @@ class PsiphonEngine {
         redialAgeSeconds: redialAge,
       );
       _emitLog(
-        'Psiphon recheck failed ($_recheckFails/${_tunnelDead ? 2 : 3}'
-        '${_tunnelDead ? ', tunnel-dead notice seen' : ''}'
-        '${_tunnelDead && redialAge < kPsiphonRedialGraceSeconds ? ', tunnel re-establishing ${redialAge}s, waiting' : ''})',
+        'Psiphon recheck failed (${psiphonRecheckLabel(consecutiveFails: _recheckFails, tunnelDeadNotice: _tunnelDead, redialAgeSeconds: redialAge)})',
       );
       if (action != PsiphonRecheckAction.keep) {
         await _recoverDeadTunnel('$_recheckFails failed traffic rechecks');

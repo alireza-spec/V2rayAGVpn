@@ -97,23 +97,40 @@ class WildAttempt {
 /// sweep covers a new family and a new region alternately instead
 /// of exhausting one axis first. A remembered winning combination
 /// ([lastWinFamily]/[lastWinRegion]) goes first, then the user's
-/// pinned country ([userRegion]) is honoured by sweeping its
-/// families before any other region, with all-regions attempts
-/// kept as the tail. [maxAttempts] caps the plan so one Wild run
+/// pinned country ([userRegion]) is honoured strictly: every
+/// attempt stays in that country, never all-regions. [maxAttempts] caps the plan so one Wild run
 /// is bounded and cancellable, never an endless loop.
 List<WildAttempt> wildPlan({
   String userRegion = '',
   String lastWinFamily = '',
   String lastWinRegion = '',
   int maxAttempts = 18,
+  bool meekAllowed = true,
 }) {
   final user = userRegion.trim().toUpperCase();
-  final regions = user.isNotEmpty ? [user, ''] : kPsiWildRegions;
+  // A pinned country is the user's word: the sweep stays inside
+  // it. All-regions attempts used to interleave from the second
+  // try, so Wild could "win" in a country the user had excluded.
+  final regions = user.isNotEmpty ? [user] : kPsiWildRegions;
+  // In VPN/combo mode the TUN coming up kills meek transports
+  // (phone logs 2026-12-22), so a meek win would die the moment
+  // the layer is applied: sweep only families that survive it.
+  // The 'all' family keeps its id but loses its meek protocols.
+  final families = <PsiFamily>[
+    for (final f in kPsiFamilies)
+      if (meekAllowed || f.id != 'meek')
+        meekAllowed
+            ? f
+            : PsiFamily(
+                f.id,
+                f.protocols.where((x) => !x.contains('MEEK')).toList(),
+              ),
+  ];
   final grid = <({WildAttempt a, int score, int fam})>[];
-  for (var fi = 0; fi < kPsiFamilies.length; fi++) {
+  for (var fi = 0; fi < families.length; fi++) {
     for (var ri = 0; ri < regions.length; ri++) {
       grid.add((
-        a: WildAttempt(kPsiFamilies[fi], regions[ri]),
+        a: WildAttempt(families[fi], regions[ri]),
         score: fi + ri,
         fam: fi,
       ));
@@ -132,12 +149,20 @@ List<WildAttempt> wildPlan({
   // Remembered winner first: on the same network it is the most
   // likely combination to work again.
   final win = psiFamilyById(lastWinFamily);
-  if (win != null) {
+  if (win != null && (meekAllowed || win.id != 'meek')) {
     final wr = lastWinRegion.trim().toUpperCase();
-    // A winner outside the user's pinned country is only reused
-    // when no country is pinned; the pin is the user's word.
-    if (user.isEmpty || wr == user || wr.isEmpty) {
-      push(WildAttempt(win, wr));
+    // A winner outside the user's pinned country (including an
+    // all-regions winner) is only reused when no country is
+    // pinned; the pin is the user's word.
+    if (user.isEmpty || wr == user) {
+      push(
+        WildAttempt(
+          !meekAllowed
+              ? families.firstWhere((f) => f.id == 'all')
+              : win,
+          wr,
+        ),
+      );
     }
   }
   for (final g in grid) {
@@ -181,23 +206,44 @@ List<WildAttempt> psiRecoveryPlan({
   required List<String> currentProtocols,
   required String currentRegion,
   int maxAttempts = 4,
+  String pinnedRegion = '',
+  bool meekAllowed = true,
 }) {
   final region = currentRegion.trim().toUpperCase();
-  final current =
+  final pin = pinnedRegion.trim().toUpperCase();
+  PsiFamily fam(String id) {
+    final f = psiFamilyById(id)!;
+    if (meekAllowed || id != 'all') return f;
+    return PsiFamily(
+      'all',
+      f.protocols.where((x) => !x.contains('MEEK')).toList(),
+    );
+  }
+
+  var current =
       psiFamilyForProtocols(currentProtocols) ?? psiFamilyById('all')!;
+  // A meek tunnel that just died under the VPN layer is not
+  // re-dialed as meek: start from the widest surviving family.
+  if (!meekAllowed && current.id == 'meek') current = fam('all');
+  if (!meekAllowed && current.id == 'all') current = fam('all');
   const nextId = {
     'direct': 'inproxy',
     'inproxy': 'meek',
     'meek': 'all',
     'all': 'direct',
   };
+  var next = nextId[current.id]!;
+  if (!meekAllowed && next == 'meek') next = 'all';
+  // Pinned country: every recovery attempt stays in it; only
+  // the family rotates. Unpinned: widen to all regions as before.
+  final wide = pin.isNotEmpty ? pin : '';
   final candidates = <WildAttempt>[
-    WildAttempt(current, region),
-    WildAttempt(psiFamilyById(nextId[current.id]!)!, region),
-    WildAttempt(psiFamilyById('direct')!, ''),
-    WildAttempt(psiFamilyById('all')!, ''),
-    WildAttempt(psiFamilyById('inproxy')!, ''),
-    WildAttempt(psiFamilyById('meek')!, ''),
+    WildAttempt(current, pin.isNotEmpty ? pin : region),
+    WildAttempt(fam(next), pin.isNotEmpty ? pin : region),
+    WildAttempt(fam('direct'), wide),
+    WildAttempt(fam('all'), wide),
+    WildAttempt(fam('inproxy'), wide),
+    if (meekAllowed) WildAttempt(fam('meek'), wide),
   ];
   final out = <WildAttempt>[];
   final seen = <String>{};

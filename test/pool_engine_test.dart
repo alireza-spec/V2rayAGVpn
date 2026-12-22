@@ -32,11 +32,11 @@ void main() {
   });
   test('withIpv6Dns adds queryStrategy, keeps servers, never breaks input', () {
     final patched = jsonDecode(withIpv6Dns('{"outbounds":[]}')) as Map<String, dynamic>;
-    expect(patched['dns']['queryStrategy'], 'UseIPv6');
+    expect(patched['dns']['queryStrategy'], 'UseIP');
     // v10.1.12: default DNS is TCP remote + localhost fallback.
     expect(patched['dns']['servers'], ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost']);
     final kept = jsonDecode(withIpv6Dns('{"dns":{"servers":["8.8.8.8"]}}')) as Map<String, dynamic>;
-    expect(kept['dns']['queryStrategy'], 'UseIPv6');
+    expect(kept['dns']['queryStrategy'], 'UseIP');
     expect(kept['dns']['servers'], ['8.8.8.8']);
     expect(withIpv6Dns('not json'), 'not json');
     expect(withIpv6Dns('[1,2]'), '[1,2]');

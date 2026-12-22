@@ -7,135 +7,167 @@ void main() {
   group('configLooksValid', () {
     test('accepts a vless config in vnext form', () {
       expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'vless',
-              'settings': {
-                'vnext': [
-                  {
-                    'address': '1.2.3.4',
-                    'port': 443,
-                    'users': [
-                      {'id': '11111111-2222-3333-4444-555555555555', 'encryption': 'none'}
-                    ]
-                  }
-                ]
-              }
-            }
-          ]
-        })),
+        configLooksValid(
+          jsonEncode({
+            'outbounds': [
+              {
+                'protocol': 'vless',
+                'settings': {
+                  'vnext': [
+                    {
+                      'address': '1.2.3.4',
+                      'port': 443,
+                      'users': [
+                        {
+                          'id': '11111111-2222-3333-4444-555555555555',
+                          'encryption': 'none',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        ),
         isTrue,
       );
     });
 
     test('accepts a vless config in flat form', () {
       expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'vless',
-              'settings': {'address': '1.2.3.4', 'port': 443, 'id': 'some-uuid'}
-            }
-          ]
-        })),
+        configLooksValid(
+          jsonEncode({
+            'outbounds': [
+              {
+                'protocol': 'vless',
+                'settings': {
+                  'address': '1.2.3.4',
+                  'port': 443,
+                  'id': 'some-uuid',
+                },
+              },
+            ],
+          }),
+        ),
         isTrue,
       );
     });
 
     test('accepts vmess, trojan and shadowsocks with complete fields', () {
       expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'vmess',
-              'settings': {
-                'vnext': [
-                  {
-                    'address': '1.2.3.4',
-                    'port': 443,
-                    'users': [
-                      {'id': 'some-uuid'}
-                    ]
-                  }
-                ]
-              }
-            }
-          ]
-        })),
+        configLooksValid(
+          jsonEncode({
+            'outbounds': [
+              {
+                'protocol': 'vmess',
+                'settings': {
+                  'vnext': [
+                    {
+                      'address': '1.2.3.4',
+                      'port': 443,
+                      'users': [
+                        {'id': 'some-uuid'},
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        ),
         isTrue,
       );
       expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'trojan',
-              'settings': {'address': '1.2.3.4', 'port': 443, 'password': 'pw'}
-            }
-          ]
-        })),
+        configLooksValid(
+          jsonEncode({
+            'outbounds': [
+              {
+                'protocol': 'trojan',
+                'settings': {
+                  'address': '1.2.3.4',
+                  'port': 443,
+                  'password': 'pw',
+                },
+              },
+            ],
+          }),
+        ),
         isTrue,
       );
       expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'shadowsocks',
-              'settings': {'address': '1.2.3.4', 'port': 8388, 'method': 'aes-256-gcm', 'password': 'pw'}
-            }
-          ]
-        })),
+        configLooksValid(
+          jsonEncode({
+            'outbounds': [
+              {
+                'protocol': 'shadowsocks',
+                'settings': {
+                  'address': '1.2.3.4',
+                  'port': 8388,
+                  'method': 'aes-256-gcm',
+                  'password': 'pw',
+                },
+              },
+            ],
+          }),
+        ),
         isTrue,
       );
     });
 
-    test('rejects an empty id, a missing address, empty outbounds and bad JSON', () {
-      expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'vless',
-              'settings': {
-                'vnext': [
-                  {
-                    'address': '1.2.3.4',
-                    'port': 443,
-                    'users': [
-                      {'id': ''}
-                    ]
-                  }
-                ]
-              }
-            }
-          ]
-        })),
-        isFalse,
-      );
-      expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'vless',
-              'settings': {}
-            }
-          ]
-        })),
-        isFalse,
-      );
-      expect(configLooksValid(jsonEncode({'outbounds': []})), isFalse);
-      expect(configLooksValid('not json at all'), isFalse);
-    });
+    test(
+      'rejects an empty id, a missing address, empty outbounds and bad JSON',
+      () {
+        expect(
+          configLooksValid(
+            jsonEncode({
+              'outbounds': [
+                {
+                  'protocol': 'vless',
+                  'settings': {
+                    'vnext': [
+                      {
+                        'address': '1.2.3.4',
+                        'port': 443,
+                        'users': [
+                          {'id': ''},
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ),
+          isFalse,
+        );
+        expect(
+          configLooksValid(
+            jsonEncode({
+              'outbounds': [
+                {'protocol': 'vless', 'settings': {}},
+              ],
+            }),
+          ),
+          isFalse,
+        );
+        expect(configLooksValid(jsonEncode({'outbounds': []})), isFalse);
+        expect(configLooksValid('not json at all'), isFalse);
+      },
+    );
 
     test('is forgiving for unknown protocols with an address and port', () {
       expect(
-        configLooksValid(jsonEncode({
-          'outbounds': [
-            {
-              'protocol': 'hysteria2',
-              'settings': {'address': '1.2.3.4', 'port': 443}
-            }
-          ]
-        })),
+        configLooksValid(
+          jsonEncode({
+            'outbounds': [
+              {
+                'protocol': 'hysteria2',
+                'settings': {'address': '1.2.3.4', 'port': 443},
+              },
+            ],
+          }),
+        ),
         isTrue,
       );
     });
@@ -143,13 +175,25 @@ void main() {
 
   group('serverHostFromLink', () {
     test('reads the host of vless, trojan and shadowsocks links', () {
-      expect(serverHostFromLink('vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls#US-01'), 'us.example.com');
-      expect(serverHostFromLink('trojan://pw@uk.example.com:443#UK-01'), 'uk.example.com');
-      expect(serverHostFromLink('ss://YWVzLTI1Ni1nY206cHc=@ss.example.com:8388#SS'), 'ss.example.com');
+      expect(
+        serverHostFromLink(
+          'vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls#US-01',
+        ),
+        'us.example.com',
+      );
+      expect(
+        serverHostFromLink('trojan://pw@uk.example.com:443#UK-01'),
+        'uk.example.com',
+      );
+      expect(
+        serverHostFromLink('ss://YWVzLTI1Ni1nY206cHc=@ss.example.com:8388#SS'),
+        'ss.example.com',
+      );
     });
 
     test('reads the add field of a vmess link', () {
-      final vmess = 'vmess://${base64Encode(utf8.encode(jsonEncode({'v': '2', 'ps': 'TEST', 'add': '5.6.7.8', 'port': '443', 'id': 'some-uuid'})))}';
+      final vmess =
+          'vmess://${base64Encode(utf8.encode(jsonEncode({'v': '2', 'ps': 'TEST', 'add': '5.6.7.8', 'port': '443', 'id': 'some-uuid'})))}';
       expect(serverHostFromLink(vmess), '5.6.7.8');
     });
 
@@ -160,7 +204,9 @@ void main() {
 
   group('parseGeoBody', () {
     test('parses an ip-api answer', () {
-      final g = parseGeoBody('{"status":"success","query":"205.252.135.147","country":"Germany","countryCode":"DE","city":"Frankfurt am Main"}');
+      final g = parseGeoBody(
+        '{"status":"success","query":"205.252.135.147","country":"Germany","countryCode":"DE","city":"Frankfurt am Main"}',
+      );
       expect(g, isNotNull);
       expect(g!['ip'], '205.252.135.147');
       expect(g['loc'], 'Frankfurt am Main, Germany');
@@ -168,7 +214,9 @@ void main() {
     });
 
     test('parses an ipwho.is answer', () {
-      final g = parseGeoBody('{"ip":"8.8.8.8","country":"United States","country_code":"US","city":"Mountain View"}');
+      final g = parseGeoBody(
+        '{"ip":"8.8.8.8","country":"United States","country_code":"US","city":"Mountain View"}',
+      );
       expect(g, isNotNull);
       expect(g!['ip'], '8.8.8.8');
       expect(g['loc'], 'Mountain View, United States');
@@ -176,7 +224,10 @@ void main() {
     });
 
     test('rejects a failure status and accepts a plain IPv4 body', () {
-      expect(parseGeoBody('{"status":"fail","message":"reserved range"}'), isNull);
+      expect(
+        parseGeoBody('{"status":"fail","message":"reserved range"}'),
+        isNull,
+      );
       final g = parseGeoBody('46.143.126.1');
       expect(g, isNotNull);
       expect(g!['ip'], '46.143.126.1');
@@ -185,7 +236,9 @@ void main() {
     });
 
     test('parses an ipapi.co answer', () {
-      final g = parseGeoBody('{"ip":"203.0.113.7","city":"Istanbul","country_name":"Turkey","country_code":"TR"}');
+      final g = parseGeoBody(
+        '{"ip":"203.0.113.7","city":"Istanbul","country_name":"Turkey","country_code":"TR"}',
+      );
       expect(g, isNotNull);
       expect(g!['loc'], 'Istanbul, Turkey');
       expect(g['cc'], 'TR');
@@ -193,8 +246,11 @@ void main() {
   });
 
   group('geoConsensus', () {
-    Map<String, String> at(String ip, String loc, String cc) =>
-        {'ip': ip, 'loc': loc, 'cc': cc};
+    Map<String, String> at(String ip, String loc, String cc) => {
+      'ip': ip,
+      'loc': loc,
+      'cc': cc,
+    };
 
     test('two agreeing sources win over one direct-routed answer', () {
       // The Tehran bug shape: one source routed direct reports
@@ -285,9 +341,7 @@ void main() {
   group('httpBodyFromResponse', () {
     test('decodes a content-length body', () {
       final body = httpBodyFromResponse(
-        utf8.encode(
-          'HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{"a":1}extra',
-        ),
+        utf8.encode('HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{"a":1}extra'),
       );
       expect(body, '{"a":1}');
     });
@@ -316,6 +370,150 @@ void main() {
         ),
         isNull,
       );
+    });
+  });
+
+  group('ensureLocalInbounds', () {
+    String pluginCfg() => jsonEncode({
+      'inbounds': [
+        {
+          'tag': 'in_proxy',
+          'listen': '127.0.0.1',
+          'port': 10807,
+          'protocol': 'socks',
+          'settings': {'auth': 'noauth', 'udp': true},
+        },
+      ],
+      'outbounds': [
+        {'protocol': 'vless', 'tag': 'proxy'},
+      ],
+    });
+
+    test('adds known-auth loopback SOCKS+HTTP, keeps tun2socks inbound', () {
+      final j = jsonDecode(
+        ensureLocalInbounds(pluginCfg(), user: 'u1', pass: 'p1'),
+      ) as Map<String, dynamic>;
+      final inbounds = (j['inbounds'] as List).cast<Map>();
+      expect(inbounds.length, 3);
+      final socks = inbounds.singleWhere((i) => i['port'] == kLocalSocksPort);
+      expect(socks['tag'], 'socks-in');
+      expect(socks['listen'], '127.0.0.1');
+      expect(socks['protocol'], 'socks');
+      expect(socks['settings']['auth'], 'password');
+      expect(socks['settings']['accounts'], [
+        {'user': 'u1', 'pass': 'p1'},
+      ]);
+      final http = inbounds.singleWhere((i) => i['port'] == kLocalHttpPort);
+      expect(http['tag'], 'http-in');
+      expect(http['listen'], '127.0.0.1');
+      expect(http['protocol'], 'http');
+      expect(http['settings']['accounts'], [
+        {'user': 'u1', 'pass': 'p1'},
+      ]);
+      // The plugin's own tun2socks inbound is untouched.
+      expect(inbounds.any((i) => i['port'] == 10807), isTrue);
+    });
+
+    test('normalizes an existing inbound on the known port, idempotent', () {
+      final once = ensureLocalInbounds(pluginCfg(), user: 'u1', pass: 'p1');
+      final twice = ensureLocalInbounds(once, user: 'u2', pass: 'p2');
+      final j = jsonDecode(twice) as Map<String, dynamic>;
+      final inbounds = (j['inbounds'] as List).cast<Map>();
+      expect(inbounds.length, 3);
+      final socks = inbounds.singleWhere((i) => i['port'] == kLocalSocksPort);
+      expect(socks['settings']['accounts'], [
+        {'user': 'u2', 'pass': 'p2'},
+      ]);
+    });
+
+    test('never breaks a start on bad JSON', () {
+      expect(ensureLocalInbounds('not json', user: 'u', pass: 'p'), 'not json');
+      expect(ensureLocalInbounds('[1]', user: 'u', pass: 'p'), '[1]');
+    });
+  });
+
+  group('dedupeCandidates', () {
+    Candidate cand(
+      String link,
+      String remark, {
+      String host = 'tr.example.com',
+      int port = 443,
+      String uuid = '11111111-2222-3333-4444-555555555555',
+      String network = 'tcp',
+      String security = 'reality',
+      String sni = 'www.example.com',
+    }) => Candidate(
+      link,
+      remark,
+      jsonEncode({
+        'outbounds': [
+          {
+            'protocol': 'vless',
+            'tag': 'proxy',
+            'settings': {
+              'vnext': [
+                {
+                  'address': host,
+                  'port': port,
+                  'users': [
+                    {'id': uuid, 'encryption': 'none'},
+                  ],
+                },
+              ],
+            },
+            'streamSettings': {
+              'network': network,
+              'security': security,
+              'realitySettings': {'serverName': sni, 'publicKey': 'pk'},
+            },
+          },
+        ],
+      }),
+      const SubInfo(url: ''),
+    );
+
+    test('10 copies of one server collapse to one (TR Gaming log shape)', () {
+      final copies = [
+        for (var i = 0; i < 10; i++)
+          cand(
+            'vless://uuid@tr.example.com:443?fp=chrome$i#TR Gaming $i',
+            'TR Gaming',
+          ),
+      ];
+      final out = dedupeCandidates(copies);
+      expect(out.length, 1);
+    });
+
+    test('distinct endpoint, credential or transport stays distinct', () {
+      final out = dedupeCandidates([
+        cand('a', 'A'),
+        cand('b', 'B', host: 'de.example.com'),
+        cand('c', 'C', port: 8443),
+        cand('d', 'D', uuid: '99999999-8888-7777-6666-555555555555'),
+        cand('e', 'E', network: 'ws', security: 'tls'),
+        cand('f', 'F', sni: 'other.example.com'),
+      ]);
+      expect(out.length, 6);
+    });
+
+    test('attempt set is not filled by duplicates of one server', () {
+      final ranked = [
+        for (var i = 0; i < 10; i++)
+          cand('vless://x$i', 'TR Gaming')..delayMs = 100 + i,
+        cand('other', 'Other', host: 'de.example.com')..delayMs = 500,
+      ];
+      final out = selectAttemptCandidates(ranked, maxAttempts: 8);
+      expect(out.length, 2);
+      expect(out.map((c) => c.remark), contains('Other'));
+    });
+  });
+
+  group('geo retry schedule', () {
+    test('backoff grows and is bounded', () {
+      expect(kGeoRetryDelays.length, greaterThanOrEqualTo(3));
+      for (var i = 1; i < kGeoRetryDelays.length; i++) {
+        expect(kGeoRetryDelays[i], greaterThan(kGeoRetryDelays[i - 1]));
+      }
     });
   });
 }

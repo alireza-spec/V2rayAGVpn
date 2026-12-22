@@ -114,6 +114,19 @@ Future<String?> pickQrText() async {
   return compute(decodeQrImage, bytes);
 }
 
+/// Largest payload a version-40 QR holds at error-correction
+/// M is 2,331 bytes; cap below that so the code always
+/// renders instead of erroring into a blank box that Save /
+/// Share would happily export.
+const kQrMaxBytes = 2000;
+
+int qrPayloadBytes(String text) => utf8.encode(text.trim()).length;
+
+/// Store.addText reports "configs / subs" (plus "/ +extra"
+/// for proxies/profiles): zero imported is exactly "0 / 0".
+bool addTextImportedNothing(String result) => result.trim() == '0 / 0';
+bool qrPayloadTooLong(String text) => qrPayloadBytes(text) > kQrMaxBytes;
+
 class QrStudioPage extends StatefulWidget {
   const QrStudioPage(this.s, {super.key});
   final Store s;
@@ -144,15 +157,23 @@ class _QrStudioState extends State<QrStudioPage> {
     }
   }
 
+  bool get _qrReady => _qrData.isNotEmpty && !qrPayloadTooLong(_qrData);
+
   Future<Uint8List?> _qrPng() async {
+    if (!_qrReady) return null;
     final boundary =
-        _qrKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
+        _qrKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) return null;
     final image = await boundary.toImage(pixelRatio: 3);
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
     return data?.buffer.asUint8List();
   }
 
   Future<void> _saveQr() async {
+    if (!_qrReady) {
+      _toast(_tr('Nothing to save yet', 'هنوز چیزی برای ذخیره نیست'));
+      return;
+    }
     try {
       final bytes = await _qrPng();
       if (bytes == null) return;
@@ -163,6 +184,10 @@ class _QrStudioState extends State<QrStudioPage> {
   }
 
   Future<void> _shareQr() async {
+    if (!_qrReady) {
+      _toast(_tr('Nothing to share yet', 'هنوز چیزی برای اشتراک نیست'));
+      return;
+    }
     try {
       final bytes = await _qrPng();
       if (bytes == null || !await Native.shareImage(bytes)) {
@@ -181,16 +206,14 @@ class _QrStudioState extends State<QrStudioPage> {
       final bytes = await f.readAsBytes();
       final text = await compute(decodeQrImage, bytes);
       if (!mounted) return;
-      setState(() {
-        _decoding = false;
-        _extracted = text ?? '';
-      });
-      if (text == null) {
+      setState(() => _extracted = (text ?? '').trim());
+      if (text == null || text.trim().isEmpty) {
         _toast(_tr('No QR code found in this image', 'تو این عکس QR پیدا نشد'));
       }
     } catch (_) {
-      if (mounted) setState(() => _decoding = false);
       _toast(_tr('Could not read this image', 'این عکس خوانده نشد'));
+    } finally {
+      if (mounted) setState(() => _decoding = false);
     }
   }
 
@@ -241,8 +264,9 @@ class _QrStudioState extends State<QrStudioPage> {
                       onPressed: () async {
                         final d = await Clipboard.getData('text/plain');
                         if (d?.text != null) {
-                          _ctl.text = d!.text!;
-                          setState(() => _qrData = d.text!.trim());
+                          final v = d!.text!.trim();
+                          _ctl.text = v;
+                          setState(() => _qrData = v);
                         }
                       },
                     ),
@@ -255,7 +279,26 @@ class _QrStudioState extends State<QrStudioPage> {
                   },
                 ),
                 if (_qrData.isNotEmpty) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
+                  Text(
+                    qrPayloadTooLong(_qrData)
+                        ? _tr(
+                            'Too long for one QR code (${qrPayloadBytes(_qrData)}/$kQrMaxBytes bytes) — shorten it',
+                            'برای یک QR زیادی بلند است (${qrPayloadBytes(_qrData)}/$kQrMaxBytes بایت) — کوتاهش کن',
+                          )
+                        : '${qrPayloadBytes(_qrData)}/$kQrMaxBytes',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: qrPayloadTooLong(_qrData)
+                          ? FontWeight.w800
+                          : FontWeight.w400,
+                      color: qrPayloadTooLong(_qrData)
+                          ? Theme.of(context).colorScheme.error
+                          : Theme.of(context).colorScheme.onSurface
+                                .withOpacity(.6),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Center(
                     child: RepaintBoundary(
                       key: _qrKey,
@@ -272,11 +315,25 @@ class _QrStudioState extends State<QrStudioPage> {
                           // UTF-8 is the universal guess for
                           // non-ASCII payloads, and our own decoder
                           // forces it (see repairQrText).
-                          data: _qrData,
+                          data: _qrReady ? _qrData : ' ',
                           version: QrVersions.auto,
                           errorCorrectionLevel: QrErrorCorrectLevel.M,
                           size: 230,
                           backgroundColor: Colors.white,
+                          errorStateBuilder: (context, error) => SizedBox(
+                            width: 230,
+                            height: 230,
+                            child: Center(
+                              child: Text(
+                                _tr(
+                                  'This text does not fit in a QR code',
+                                  'این متن توی QR جا نمی‌شود',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.black),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -288,7 +345,7 @@ class _QrStudioState extends State<QrStudioPage> {
                         child: FilledButton.tonalIcon(
                           icon: const Icon(Icons.download_outlined, size: 18),
                           label: Text(_tr('Save image', 'ذخیره عکس')),
-                          onPressed: _saveQr,
+                          onPressed: _qrReady ? _saveQr : null,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -296,7 +353,7 @@ class _QrStudioState extends State<QrStudioPage> {
                         child: FilledButton.tonalIcon(
                           icon: const Icon(Icons.share_outlined, size: 18),
                           label: Text(_tr('Share', 'اشتراک')),
-                          onPressed: _shareQr,
+                          onPressed: _qrReady ? _shareQr : null,
                         ),
                       ),
                     ],
@@ -308,12 +365,14 @@ class _QrStudioState extends State<QrStudioPage> {
                         child: FilledButton.tonalIcon(
                           icon: const Icon(Icons.copy, size: 18),
                           label: Text(_tr('Copy text', 'کپی متن')),
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              ClipboardData(text: _qrData),
-                            );
-                            _toast(s.t('copied'));
-                          },
+                          onPressed: _qrData.isEmpty
+                              ? null
+                              : () async {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: _qrData.trim()),
+                                  );
+                                  _toast(s.t('copied'));
+                                },
                         ),
                       ),
                     ],
@@ -386,8 +445,15 @@ class _QrStudioState extends State<QrStudioPage> {
                       ),
                     ),
                     onPressed: () async {
-                      final r = await s.addText(_extracted);
-                      _toast('${_tr('Imported', 'وارد شد')}: $r');
+                      final r = await s.addText(_extracted.trim());
+                      _toast(
+                        addTextImportedNothing(r)
+                            ? _tr(
+                                'Nothing imported — this is not a config or subscription link',
+                                'چیزی وارد نشد — این کانفیگ یا لینک اشتراک نیست',
+                              )
+                            : '${_tr('Imported', 'وارد شد')}: $r',
+                      );
                     },
                   ),
                 ],
