@@ -357,7 +357,17 @@ class Shell extends StatelessWidget {
             bottomNavigationBar: NavigationBar(
               selectedIndex: s.tab,
               onDestinationSelected: s.go,
-              destinations: [for (var k = 0; k < 5; k++) NavigationDestination(icon: Icon(icons[k]), label: s.t(names[k]))],
+              destinations: [
+                for (var k = 0; k < 5; k++)
+                  NavigationDestination(
+                    icon: Stack(clipBehavior: Clip.none, children: [
+                      Icon(icons[k]),
+                      if (s.connectedViaTab == k && (s.engine.state.phase == Phase.connected || s.psiphon.state.phase == PsiphonPhase.connected))
+                        const PositionedDirectional(end: -7, top: -5, child: Icon(Icons.check_circle, size: 13, color: Color(0xFF4DA3FF))),
+                    ]),
+                    label: s.t(names[k]),
+                  )
+              ],
             ),
           );
         },
@@ -371,55 +381,73 @@ class HomePage extends StatelessWidget {
   final Store s;
 
   Widget _modes(BuildContext ctx, bool locked) {
-    final icons = {'smart': Icons.auto_awesome, 'auto': Icons.bolt, 'cdn': Icons.cloud_outlined, 'personal': Icons.person_outline, 'psiphon': Icons.shield_moon_outlined, 'warp': Icons.cloud_done_outlined};
+    // v10.1.13: four calm buttons — Automatic, Psiphon, WARP,
+    // More. Smart and CDN Fronting live in the More sheet.
+    // Personal has no button: connecting from Servers or
+    // Subscriptions needs no mode selection at all, and that tab
+    // carries a small blue check while connected.
+    final icons = {'auto': Icons.bolt, 'psiphon': Icons.shield_moon_outlined, 'warp': Icons.cloud_done_outlined, 'smart': Icons.auto_awesome, 'cdn': Icons.cloud_outlined};
     final accent = Theme.of(ctx).colorScheme.primary;
+    void pick(String m) {
+      s.mode = m;
+      s.single = null;
+      s.connectedViaTab = -1;
+      s.save();
+    }
+
+    Widget btn(String m, String label, IconData icon, bool selected, VoidCallback? onTap) => Expanded(
+          child: GestureDetector(
+            onTap: locked ? null : onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 250),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: BoxDecoration(
+                color: selected ? accent.withOpacity(.2) : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: selected ? accent : Colors.transparent),
+              ),
+              child: Column(children: [
+                Icon(icon, size: 20, color: selected ? accent : Colors.grey),
+                const SizedBox(height: 2),
+                Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: selected ? accent : Colors.grey)),
+              ]),
+            ),
+          ),
+        );
+    final moreSelected = s.mode == 'smart' || s.mode == 'cdn';
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(color: Theme.of(ctx).cardColor, borderRadius: BorderRadius.circular(18), border: Border.all(color: Theme.of(ctx).colorScheme.onSurface.withOpacity(.12))),
       child: Row(children: [
-        for (final m in ['smart', 'auto', 'cdn', 'personal', 'psiphon', 'warp'])
-          Expanded(
-            child: GestureDetector(
-              onTap: locked
-                  ? null
-                  : () {
-                      // v1.0.6: the CDN chip switches to the CDN tab
-                      // like every other mode (tap chip, tap power to
-                      // connect). Its fields live on the CDN setup
-                      // page, reached from the tab's setup button.
-                      // CDN is core fronting, not Psiphon, so its
-                      // settings do not belong in Psiphon settings.
-                      if (m == 'psiphon') {
-                        // v45: tapping Psiphon only switches to Psiphon mode.
-                        // It must NOT start connecting by itself: like every
-                        // other section, the connection starts on the user's
-                        // tap of the power button. Sponsor/Channel IDs live
-                        // only in Psiphon settings (sidebar).
-                        s.mode = 'psiphon';
-                        s.single = null;
-                        s.save();
-                        return;
-                      }
-                      s.mode = m;
-                      s.single = null;
-                      s.save();
-                    },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(
-                  color: s.mode == m ? accent.withOpacity(.2) : Colors.transparent,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: s.mode == m ? accent : Colors.transparent),
-                ),
-                child: Column(children: [
-                  Icon(icons[m], size: 20, color: s.mode == m ? accent : Colors.grey),
-                  const SizedBox(height: 2),
-                  Text(s.t(m), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: s.mode == m ? accent : Colors.grey)),
+        btn('auto', s.t('auto'), icons['auto']!, s.mode == 'auto', () => pick('auto')),
+        btn('psiphon', s.t('psiphon'), icons['psiphon']!, s.mode == 'psiphon', () => pick('psiphon')),
+        btn('warp', s.t('warp'), icons['warp']!, s.mode == 'warp', () => pick('warp')),
+        btn('more', moreSelected ? s.t(s.mode) : s.t('more'), Icons.expand_more, moreSelected, () {
+          showModalBottomSheet<void>(
+            context: ctx,
+            showDragHandle: true,
+            builder: (sheetCtx) => SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  for (final m in ['smart', 'cdn'])
+                    ListTile(
+                      leading: Icon(icons[m], color: s.mode == m ? accent : Colors.grey),
+                      title: Text(s.t(m), style: TextStyle(fontWeight: FontWeight.w700, color: s.mode == m ? accent : null)),
+                      subtitle: Text(s.t('${m}_d')),
+                      trailing: s.mode == m ? Icon(Icons.check_circle, color: accent) : null,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      tileColor: s.mode == m ? accent.withOpacity(.12) : null,
+                      onTap: () {
+                        pick(m);
+                        Navigator.pop(sheetCtx);
+                      },
+                    ),
                 ]),
               ),
             ),
-          ),
+          );
+        }),
       ]),
     );
   }
@@ -502,10 +530,7 @@ class HomePage extends StatelessWidget {
                 },
               ),
             ),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              child: Text(label, key: ValueKey(label), textAlign: TextAlign.center, style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: 15)),
-            ),
+            Text(label, textAlign: TextAlign.center, style: TextStyle(color: color, fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: 15)),
             if (busy) _steps(e.step, color),
             if (e.phase == Phase.failed) Padding(padding: const EdgeInsets.only(top: 8), child: Text(e.message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent))),
             if (s.mode == 'personal' && s.activeSub != null && e.phase == Phase.failed) TryNextSubButton(s: s, current: s.activeSub!),
@@ -1235,8 +1260,8 @@ class _PBState extends State<PowerButton> with TickerProviderStateMixin {
                 // real clearance) instead of glaring over them, so
                 // the planets stay visible. Other states keep the
                 // 176 disc exactly as before.
-                width: st == 1 ? 120 : 176,
-                height: st == 1 ? 120 : 176,
+                width: st == 1 ? 72 : 176,
+                height: st == 1 ? 72 : 176,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: st == 2
@@ -1334,14 +1359,14 @@ class _SolarPlanet {
 }
 
 const _solarPlanets = [
-  _SolarPlanet(98, 0.0105, 0.4, 0.28, 2.5, Color(0xFFA89F91), Color(0xFF57534E)),
-  _SolarPlanet(106, 0.0066, 2.4, -0.18, 3.5, Color(0xFFE8D5A3), Color(0xFF92400E)),
-  _SolarPlanet(114, 0.0052, 4.4, 0.05, 4.0, Color(0xFF3B82F6), Color(0xFF172554), moon: true),
-  _SolarPlanet(122, 0.0038, 1.2, 0.32, 3.2, Color(0xFFF97316), Color(0xFF7C2D12)),
-  _SolarPlanet(132, 0.0015, 3.3, -0.12, 7.5, Color(0xFFE8A87C), Color(0xFF78350F), bands: true),
-  _SolarPlanet(139, 0.00095, 5.3, 0.22, 6.0, Color(0xFFE7C987), Color(0xFF78350F), ring: true),
-  _SolarPlanet(146, 0.00056, 2.0, -0.30, 5.0, Color(0xFFA5F3FC), Color(0xFF155E75)),
-  _SolarPlanet(153, 0.00040, 4.9, 0.15, 4.5, Color(0xFF60A5FA), Color(0xFF1E3A8A)),
+  _SolarPlanet(58, 0.0105, 0.4, 0.10, 3.0, Color(0xFFA89F91), Color(0xFF57534E)),
+  _SolarPlanet(70, 0.0066, 2.4, -0.08, 4.2, Color(0xFFE8D5A3), Color(0xFF92400E)),
+  _SolarPlanet(82, 0.0052, 4.4, 0.02, 4.8, Color(0xFF3B82F6), Color(0xFF172554), moon: true),
+  _SolarPlanet(94, 0.0038, 1.2, 0.14, 3.8, Color(0xFFF97316), Color(0xFF7C2D12)),
+  _SolarPlanet(112, 0.0015, 3.3, -0.05, 8.5, Color(0xFFE8A87C), Color(0xFF78350F), bands: true),
+  _SolarPlanet(126, 0.00095, 5.3, 0.09, 7.0, Color(0xFFE7C987), Color(0xFF78350F), ring: true),
+  _SolarPlanet(140, 0.00056, 2.0, -0.12, 5.8, Color(0xFFA5F3FC), Color(0xFF155E75)),
+  _SolarPlanet(152, 0.00040, 4.9, 0.06, 5.2, Color(0xFF60A5FA), Color(0xFF1E3A8A)),
 ];
 
 class _Rings extends CustomPainter {
@@ -1358,7 +1383,7 @@ class _Rings extends CustomPainter {
   Offset _project(Offset ctr, double r, double incl, double a) {
     final x0 = math.cos(a) * r;
     final z0 = math.sin(a) * r;
-    final ax = 0.30 + incl;
+    final ax = 0.72 + incl;
     final cx = math.cos(ax), sx = math.sin(ax);
     final y1 = -z0 * sx;
     final z1 = z0 * cx;
@@ -1427,7 +1452,7 @@ class _Rings extends CustomPainter {
       canvas.drawCircle(Offset(sx, sy), 0.5 + (i % 3) * 0.5, Paint()..color = Colors.white.withOpacity(tw));
     }
     // Faint orbit paths (each tilted differently).
-    final orbitPaint = Paint()..style = PaintingStyle.stroke..strokeWidth = 1..color = Colors.white.withOpacity(.12);
+    final orbitPaint = Paint()..style = PaintingStyle.stroke..strokeWidth = 1..color = Colors.white.withOpacity(.22);
     for (final p in _solarPlanets) {
       final path = Path();
       for (var k = 0; k <= 72; k++) {
@@ -1442,7 +1467,7 @@ class _Rings extends CustomPainter {
     }
     // Asteroid belt between Mars and Jupiter.
     for (var i = 0; i < 60; i++) {
-      final q = _project(ctr, 127 + (i % 5), 0.1, i * 2.39996 + sec * 0.15);
+      final q = _project(ctr, 101 + (i % 5), 0.04, i * 2.39996 + sec * 0.15);
       canvas.drawCircle(q, 0.8 + (i % 3) * 0.4, Paint()..color = const Color(0xFFCBD5E1).withOpacity(.55));
     }
     // Planets.
@@ -2967,7 +2992,6 @@ class _SettingsState extends State<SettingsPage> {
               (value: 'smart', label: s.t('smart'), icon: Icons.auto_awesome),
               (value: 'auto', label: s.t('auto'), icon: Icons.bolt),
               (value: 'cdn', label: s.t('cdn'), icon: Icons.cloud_outlined),
-              (value: 'personal', label: s.t('personal'), icon: Icons.person_outline),
               (value: 'psiphon', label: s.t('psiphon'), icon: Icons.shield_moon_outlined),
               (value: 'warp', label: s.t('warp'), icon: Icons.cloud_done_outlined),
             ],
