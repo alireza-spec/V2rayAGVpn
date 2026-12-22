@@ -16,10 +16,13 @@ Future<List<String>> loadPool() async {
   final fixed = kPoolList.split(',').where((e) => e.startsWith('http')).toList();
   if (fixed.isNotEmpty) return fixed;
   if (kPoolUrl.isEmpty) return [];
-  final c = HttpClient();
+  final c = HttpClient()..connectionTimeout = const Duration(seconds: 5);
   try {
-    final r = await (await c.getUrl(Uri.parse(kPoolUrl))).close();
-    return List<String>.from(jsonDecode(await r.transform(utf8.decoder).join()));
+    // v10.1.12: bounded — a blackholed pool URL must never hold
+    // the first frame hostage (permanent black screen).
+    final r = await (await c.getUrl(Uri.parse(kPoolUrl)).timeout(const Duration(seconds: 5))).close().timeout(const Duration(seconds: 5));
+    final body = await r.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+    return List<String>.from(jsonDecode(body));
   } catch (_) {
     return [];
   } finally {
@@ -30,7 +33,12 @@ Future<List<String>> loadPool() async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final core = FlutterVlessCore();
-  await core.init();
+  try {
+    await core.init().timeout(const Duration(seconds: 10));
+  } catch (_) {
+    // A stuck core init must not black-screen the app; connect
+    // paths surface the real error when the user taps connect.
+  }
   final s = Store(core, await loadPool());
   await s.load();
   await s.restoreSession();
