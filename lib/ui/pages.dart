@@ -48,7 +48,18 @@ void copyText(BuildContext c, Store s, String t) {
   toast(c, s.t('copied'));
 }
 
+final _linkInfoCache = <String, Map<String, String>>{};
+
 Map<String, String> linkInfo(String l) {
+  final hit = _linkInfoCache[l];
+  if (hit != null) return hit;
+  final r = _linkInfoUncached(l);
+  if (_linkInfoCache.length > 5000) _linkInfoCache.clear();
+  _linkInfoCache[l] = r;
+  return r;
+}
+
+Map<String, String> _linkInfoUncached(String l) {
   try {
     // v10.1.7: pasted full-JSON configs show their server, not
     // the (long) encoded link, in the Servers list.
@@ -360,13 +371,13 @@ class HomePage extends StatelessWidget {
   final Store s;
 
   Widget _modes(BuildContext ctx, bool locked) {
-    final icons = {'smart': Icons.auto_awesome, 'auto': Icons.bolt, 'cdn': Icons.cloud_outlined, 'personal': Icons.person_outline, 'psiphon': Icons.shield_moon_outlined};
+    final icons = {'smart': Icons.auto_awesome, 'auto': Icons.bolt, 'cdn': Icons.cloud_outlined, 'personal': Icons.person_outline, 'psiphon': Icons.shield_moon_outlined, 'warp': Icons.cloud_done_outlined};
     final accent = Theme.of(ctx).colorScheme.primary;
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(color: Theme.of(ctx).cardColor, borderRadius: BorderRadius.circular(18), border: Border.all(color: Theme.of(ctx).colorScheme.onSurface.withOpacity(.12))),
       child: Row(children: [
-        for (final m in ['smart', 'auto', 'cdn', 'personal', 'psiphon'])
+        for (final m in ['smart', 'auto', 'cdn', 'personal', 'psiphon', 'warp'])
           Expanded(
             child: GestureDetector(
               onTap: locked
@@ -512,8 +523,12 @@ class HomePage extends StatelessWidget {
                   padding: const EdgeInsets.all(16),
                   child: Column(children: [
                     infoRow(s.t('server'), e.configName ?? '-'),
-                    infoRowW(s.t('ip'), geoValue(loading: e.geoLoading, value: e.exitIp)),
+                    infoRowW(s.t(e.exitIpMeasured ? 'ip' : 'serverip'), geoValue(loading: e.geoLoading, value: e.exitIp)),
                     infoRowW(s.t('loc'), geoValue(loading: e.geoLoading, value: (e.location ?? '').isEmpty ? null : e.location)),
+                    if (e.countryCode != null &&
+                        claimedCcOf(e.configName ?? '') != null &&
+                        claimedCcOf(e.configName ?? '') != e.countryCode)
+                      infoRow('', '${flagOf(claimedCcOf(e.configName ?? '')!)} ${s.t('locmismatch')}'),
                     infoRow(s.t('ping'), e.delayMs == null ? '-' : '${e.delayMs} ms'),
                     if (s.connType == 'vpn') infoRow(s.t('tun'), e.tunOk ? s.t('active') : s.t('missing')),
                     if (e.proxyInfo != null) infoRow(s.t('proxyinfo'), e.proxyInfo!),
@@ -1000,7 +1015,8 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
                 isExpanded: true,
                 items: [
                   DropdownMenuItem(value: '', child: Text('🌍 ${s.t('all_regions')}')),
-                  for (final e in psiCountries.entries) DropdownMenuItem(value: e.key, child: Text('${flagOf(e.key)} ${e.value}')),
+                  for (final code in (livePsiRegions.isEmpty ? psiCountries.keys.toList() : livePsiRegions.where(psiCountries.containsKey).toList()))
+                    DropdownMenuItem(value: code, child: Text('${flagOf(code)} ${psiCountries[code]}')),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => country = v);
@@ -1662,15 +1678,29 @@ class FavoritesPage extends StatelessWidget {
       );
 }
 
-class ServersPage extends StatelessWidget {
+class ServersPage extends StatefulWidget {
   const ServersPage(this.s, {super.key});
   final Store s;
+  @override
+  State<ServersPage> createState() => _ServersState();
+}
+
+class _ServersState extends State<ServersPage> {
+  String query = '';
+  Store get s => widget.s;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: s,
         builder: (ctx, _) {
-          final list = [...s.myLinks];
+          final all = [...s.myLinks];
+          final q = query.trim().toLowerCase();
+          final list = q.isEmpty
+              ? all
+              : all.where((l) {
+                  final inf = linkInfo(l);
+                  return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q);
+                }).toList();
           final chosen = list.where(s.sel.contains).toList();
           // v10.1.9: two rows of four equal buttons instead of a
           // wrapping pile, so the toolbar stays compact.
@@ -1691,7 +1721,7 @@ class ServersPage extends StatelessWidget {
                   final r = await s.addText(await clip());
                   if (ctx.mounted) toast(ctx, '${s.t('added')}: $r');
                 }),
-                btn(Icons.file_upload_outlined, 'Import file', () async {
+                btn(Icons.file_upload_outlined, s.t('importfile'), () async {
                   try {
                     final file = await FilePicker.pickFile();
                     if (file == null) return;
@@ -1705,19 +1735,26 @@ class ServersPage extends StatelessWidget {
                       content = await File(path).readAsString();
                     }
                     final r = await s.importFileText(content);
-                    if (ctx.mounted) toast(ctx, 'Imported: $r (added/duplicates/subs)');
+                    if (ctx.mounted) toast(ctx, '${s.t('imported')}: $r');
                   } catch (_) {
-                    if (ctx.mounted) toast(ctx, 'Could not read that file');
+                    if (ctx.mounted) toast(ctx, s.t('filereadfail'));
                   }
                 }),
-                btn(Icons.speed, s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('test'), s.testing ? () {} : s.testMy),
+                btn(s.testing ? Icons.stop : Icons.speed, s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('test'), s.testing ? s.cancelPingTest : s.testMy),
                 btn(Icons.copy, s.t('copy'), () => copyText(ctx, s, (chosen.isEmpty ? list : chosen).join('\n'))),
                 ]),
                 const SizedBox(height: 8),
                 Row(children: [
                 btn(Icons.link, s.t('subtext'), () => copyText(ctx, s, s.subText(chosen.isEmpty ? list : chosen))),
                 btn(Icons.delete_outline, s.t('delete'), () async {
+                  if (s.sel.isEmpty) {
+                    toast(ctx, s.t('empty'));
+                    return;
+                  }
                   if (s.deleteConfirm && !await confirm(ctx, s, s.t('delete'))) return;
+                  for (final l in s.sel.toList()) {
+                    s.forgetLink(l);
+                  }
                   s.myLinks.removeWhere(s.sel.contains);
                   s.sel.clear();
                   s.save();
@@ -1730,15 +1767,39 @@ class ServersPage extends StatelessWidget {
                   s.deleteInvalidMy();
                 }),
                 btn(Icons.delete_sweep_outlined, s.t('deleteall'), () async {
-                  if (list.isNotEmpty && await confirm(ctx, s, s.t('deleteall'))) {
+                  if (all.isNotEmpty && await confirm(ctx, s, s.t('deleteall'))) {
+                    for (final l in all) {
+                      s.forgetLink(l);
+                    }
                     s.myLinks.clear();
                     s.sel.clear();
-                    s.pings.clear();
                     s.save();
                   }
                 }),
                 ]),
                 ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Row(children: [
+                Expanded(
+                  child: TextField(
+                    decoration: InputDecoration(
+                      hintText: s.t('searchservers'),
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                    ),
+                    onChanged: (v) => setState(() => query = v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: s.sortMy,
+                  icon: const Icon(Icons.sort, size: 16),
+                  label: Text(s.t('sort'), style: const TextStyle(fontSize: 12)),
+                ),
+              ]),
             ),
             if (s.testing) LinearProgressIndicator(value: s.pingTotal == 0 ? null : s.pingDone / s.pingTotal),
             Expanded(
@@ -2579,195 +2640,821 @@ class _AppsState extends State<AppsPage> {
 
 // ---------------------------------------------------------------- settings & logs
 
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage(this.s, {super.key});
   final Store s;
 
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
-        ListTile(
-          title: Text(s.t('language')),
-          trailing: DropdownButton<String>(
-            value: s.lang,
-            items: const [DropdownMenuItem(value: 'en', child: Text('English')), DropdownMenuItem(value: 'fa', child: Text('فارسی'))],
-            onChanged: (v) {
-              s.lang = v!;
-              s.save();
-            },
-          ),
+  State<SettingsPage> createState() => _SettingsState();
+}
+
+class _SettingsState extends State<SettingsPage> {
+  Store get s => widget.s;
+
+  final _search = TextEditingController();
+  late final _testUrl = TextEditingController(text: s.testUrl);
+  late final _bypass = TextEditingController(text: s.bypass);
+  late final _cleanIp = TextEditingController(text: s.cleanIp);
+  late final _frontHost = TextEditingController(text: s.frontHost);
+  late final _fragLen = TextEditingController(text: s.fragLen);
+  late final _fragInt = TextEditingController(text: s.fragInt);
+  late final _aiRemote = TextEditingController(text: s.aiRemoteUrl);
+  late final _cfAccount = TextEditingController(text: s.cfAccountId);
+  late final _cfKey = TextEditingController(text: s.cfApiKey);
+
+  String _query = '';
+  bool _dirtyConnection = false;
+  bool _showCfKey = false;
+  bool _warpBusy = false;
+  bool _updateBusy = false;
+
+  @override
+  void dispose() {
+    for (final c in [_search, _testUrl, _bypass, _cleanIp, _frontHost, _fragLen, _fragInt, _aiRemote, _cfAccount, _cfKey]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  bool get _connected =>
+      s.engine.state.phase == Phase.connected ||
+      s.psiphon.state.phase == PsiphonPhase.connected ||
+      s.psiComboActive;
+  bool get _busy =>
+      s.engine.state.phase == Phase.searching ||
+      s.engine.state.phase == Phase.testing ||
+      s.engine.state.phase == Phase.connecting ||
+      s.engine.state.phase == Phase.switching ||
+      s.psiphon.state.phase == PsiphonPhase.connecting ||
+      s.psiComboBusy;
+
+  void _changed({bool connection = false}) {
+    s.save();
+    if (connection && _connected && mounted) {
+      setState(() => _dirtyConnection = true);
+    }
+  }
+
+  bool _matches(String words) {
+    final q = _query.trim().toLowerCase();
+    return q.isEmpty || words.toLowerCase().contains(q);
+  }
+
+  Widget _section({
+    required String id,
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String desc,
+    required String keywords,
+    required List<Widget> children,
+    bool expanded = false,
+  }) {
+    if (!_matches('$title $desc $keywords')) return const SizedBox.shrink();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: ValueKey('settings-$id-${_query.isEmpty ? 'browse' : 'search'}'),
+        initiallyExpanded: expanded || _query.trim().isNotEmpty,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        leading: Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(color: color.withOpacity(.16), borderRadius: BorderRadius.circular(13)),
+          child: Icon(icon, color: color),
         ),
-        ListTile(
-          title: Text(s.t('theme')),
-          trailing: DropdownButton<String>(
-            value: s.theme,
-            items: [for (final t in Store.themes) DropdownMenuItem(value: t, child: Text(t))],
-            onChanged: (v) {
-              s.theme = v!;
-              s.save();
-            },
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+        subtitle: Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+        children: children,
+      ),
+    );
+  }
+
+  Widget _switch({
+    required IconData icon,
+    required String title,
+    required String desc,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+    bool connection = false,
+  }) =>
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        secondary: Icon(icon),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+        value: value,
+        onChanged: _busy && connection
+            ? null
+            : (v) {
+                onChanged(v);
+                _changed(connection: connection);
+              },
+      );
+
+  Widget _nav({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    Widget? trailing,
+  }) =>
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+        trailing: trailing ?? const Icon(Icons.chevron_right),
+        onTap: onTap,
+      );
+
+  Widget _field({
+    required TextEditingController controller,
+    required String label,
+    String? helper,
+    required VoidCallback onApply,
+    bool obscure = false,
+    TextInputType? keyboardType,
+    int maxLines = 1,
+    Widget? suffix,
+  }) =>
+      Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              obscureText: obscure,
+              keyboardType: keyboardType,
+              minLines: 1,
+              maxLines: maxLines,
+              textDirection: TextDirection.ltr,
+              decoration: InputDecoration(
+                labelText: label,
+                helperText: helper,
+                helperMaxLines: 3,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                suffixIcon: suffix,
+              ),
+              onSubmitted: (_) => onApply(),
+            ),
           ),
-        ),
-        ListTile(
-          title: Text(s.t('accent')),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Wrap(spacing: 10, children: [
+          const SizedBox(width: 8),
+          FilledButton.tonal(onPressed: onApply, child: Text(s.t('set_apply'))),
+        ]),
+      );
+
+  Widget _chips(List<({String value, String label, IconData? icon})> options, String selected, ValueChanged<String> onSelected, {bool connection = false}) =>
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final o in options)
+            ChoiceChip(
+              avatar: o.icon == null ? null : Icon(o.icon, size: 17),
+              label: Text(o.label),
+              selected: selected == o.value,
+              onSelected: _busy && connection
+                  ? null
+                  : (_) {
+                      onSelected(o.value);
+                      _changed(connection: connection);
+                    },
+            ),
+        ],
+      );
+
+  Widget _label(String text, [String? desc]) => Padding(
+        padding: const EdgeInsets.only(top: 12, bottom: 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(text, style: const TextStyle(fontWeight: FontWeight.w800)),
+          if (desc != null) Text(desc, style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+        ]),
+      );
+
+  void _toast(String text) {
+    if (mounted) toast(context, text);
+  }
+
+  bool _validRange(String text, int max) {
+    final m = RegExp(r'^(\d+)-(\d+)$').firstMatch(text.trim());
+    if (m == null) return false;
+    final a = int.parse(m.group(1)!);
+    final b = int.parse(m.group(2)!);
+    return a >= 0 && b > a && b <= max;
+  }
+
+  String get _fragPreset {
+    final pair = '${s.fragLen}/${s.fragInt}';
+    return switch (pair) {
+      '100-200/10-20' => 'balanced',
+      '4-16/5-12' => 'strong',
+      '200-400/20-30' => 'gentle',
+      _ => 'custom',
+    };
+  }
+
+  void _applyFragPreset(String preset) {
+    final values = switch (preset) {
+      'strong' => ('4-16', '5-12'),
+      'gentle' => ('200-400', '20-30'),
+      _ => ('100-200', '10-20'),
+    };
+    s.fragLen = values.$1;
+    s.fragInt = values.$2;
+    _fragLen.text = values.$1;
+    _fragInt.text = values.$2;
+  }
+
+  Future<void> _reconnect() async {
+    setState(() => _dirtyConnection = false);
+    await s.disconnectAll();
+    await s.connect();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final modeNames = <String, String>{
+      'smart': s.t('smart'),
+      'auto': s.t('auto'),
+      'cdn': s.t('cdn'),
+      'personal': s.t('personal'),
+      'psiphon': s.t('psiphon'),
+      'warp': s.t('warp'),
+    };
+    final sections = <Widget>[
+      _section(
+        id: 'appearance',
+        icon: Icons.palette_outlined,
+        color: const Color(0xFFA58BFF),
+        title: s.t('cat_appearance'),
+        desc: s.t('cat_appearance_d'),
+        keywords: 'language theme accent color appearance زبان پوسته رنگ',
+        expanded: true,
+        children: [
+          _label(s.t('language')),
+          _chips(
+            [
+              (value: 'en', label: 'English', icon: Icons.language),
+              (value: 'fa', label: 'فارسی', icon: Icons.translate),
+            ],
+            s.lang,
+            (v) => s.lang = v,
+          ),
+          _label(s.t('theme')),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final theme in Store.themes)
+                ChoiceChip(
+                  avatar: Icon(theme == 'light' ? Icons.light_mode_outlined : Icons.dark_mode_outlined, size: 17),
+                  label: Text(s.t('theme_$theme')),
+                  selected: s.theme == theme,
+                  onSelected: (_) {
+                    s.theme = theme;
+                    _changed();
+                  },
+                ),
+            ],
+          ),
+          _label(s.t('accent')),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
               for (final c in Store.accents)
-                GestureDetector(
+                InkWell(
+                  borderRadius: BorderRadius.circular(24),
                   onTap: () {
                     s.accent = c;
-                    s.save();
+                    _changed();
                   },
-                  child: CircleAvatar(radius: 16, backgroundColor: Color(c), child: s.accent == c ? const Icon(Icons.check, size: 18, color: Colors.black) : null),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: Color(c),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: s.accent == c ? Theme.of(context).colorScheme.onSurface : Colors.transparent,
+                        width: 3,
+                      ),
+                    ),
+                    child: s.accent == c ? const Icon(Icons.check, color: Colors.black) : null,
+                  ),
                 ),
+            ],
+          ),
+        ],
+      ),
+      _section(
+        id: 'connection',
+        icon: Icons.vpn_lock_outlined,
+        color: const Color(0xFF2BD67B),
+        title: s.t('cat_connection'),
+        desc: s.t('cat_connection_d'),
+        keywords: 'mode vpn proxy apps bypass strict failover حالت پروکسی برنامه',
+        expanded: true,
+        children: [
+          _label(s.t('defaultmode'), s.t('defaultmode_d')),
+          _chips(
+            [
+              (value: 'smart', label: s.t('smart'), icon: Icons.auto_awesome),
+              (value: 'auto', label: s.t('auto'), icon: Icons.bolt),
+              (value: 'cdn', label: s.t('cdn'), icon: Icons.cloud_outlined),
+              (value: 'personal', label: s.t('personal'), icon: Icons.person_outline),
+              (value: 'psiphon', label: s.t('psiphon'), icon: Icons.shield_moon_outlined),
+              (value: 'warp', label: s.t('warp'), icon: Icons.cloud_done_outlined),
+            ],
+            s.mode,
+            (v) {
+              s.mode = v;
+              s.single = null;
+            },
+            connection: true,
+          ),
+          _label(s.t('conntype'), s.t('conntype_h')),
+          _chips(
+            [
+              (value: 'vpn', label: s.t('vpnmode'), icon: Icons.vpn_lock),
+              (value: 'proxy', label: s.t('proxymode'), icon: Icons.dns_outlined),
+            ],
+            s.connType,
+            (v) => s.connType = v,
+            connection: true,
+          ),
+          _nav(
+            icon: Icons.apps,
+            title: s.t('apps'),
+            subtitle: s.t('apps_${s.appMode}') + (s.appMode == 'all' ? '' : '  (${s.appSet.length})'),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppsPage(s))),
+          ),
+          _field(
+            controller: _bypass,
+            label: s.t('testurl'),
+            helper: s.t('bypass_h'),
+            maxLines: 3,
+            onApply: () {
+              final tokens = _bypass.text.split(RegExp(r'[\s,]+')).where((e) => e.isNotEmpty).toList();
+              final valid = tokens.every((e) => RegExp(r'^[A-Za-z][\w]*(\.[\w]+)+$').hasMatch(e));
+              if (!valid) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
+              s.bypass = tokens.join('\n');
+              _bypass.text = s.bypass;
+              _changed(connection: true);
+              _toast(s.t('set_saved'));
+            },
+          ),
+          _switch(
+            icon: Icons.verified_user_outlined,
+            title: s.t('strict'),
+            desc: s.t('strict_h'),
+            value: s.strict,
+            connection: true,
+            onChanged: (v) => s.strict = v,
+          ),
+          _switch(
+            icon: Icons.swap_horiz_outlined,
+            title: s.t('autofailover'),
+            desc: s.t('autofailover_d'),
+            value: s.autoFailover,
+            connection: true,
+            onChanged: (v) => s.autoFailover = v,
+          ),
+        ],
+      ),
+      _section(
+        id: 'routing',
+        icon: Icons.alt_route_outlined,
+        color: const Color(0xFF5AA2FF),
+        title: s.t('cat_routing'),
+        desc: s.t('cat_routing_d'),
+        keywords: 'dns routing iran ipv6 quic kill switch leak مسیریابی نشت',
+        children: [
+          _label(s.t('dnsmode'), s.t('dnsmode_d')),
+          _chips(
+            [
+              (value: 'auto', label: s.t('dns_auto'), icon: Icons.auto_fix_high_outlined),
+              (value: 'cloudflare', label: s.t('dns_cloudflare'), icon: Icons.cloud_outlined),
+              (value: 'google', label: s.t('dns_google'), icon: Icons.public),
+              (value: 'doh', label: s.t('dns_doh'), icon: Icons.lock_outline),
+              (value: 'system', label: s.t('dns_system'), icon: Icons.phone_android_outlined),
+            ],
+            s.dnsMode,
+            (v) => s.dnsMode = v,
+            connection: true,
+          ),
+          _switch(
+            icon: Icons.flag_outlined,
+            title: s.t('irandirect'),
+            desc: s.t('irandirect_d'),
+            value: s.iranDirect,
+            connection: true,
+            onChanged: (v) => s.iranDirect = v,
+          ),
+          _switch(
+            icon: Icons.network_check_outlined,
+            title: s.t('ipv6'),
+            desc: s.t('ipv6_h'),
+            value: s.useIpv6,
+            connection: true,
+            onChanged: (v) => s.useIpv6 = v,
+          ),
+          _switch(
+            icon: Icons.block_outlined,
+            title: s.t('blockquic'),
+            desc: s.t('blockquic_d'),
+            value: s.blockQuic,
+            connection: true,
+            onChanged: (v) => s.blockQuic = v,
+          ),
+          _nav(
+            icon: Icons.shield_outlined,
+            title: s.t('cat_leak'),
+            subtitle: s.t('cat_leak_d'),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LeakTestPage(s))),
+          ),
+          _nav(
+            icon: Icons.lock_outline,
+            title: s.t('kill_title'),
+            subtitle: s.t('kill_d'),
+            onTap: () async {
+              final ok = await Native.openVpnSettings();
+              if (!ok) _toast(s.t('kill_openfail'));
+            },
+          ),
+        ],
+      ),
+      _section(
+        id: 'antifilter',
+        icon: Icons.waves_outlined,
+        color: const Color(0xFFF0B429),
+        title: s.t('cat_antifilter'),
+        desc: s.t('cat_antifilter_d'),
+        keywords: 'fragment clean ip front host sni cdn فرگمنت آیپی تمیز هاست',
+        children: [
+          _switch(
+            icon: Icons.call_split_outlined,
+            title: s.t('fragall'),
+            desc: s.t('fragment_h'),
+            value: s.fragAll,
+            connection: true,
+            onChanged: (v) => s.fragAll = v,
+          ),
+          _switch(
+            icon: Icons.cloud_outlined,
+            title: '${s.t('fragment')} — CDN',
+            desc: s.t('fragment_h'),
+            value: s.fragment,
+            connection: true,
+            onChanged: (v) => s.fragment = v,
+          ),
+          _label(s.t('fragpreset')),
+          _chips(
+            [
+              (value: 'balanced', label: s.t('frag_balanced'), icon: Icons.balance_outlined),
+              (value: 'strong', label: s.t('frag_strong'), icon: Icons.bolt_outlined),
+              (value: 'gentle', label: s.t('frag_gentle'), icon: Icons.spa_outlined),
+              (value: 'custom', label: s.t('frag_custom'), icon: Icons.tune),
+            ],
+            _fragPreset,
+            (v) {
+              if (v != 'custom') _applyFragPreset(v);
+            },
+            connection: true,
+          ),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: _field(
+                controller: _fragLen,
+                label: s.t('fraglen'),
+                keyboardType: TextInputType.text,
+                onApply: () {
+                  if (!_validRange(_fragLen.text, 1000) || !_validRange(_fragInt.text, 1000)) {
+                    _toast(s.t('frag_values_invalid'));
+                    return;
+                  }
+                  s.fragLen = _fragLen.text.trim();
+                  s.fragInt = _fragInt.text.trim();
+                  _changed(connection: true);
+                  _toast(s.t('set_saved'));
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _field(
+                controller: _fragInt,
+                label: s.t('fragint'),
+                keyboardType: TextInputType.text,
+                onApply: () {
+                  if (!_validRange(_fragLen.text, 1000) || !_validRange(_fragInt.text, 1000)) {
+                    _toast(s.t('frag_values_invalid'));
+                    return;
+                  }
+                  s.fragLen = _fragLen.text.trim();
+                  s.fragInt = _fragInt.text.trim();
+                  _changed(connection: true);
+                  _toast(s.t('set_saved'));
+                },
+              ),
+            ),
+          ]),
+          _field(
+            controller: _cleanIp,
+            label: s.t('cleanip'),
+            helper: s.t('clean_h'),
+            keyboardType: TextInputType.url,
+            onApply: () {
+              final v = _cleanIp.text.trim();
+              if (v.isNotEmpty && !RegExp(r'^[A-Za-z0-9.\-:]+$').hasMatch(v)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
+              s.cleanIp = v;
+              _changed(connection: true);
+              _toast(s.t('set_saved'));
+            },
+          ),
+          _field(
+            controller: _frontHost,
+            label: s.t('fronthost'),
+            helper: s.t('clean_h'),
+            keyboardType: TextInputType.url,
+            onApply: () {
+              final v = _frontHost.text.trim();
+              if (v.isNotEmpty && !RegExp(r'^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$').hasMatch(v)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
+              s.frontHost = v;
+              _changed(connection: true);
+              _toast(s.t('set_saved'));
+            },
+          ),
+        ],
+      ),
+      _section(
+        id: 'modes',
+        icon: Icons.hub_outlined,
+        color: const Color(0xFF3CC4BA),
+        title: s.t('cat_modes'),
+        desc: s.t('cat_modes_d'),
+        keywords: 'psiphon warp masque cdn emergency key identity سایفون وارپ کلید',
+        children: [
+          _nav(
+            icon: Icons.shield_moon_outlined,
+            title: s.t('psisettings'),
+            subtitle: '${s.t(s.psiMode == 'proxy' ? 'psi_mode_proxy' : (s.psiMode == 'combo' ? 'psi_mode_combo' : 'psi_mode_vpn'))} · ${s.psiCountry.isEmpty ? s.t('all_regions') : '${flagOf(s.psiCountry)} ${psiCountries[s.psiCountry] ?? s.psiCountry}'}',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PsiphonSetupPage(s))),
+          ),
+          _nav(
+            icon: Icons.cloud_outlined,
+            title: s.t('cdnsetup'),
+            subtitle: '${s.cdnLinks.length} ${s.t('configs')} · ${s.cleanIp.isEmpty ? s.t('cleanip') : s.cleanIp}',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CdnPage(s))),
+          ),
+          const Divider(height: 28),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.cloud_done_outlined),
+            title: Text(s.t('warpidentity'), style: const TextStyle(fontWeight: FontWeight.w800)),
+            subtitle: Text(
+              '${s.t('warp')}: ${s.warpAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}\nMASQUE: ${s.masqueAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}\n${s.t('warp_key_h')}',
+              style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4),
+            ),
+          ),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.tonalIcon(
+              icon: _warpBusy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.key_outlined, size: 18),
+              label: Text(s.t('warp_refreshkey')),
+              onPressed: _connected || _busy || _warpBusy
+                  ? null
+                  : () async {
+                      setState(() => _warpBusy = true);
+                      final ok = await s.refreshWarpIdentity();
+                      if (mounted) setState(() => _warpBusy = false);
+                      _toast(s.t(ok ? 'warp_key_done' : 'warp_key_failed'));
+                    },
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: Text(s.t('warp_resetkey')),
+              onPressed: _connected || _busy || _warpBusy || (s.warpAccount == null && s.masqueAccount == null)
+                  ? null
+                  : () async {
+                      if (!await confirm(context, s, s.t('warp_resetkey'))) return;
+                      if (s.clearWarpIdentity()) _toast(s.t('warp_key_removed'));
+                    },
+            ),
+          ]),
+        ],
+      ),
+      _section(
+        id: 'providers',
+        icon: Icons.dns_outlined,
+        color: const Color(0xFF5FD068),
+        title: s.t('cat_providers'),
+        desc: s.t('cat_providers_d'),
+        keywords: 'providers subscriptions update order پروایدر اشتراک به‌روزرسانی',
+        children: [
+          ProvidersPanel(s: s, locked: _connected || _busy),
+        ],
+      ),
+      _section(
+        id: 'testing',
+        icon: Icons.speed_outlined,
+        color: const Color(0xFFFF6B6B),
+        title: s.t('cat_testing'),
+        desc: s.t('cat_testing_d'),
+        keywords: 'ping delay test sort delete url پینگ تست مرتب حذف',
+        children: [
+          _field(
+            controller: _testUrl,
+            label: s.t('testurl2'),
+            helper: s.t('testurl2_h'),
+            keyboardType: TextInputType.url,
+            maxLines: 2,
+            suffix: IconButton(
+              tooltip: s.t('set_reset_default'),
+              icon: const Icon(Icons.restart_alt),
+              onPressed: () {
+                _testUrl.text = 'http://cp.cloudflare.com/';
+                s.testUrl = _testUrl.text;
+                _changed(connection: true);
+                _toast(s.t('set_saved'));
+              },
+            ),
+            onApply: () {
+              final v = _testUrl.text.trim();
+              final uri = Uri.tryParse(v);
+              if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https') || uri.host.isEmpty) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
+              s.testUrl = v;
+              _changed(connection: true);
+              _toast(s.t('set_saved'));
+            },
+          ),
+          _switch(
+            icon: Icons.sort_outlined,
+            title: s.t('autosort'),
+            desc: s.t('autosort_h'),
+            value: s.autoSortAfterTest,
+            onChanged: (v) => s.autoSortAfterTest = v,
+          ),
+          _switch(
+            icon: Icons.delete_outline,
+            title: s.t('deleteconfirm'),
+            desc: s.t('deleteconfirm_h'),
+            value: s.deleteConfirm,
+            onChanged: (v) => s.deleteConfirm = v,
+          ),
+        ],
+      ),
+      _section(
+        id: 'sharing',
+        icon: Icons.share_outlined,
+        color: const Color(0xFF4DA3FF),
+        title: s.t('cat_sharing'),
+        desc: s.t('cat_sharing_d'),
+        keywords: 'share lan hotspot proxy join اشتراک هات‌اسپات',
+        children: [
+          _nav(
+            icon: Icons.share_outlined,
+            title: s.t('sharevpn'),
+            subtitle: '${s.t(s.sharing ? 'share_status_on' : 'share_status_off')} · ${s.t('shareport')} ${s.sharePort}',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ShareVpnPage(s))),
+          ),
+        ],
+      ),
+      _section(
+        id: 'ai',
+        icon: Icons.auto_awesome_outlined,
+        color: const Color(0xFFB388FF),
+        title: s.t('cat_ai'),
+        desc: s.t('cat_ai_d'),
+        keywords: 'ai chat model key remote psiphon هوش مصنوعی چت مدل کلید',
+        children: [
+          _nav(
+            icon: Icons.auto_awesome,
+            title: s.t('ai_open'),
+            subtitle: s.t((s.cfReady || s.aiReady || s.gonkaReady || s.customReady) ? 'ai_status_ready' : 'ai_status_none'),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AiChatPage(s))),
+          ),
+          _switch(
+            icon: Icons.shield_moon_outlined,
+            title: s.t('aipsi_set'),
+            desc: s.t('aipsi_set_h'),
+            value: s.aiViaPsiphon,
+            onChanged: (v) => s.aiViaPsiphon = v,
+          ),
+          _label(s.t('airemote'), s.t('airemote_h')),
+          _field(
+            controller: _aiRemote,
+            label: s.t('airemote'),
+            keyboardType: TextInputType.url,
+            onApply: () {
+              final v = _aiRemote.text.trim();
+              final uri = Uri.tryParse(v);
+              if (v.isNotEmpty && (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https') || uri.host.isEmpty)) {
+                _toast(s.t('set_invalid'));
+                return;
+              }
+              s.aiRemoteUrl = v;
+              _changed();
+              _toast(s.t('set_saved'));
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.refresh, size: 18),
+              label: Text(s.t('airefresh')),
+              onPressed: () async {
+                final r = await s.refreshAiRemote();
+                _toast(r);
+              },
+            ),
+          ),
+          const Divider(height: 28),
+          _label(s.t('aisettings'), s.t('cfhint')),
+          _field(
+            controller: _cfAccount,
+            label: s.t('cfaccount'),
+            onApply: () {
+              s.cfAccountId = _cfAccount.text.trim();
+              _changed();
+              _toast(s.t('set_saved'));
+            },
+          ),
+          _field(
+            controller: _cfKey,
+            label: s.t('cfapikey'),
+            obscure: !_showCfKey,
+            suffix: IconButton(
+              icon: Icon(_showCfKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+              onPressed: () => setState(() => _showCfKey = !_showCfKey),
+            ),
+            onApply: () {
+              s.cfApiKey = _cfKey.text.trim();
+              _changed();
+              _toast(s.t('set_saved'));
+            },
+          ),
+        ],
+      ),
+      _section(
+        id: 'data',
+        icon: Icons.backup_outlined,
+        color: const Color(0xFF26A69A),
+        title: s.t('cat_data'),
+        desc: s.t('cat_data_d'),
+        keywords: 'backup restore export reset data پشتیبان بازیابی بازنشانی',
+        children: [
+          Text(s.t('cat_backup_d'), style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.orangeAccent.withOpacity(.12),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.orangeAccent.withOpacity(.45)),
+            ),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Icon(Icons.warning_amber_outlined, color: Colors.orangeAccent),
+              const SizedBox(width: 10),
+              Expanded(child: Text(s.t('backup_warn'), style: const TextStyle(fontSize: 12, height: 1.4))),
             ]),
           ),
-        ),
-        ListTile(title: Text(s.t('conntype')), subtitle: Text(s.t('conntype_h'))),
-        Wrap(spacing: 8, children: [
-          ChoiceChip(
-            avatar: const Icon(Icons.vpn_lock, size: 18),
-            label: Text(s.t('vpnmode')),
-            selected: s.connType == 'vpn',
-            onSelected: (_) {
-              s.connType = 'vpn';
-              s.save();
-            },
-          ),
-          ChoiceChip(
-            avatar: const Icon(Icons.dns_outlined, size: 18),
-            label: Text(s.t('proxymode')),
-            selected: s.connType == 'proxy',
-            onSelected: (_) {
-              s.connType = 'proxy';
-              s.save();
-            },
-          ),
-        ]),
-        ListTile(
-          leading: const Icon(Icons.apps),
-          title: Text(s.t('apps')),
-          subtitle: Text(s.t('apps_${s.appMode}') + (s.appMode == 'all' ? '' : '  (${s.appSet.length})')),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppsPage(s))),
-        ),
-        SwitchListTile(title: Text(s.t('strict')), subtitle: Text(s.t('strict_h')), value: s.strict, onChanged: (v) {
-          s.strict = v;
-          s.save();
-        }),
-        SwitchListTile(title: Text(s.t('fragall')), subtitle: Text(s.t('fragment_h')), value: s.fragAll, onChanged: (v) {
-          s.fragAll = v;
-          s.save();
-        }),
-        SwitchListTile(title: Text(s.t('autosort')), subtitle: Text(s.t('autosort_h')), value: s.autoSortAfterTest, onChanged: (v) {
-          s.autoSortAfterTest = v;
-          s.save();
-        }),
-        SwitchListTile(title: Text(s.t('deleteconfirm')), subtitle: Text(s.t('deleteconfirm_h')), value: s.deleteConfirm, onChanged: (v) {
-          s.deleteConfirm = v;
-          s.save();
-        }),
-        SwitchListTile(title: Text(s.t('ipv6')), subtitle: Text(s.t('ipv6_h')), value: s.useIpv6, onChanged: (v) {
-          s.useIpv6 = v;
-          s.save();
-        }),
-        const SizedBox(height: 8),
-        TextFormField(
-          initialValue: s.testUrl,
-          minLines: 1,
-          maxLines: 2,
-          decoration: InputDecoration(labelText: s.t('testurl2'), border: const OutlineInputBorder(), hintText: 'http://cp.cloudflare.com/'),
-          onChanged: (v) {
-            s.testUrl = v.trim().isEmpty ? 'http://cp.cloudflare.com/' : v.trim();
-            s.save();
-          },
-        ),
-        Padding(padding: const EdgeInsets.only(top: 4), child: Text(s.t('testurl2_h'), style: const TextStyle(color: Colors.grey, fontSize: 12))),
-        const SizedBox(height: 8),
-        TextFormField(
-          initialValue: s.bypass,
-          minLines: 1,
-          maxLines: 4,
-          decoration: InputDecoration(labelText: s.t('testurl'), border: const OutlineInputBorder(), hintText: 'org.telegram.messenger'),
-          onChanged: (v) {
-            s.bypass = v;
-            s.save();
-          },
-        ),
-        const SizedBox(height: 16),
-        ListTile(leading: const Icon(Icons.share_outlined), title: Text(s.t('sharevpn')), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ShareVpnPage(s)))),
-        ListTile(leading: const Icon(Icons.auto_awesome), title: Text(s.t('aichat')), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AiChatPage(s)))),
-        // Key boxes are gone by design: keys are added through
-        // the chat's own Add yours flow (Test & Add), while the
-        // AI options below stay. Keys saved earlier keep working
-        // silently — nothing stored was deleted. Cloudflare is
-        // the exception: its Add yours flow cannot work (its
-        // endpoint refuses the models list), so its account ID
-        // and key live in the AI card below.
-        SwitchListTile(
-          title: Text(s.t('aipsi_set')),
-          subtitle: Text(s.t('aipsi_set_h')),
-          value: s.aiViaPsiphon,
-          onChanged: (v) {
-            s.aiViaPsiphon = v;
-            s.save();
-          },
-        ),
-        const SizedBox(height: 12),
-        ListTile(title: Text(s.t('airemote')), subtitle: Text(s.t('airemote_h'))),
-        TextFormField(
-          initialValue: s.aiRemoteUrl,
-          decoration: InputDecoration(labelText: s.t('airemote'), border: const OutlineInputBorder()),
-          onChanged: (v) {
-            s.aiRemoteUrl = v.trim();
-            s.save();
-          },
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: OutlinedButton.icon(
-            icon: const Icon(Icons.refresh, size: 18),
-            label: Text(s.t('airefresh')),
-            onPressed: () async {
-              final r = await s.refreshAiRemote();
-              if (context.mounted) toast(context, r);
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-        ListTile(title: Text(s.t('aisettings'))),
-        TextFormField(
-          initialValue: s.cfAccountId,
-          decoration: InputDecoration(labelText: s.t('cfaccount'), border: const OutlineInputBorder()),
-          onChanged: (v) {
-            s.cfAccountId = v.trim();
-            s.save();
-          },
-        ),
-        const SizedBox(height: 8),
-        TextFormField(
-          initialValue: s.cfApiKey,
-          obscureText: true,
-          decoration: InputDecoration(labelText: s.t('cfapikey'), border: const OutlineInputBorder()),
-          onChanged: (v) {
-            s.cfApiKey = v.trim();
-            s.save();
-          },
-        ),
-        Padding(padding: const EdgeInsets.only(top: 4), child: Text(s.t('cfhint'), style: const TextStyle(color: Colors.grey, fontSize: 12))),
-        const SizedBox(height: 16),
-        ListTile(leading: const Icon(Icons.article_outlined), title: Text(s.t('logs')), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LogsPage(s)))),
-        ListTile(leading: const Icon(Icons.backup_outlined), title: Text(s.t('cat_backup')), subtitle: Text(s.t('cat_backup_d'))),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(children: [
+          const SizedBox(height: 12),
+          Row(children: [
             Expanded(
-              child: OutlinedButton.icon(
+              child: FilledButton.tonalIcon(
                 icon: const Icon(Icons.upload_outlined, size: 18),
                 label: Text(s.t('backup_export')),
                 onPressed: () async {
-                  final uri = await FilePicker.saveFile(dialogTitle: s.t('cat_backup'), fileName: 'v2rayag-backup.json', bytes: Uint8List.fromList(utf8.encode(s.backupJson())));
-                  if (uri != null && context.mounted) toast(context, s.t('backup_exported'));
+                  final text = s.backupJson();
+                  if (parseBackup(text) == null) {
+                    _toast(s.t('backup_empty'));
+                    return;
+                  }
+                  final uri = await FilePicker.saveFile(
+                    dialogTitle: s.t('cat_backup'),
+                    fileName: 'v2rayag-backup.json',
+                    bytes: Uint8List.fromList(utf8.encode(text)),
+                  );
+                  if (uri != null) _toast(s.t('backup_exported'));
                 },
               ),
             ),
@@ -2783,28 +3470,196 @@ class SettingsPage extends StatelessWidget {
                     if (file == null) return;
                     String content;
                     try {
-                      final bytes = await file.readAsBytes();
-                      content = utf8.decode(bytes);
+                      content = utf8.decode(await file.readAsBytes());
                     } catch (_) {
                       final path = file.path;
                       if (path == null) return;
                       content = await File(path).readAsString();
                     }
                     final r = await s.restoreBackup(content);
-                    if (context.mounted) toast(context, s.t(r));
+                    _toast(s.t(r));
                   } catch (_) {
-                    if (context.mounted) toast(context, s.t('backup_invalid'));
+                    _toast(s.t('backup_invalid'));
                   }
                 },
               ),
             ),
           ]),
+          const Divider(height: 28),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.restart_alt, color: Colors.redAccent),
+            title: Text(s.t('reset'), style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w800)),
+            subtitle: Text(s.t('data_reset_d'), style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.35)),
+            onTap: () async {
+              if (await confirm(context, s, s.t('reset'))) {
+                s.resetAll();
+                _toast(s.t('set_saved'));
+              }
+            },
+          ),
+        ],
+      ),
+      _section(
+        id: 'about',
+        icon: Icons.info_outline,
+        color: const Color(0xFF90A4AE),
+        title: s.t('cat_about'),
+        desc: s.t('cat_about_d'),
+        keywords: 'logs update version about telegram developer گزارش نسخه به‌روزرسانی',
+        children: [
+          _label(s.t('coreloglevel'), s.t('coreloglevel_d')),
+          _chips(
+            [
+              (value: 'error', label: s.t('log_error'), icon: Icons.error_outline),
+              (value: 'warning', label: s.t('log_warning'), icon: Icons.warning_amber_outlined),
+              (value: 'info', label: s.t('log_info'), icon: Icons.info_outline),
+              (value: 'debug', label: s.t('log_debug'), icon: Icons.bug_report_outlined),
+            ],
+            s.coreLogLevel,
+            (v) => s.coreLogLevel = v,
+            connection: true,
+          ),
+          _nav(
+            icon: Icons.article_outlined,
+            title: s.t('logs'),
+            subtitle: '${s.logs.length} ${s.t('logs')}',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LogsPage(s))),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.system_update_outlined, color: s.updateAvailable ? Colors.redAccent : null),
+            title: Text(s.t('update'), style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text(
+              '${s.t('version')} $kAppVersion${s.latestTag.isEmpty ? '' : ' · ${s.t('latestversion')} ${s.latestTag}'}',
+              style: const TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+            trailing: _updateBusy
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(s.updateAvailable ? Icons.new_releases_outlined : Icons.chevron_right,
+                    color: s.updateAvailable ? Colors.redAccent : null),
+            onTap: _updateBusy
+                ? null
+                : () async {
+                    setState(() => _updateBusy = true);
+                    final r = await s.checkUpdate();
+                    if (mounted) setState(() => _updateBusy = false);
+                    _toast(r);
+                  },
+          ),
+          _nav(
+            icon: Icons.send_outlined,
+            title: s.t('telegram'),
+            subtitle: kTelegram,
+            trailing: const Icon(Icons.copy_outlined),
+            onTap: () => copyText(context, s, kTelegram),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.person_outline),
+            title: Text(s.t('dev')),
+            subtitle: Text(s.t('powered')),
+          ),
+        ],
+      ),
+    ];
+    final visible = sections.where((w) => w is! SizedBox).length;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: LinearGradient(
+              begin: AlignmentDirectional.topStart,
+              end: AlignmentDirectional.bottomEnd,
+              colors: [accent.withOpacity(.34), accent.withOpacity(.08)],
+            ),
+            border: Border.all(color: accent.withOpacity(.35)),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(color: accent.withOpacity(.2), borderRadius: BorderRadius.circular(15)),
+                child: Icon(Icons.tune, color: accent, size: 27),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(s.t('settings'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
+                  Text(s.t('set_sub'), style: const TextStyle(color: Colors.grey, fontSize: 12, height: 1.4)),
+                ]),
+              ),
+            ]),
+            const SizedBox(height: 14),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              Chip(
+                avatar: Icon(_connected ? Icons.verified_user_outlined : Icons.power_off_outlined, size: 16),
+                label: Text(s.t(_connected ? 'set_connected' : 'set_disconnected')),
+              ),
+              Chip(avatar: const Icon(Icons.route_outlined, size: 16), label: Text(modeNames[s.mode] ?? s.mode)),
+              Chip(avatar: const Icon(Icons.info_outline, size: 16), label: Text('${s.t('version')} $kAppVersion')),
+              if (s.updateAvailable)
+                Chip(
+                  avatar: const Icon(Icons.new_releases_outlined, size: 16, color: Colors.redAccent),
+                  label: Text(s.latestTag),
+                ),
+            ]),
+          ]),
         ),
-        const SizedBox(height: 16),
-        ListTile(leading: const Icon(Icons.send_outlined), title: const Text('Telegram @V2rayAG'), subtitle: const Text(kTelegram), onTap: () => copyText(context, s, kTelegram)),
-        ListTile(leading: const Icon(Icons.info_outline), title: Text(s.t('dev'))),
-        ListTile(leading: const Icon(Icons.restart_alt, color: Colors.redAccent), title: Text(s.t('reset')), onTap: s.resetAll),
-      ]);
+        const SizedBox(height: 12),
+        TextField(
+          controller: _search,
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.clear),
+                    onPressed: () {
+                      _search.clear();
+                      setState(() => _query = '');
+                    },
+                  ),
+            hintText: s.t('set_search'),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(18)),
+            filled: true,
+          ),
+          onChanged: (v) => setState(() => _query = v),
+        ),
+        if (_dirtyConnection && _connected) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.orangeAccent.withOpacity(.13),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.orangeAccent.withOpacity(.5)),
+            ),
+            child: Row(children: [
+              const Icon(Icons.sync_problem_outlined, color: Colors.orangeAccent),
+              const SizedBox(width: 10),
+              Expanded(child: Text(s.t('set_reconnect_needed'), style: const TextStyle(height: 1.4))),
+              const SizedBox(width: 8),
+              FilledButton(onPressed: _busy ? null : _reconnect, child: Text(s.t('set_reconnect'))),
+            ]),
+          ),
+        ],
+        const SizedBox(height: 12),
+        if (visible == 0)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 36),
+            child: Text(s.t('set_no_results'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
+          )
+        else
+          ...sections,
+      ],
+    );
+  }
 }
 
 /// Vital log events only: connects, disconnects, errors,

@@ -116,6 +116,11 @@ String? countryIn(String q) {
     for (final token in e.value.skip(1)) {
       if (token.length == 2) {
         if (RegExp('\\b$token\\b').hasMatch(low)) return e.key;
+      } else if (token.length <= 4 && RegExp(r'[\u0600-\u06FF]').hasMatch(token)) {
+        // v10.1.12: short Persian names match as whole words
+        // only — «چک کن» is not Czechia, «مهندس» is not India.
+        final words = q.split(RegExp(r'[^\u0600-\u06FF\u200c]+'));
+        if (words.contains(token)) return e.key;
       } else if (low.contains(token)) {
         return e.key;
       }
@@ -145,12 +150,15 @@ bool geoMatches(String location, String code) {
   if (names == null) return false;
   final parts = low.split(',');
   final countryPart = parts.length > 1 ? parts.last.trim() : low.trim();
+  // v10.1.12: exact country-part match only. Substring matching
+  // made "Sydney, Australia" and "Moscow, Russia" match 'us'
+  // and "Doha, Qatar" match 'at'.
+  if (countryPart == code) return true;
   final candidates = <String>{
-    code,
-    ...names.sublist(1).where((n) => RegExp(r'^[a-z ]+$').hasMatch(n)),
+    ...names.sublist(1).where((n) => RegExp(r'^[a-z ]+$').hasMatch(n) && n.length > 2),
     ...(_geoExtraNames[code] ?? []),
   };
-  return candidates.any((n) => countryPart == n || countryPart.contains(n));
+  return candidates.contains(countryPart);
 }
 
 bool _remarkMatchesCountry(String remark, String code) {
@@ -163,7 +171,10 @@ bool _remarkMatchesCountry(String remark, String code) {
     return true;
   }
   final words = low.split(RegExp(r'[^a-z0-9]+'));
-  return words.contains(code);
+  // v10.1.12: every 2-letter token counts as a word, so
+  // "UK London" matches a UK (gb) request.
+  final codes = {code, ...tokens.skip(1).where((t) => t.length == 2)};
+  return codes.any(words.contains);
 }
 
 class _Msg {
@@ -519,7 +530,15 @@ _Action? _actionFor(Store s, String q) {
   // strong command verb is present, so "سرور خوبه رو وصل کن"
   // still connects while "اتصالم خوبه؟" only asks.
   final strongConnect = hasStrongConnectVerb(q);
-  final isInfo = isInfoQuestion(q) ||
+  // v10.1.12: negation wins — «وصل نکن» / "don't connect" must
+  // never connect. The model answers instead.
+  final negated = RegExp(r'(وصل|متصل|کانکت)(م|ش)? نکن').hasMatch(q) ||
+      q.contains('وصل نشو') ||
+      RegExp(r"\b(don't|do not|never) connect\b").hasMatch(low);
+  if (negated) return null;
+  // A strong command verb overrides info words:
+  // «چرا وصل نمیشه؟ به آمریکا وصل کن» is a command.
+  final isInfo = (isInfoQuestion(q) && !strongConnect) ||
       ((q.contains('خوبه') || q.contains('هستم') || q.contains('آیا')) && !strongConnect);
   if (isInfo) return null;
   // Verbs first, so the combined cases below can use them.
@@ -1117,14 +1136,7 @@ class _AiChatState extends State<AiChatPage> {
       _saveChats();
       return;
     }
-    final keyOk = s.aiProvider == 'cf'
-        ? s.cfReady
-        : s.aiProvider == 'gonka'
-            ? s.gonkaReady
-            : s.aiProvider == 'custom'
-                ? s.customReady
-                : s.aiReady;
-    if (!keyOk) {
+    if (_fallbackChain(s).isEmpty) {
       if (mounted) {
         setState(() {
           msgs.add(_m(
@@ -1260,25 +1272,13 @@ class _AiChatState extends State<AiChatPage> {
     // No key, no call, no fake answer. The gate is per provider:
     // a Gonka pick needs the Gonka key, a Z.ai pick the Z.ai key,
     // a custom pick its own key.
-    final keyOk = s.aiProvider == 'cf'
-        ? s.cfReady
-        : s.aiProvider == 'gonka'
-            ? s.gonkaReady
-            : s.aiProvider == 'custom'
-                ? s.customReady
-                : s.aiReady;
-    if (!keyOk) {
+    // v10.1.12: gate on the whole fallback chain, not the
+    // selected provider — a missing key on the pick must not
+    // block providers that do have keys.
+    if (_fallbackChain(s).isEmpty) {
       if (mounted) {
         setState(() {
-          msgs.add(_m(
-              false,
-              s.aiProvider == 'cf'
-                  ? s.tLang('cfnokey', fa)
-                  : s.aiProvider == 'gonka'
-                      ? s.tLang('gonkanokey', fa)
-                      : s.aiProvider == 'custom'
-                          ? s.tLang('customnokey', fa)
-                          : s.tLang('ainokey', fa)));
+          msgs.add(_m(false, s.tLang('ainokey', fa)));
           busy = false;
         });
         _saveChats();
@@ -1621,7 +1621,15 @@ class _AiChatState extends State<AiChatPage> {
         for (var round = 0; round < 10 && !_connectCancelled; round++) {
           final bundles = (a.bundles ?? const <ProviderBundle>[])
               .map((b) => ProviderBundle(
-                  b.id, b.name, b.links.where((l) => !excluded.contains(l)).toList()))
+                  b.id,
+                  b.name,
+                  b.links.where((l) => !excluded.contains(l)).toList(),
+                  // v10.1.12: keep sub-usage origin through rounds,
+                  // or chat connects lose the live usage box.
+                  {
+                    for (final l in b.links)
+                      if (!excluded.contains(l) && b.origin[l] != null) l: b.origin[l]!
+                  }))
               .where((b) => b.links.isNotEmpty)
               .toList();
           if (bundles.isEmpty) break;
@@ -1813,6 +1821,9 @@ class _AiChatState extends State<AiChatPage> {
     }
     final e = s.engine.state;
     if (e.phase != Phase.connected) return false;
+    // v10.1.12: exact country-code compare when geo gave one.
+    final cc = e.countryCode;
+    if (cc != null && cc.isNotEmpty) return cc == code;
     final loc = e.location;
     if (loc == null || loc.isEmpty) return true;
     return geoMatches(loc, code);
@@ -1830,18 +1841,23 @@ class _AiChatState extends State<AiChatPage> {
   /// TimeoutException propagates so _send's Psiphon fallback (for
   /// a filtered network) still runs.
   Future<String> _chat(Store s, List<Map<String, dynamic>> history, {int? proxyPort, required bool fa}) async {
-    final chain = _fallbackChain(s);
+    final hasImage = history.any((m) => m['content'] is List);
+    final chain = _fallbackChain(s, visionFirst: hasImage);
     if (chain.isEmpty) return s.tLang('aikeybad', fa);
     var sawNetwork = false;
+    String? lastReason;
+    // v10.1.12: cap API history to the last 24 turns; unbounded
+    // history eventually blows context and fails generically.
+    final trimmed = history.length > 24 ? history.sublist(history.length - 24) : history;
     for (var i = 0; i < chain.length; i++) {
       if (_chatCancelled) throw _ChatCancelled();
       final c = chain[i];
       if (i > 0 && mounted) {
         setState(() => modelSwitchNote = '${s.tLang('aiswitched', fa)} ${_modelLabel(c.model)}');
       }
-      late final ({String? answer, bool network}) r;
+      late final ({String? answer, bool network, String? reason}) r;
       try {
-        r = await _chatOnce(s, history, proxyPort: proxyPort, fa: fa, base: c.base, key: c.key, model: c.model);
+        r = await _chatOnce(s, trimmed, proxyPort: proxyPort, fa: fa, base: c.base, key: c.key, model: c.model);
       } catch (e) {
         if (_chatCancelled) throw _ChatCancelled();
         rethrow;
@@ -1852,10 +1868,11 @@ class _AiChatState extends State<AiChatPage> {
         return r.answer!;
       }
       if (r.network) sawNetwork = true;
+      if (r.reason != null) lastReason = r.reason;
     }
     if (mounted) setState(() => modelSwitchNote = null);
     if (sawNetwork) throw TimeoutException('no model answered');
-    return s.tLang('aifailed', fa);
+    return lastReason ?? s.tLang('aifailed', fa);
   }
 
   /// One model attempt: its provider base + key + model id.
@@ -1863,7 +1880,7 @@ class _AiChatState extends State<AiChatPage> {
   /// with a Gonka key), then every user-added provider's models.
   /// The current pick is first; duplicates (same base + model)
   /// are skipped.
-  List<({String base, String key, String model})> _fallbackChain(Store s) {
+  List<({String base, String key, String model})> _fallbackChain(Store s, {bool visionFirst = false}) {
     final chain = <({String base, String key, String model})>[];
     void add(String base, String key, String model) {
       if (key.isEmpty || base.isEmpty) return;
@@ -1876,6 +1893,11 @@ class _AiChatState extends State<AiChatPage> {
     final custom = s.aiProvider == 'custom';
     final base = (cf ? s.cfBase : gonka ? s.gonkaBase : custom ? s.customBase : s.aiBase).replaceAll(RegExp(r'/+$'), '');
     final key = cf ? s.cfKey : gonka ? s.gonkaKey : custom ? s.customKey : s.aiKey;
+    // v10.1.12: photo turns go to a vision-capable model first
+    // instead of dying on the default text model.
+    if (visionFirst) {
+      add(s.cfBase.replaceAll(RegExp(r'/+$'), ''), s.cfKey, '@cf/meta/llama-3.2-11b-vision-instruct');
+    }
     add(base, key, s.aiChatModel);
     for (final m in _freeModels) {
       add(s.aiBase.replaceAll(RegExp(r'/+$'), ''), s.aiKey, m);
@@ -1901,7 +1923,7 @@ class _AiChatState extends State<AiChatPage> {
   /// explanation); answer == null means "try the next model",
   /// with network telling whether the failure was on the network
   /// (timeout, socket, 5xx) or the model just gave nothing.
-  Future<({String? answer, bool network})> _chatOnce(Store s, List<Map<String, dynamic>> history,
+  Future<({String? answer, bool network, String? reason})> _chatOnce(Store s, List<Map<String, dynamic>> history,
       {int? proxyPort, required bool fa, required String base, required String key, required String model}) async {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     _activeChatClient = c;
@@ -1947,7 +1969,7 @@ class _AiChatState extends State<AiChatPage> {
           final lowDetail = detail.toLowerCase();
           if (res.statusCode == 400 &&
               (lowDetail.contains('sensitive') || lowDetail.contains('unsafe'))) {
-            return (answer: s.tLang('aifilter', fa), network: false);
+            return (answer: s.tLang('aifilter', fa), network: false, reason: null);
           }
           // Vision is per-model, not per-app: if the provider
           // rejects an image part, say so honestly instead of
@@ -1956,11 +1978,11 @@ class _AiChatState extends State<AiChatPage> {
               (lowDetail.contains('image') ||
                   lowDetail.contains('vision') ||
                   lowDetail.contains('multimodal'))) {
-            return (answer: s.tLang('ainovision', fa), network: false);
+            return (answer: null, network: false, reason: s.tLang('ainovision', fa));
           }
           // 5xx is a "not responding" failure: another model
           // may answer. Everything else below is final.
-          if (res.statusCode >= 500) return (answer: null, network: true);
+          if (res.statusCode >= 500) return (answer: null, network: true, reason: null);
           final isGonka = base == s.gonkaBase;
           final why = switch (res.statusCode) {
             401 => s.tLang('aikeybad', fa),
@@ -1971,24 +1993,40 @@ class _AiChatState extends State<AiChatPage> {
             429 => s.tLang('aiquota', fa),
             _ => '${s.tLang('aifailed', fa)} (HTTP ${res.statusCode}${detail.isEmpty ? '' : ': $detail'})',
           };
-          return (answer: why, network: false);
+          // v10.1.12: auth/quota failures are per-provider, not
+          // final — the next provider in the chain may answer.
+          // The reason is kept and shown only if all fail.
+          return (answer: null, network: false, reason: why);
         }
         final j = jsonDecode(body) as Map<String, dynamic>;
         final choices = j['choices'] as List?;
         String? text;
         if (choices != null && choices.isNotEmpty) {
           final msg = choices[0]['message'];
-          if (msg is Map) text = msg['content'] as String?;
+          if (msg is Map) {
+            final content = msg['content'];
+            if (content is String) {
+              text = content;
+            } else if (content is List) {
+              // Parts-array content (some providers): join text parts.
+              text = content
+                  .whereType<Map>()
+                  .map((e) => '${e['text'] ?? ''}')
+                  .join();
+            }
+          }
         }
-        if (text == null || text.trim().isEmpty) return (answer: null, network: false);
-        return (answer: _cleanReply(text.trim()), network: false);
+        if (text == null || text.trim().isEmpty) return (answer: null, network: false, reason: null);
+        final cleaned = _cleanReply(text.trim());
+        if (cleaned.isEmpty) return (answer: null, network: false, reason: null);
+        return (answer: cleaned, network: false, reason: null);
         } on TimeoutException {
-          return (answer: null, network: true);
+          return (answer: null, network: true, reason: null);
         } on SocketException {
-          return (answer: null, network: true);
+          return (answer: null, network: true, reason: null);
         }
       }
-      return (answer: null, network: false);
+      return (answer: null, network: false, reason: null);
     } finally {
       if (_activeChatClient == c) _activeChatClient = null;
       c.close(force: true);

@@ -111,6 +111,7 @@ class _ShareState extends State<ShareVpnPage> {
                     const SizedBox(height: 4),
                     Text(s.t('shareaddr_n'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
                     const SizedBox(height: 4),
+                    if (s.shareUser.isNotEmpty) Text('User: ${s.shareUser}   Pass: ${s.sharePass}', style: const TextStyle(fontWeight: FontWeight.w700)),
                     Text('${relay.connections} connections so far', style: const TextStyle(color: Colors.grey, fontSize: 12)),
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
@@ -118,6 +119,7 @@ class _ShareState extends State<ShareVpnPage> {
                       label: Text(s.t('sharecopy')),
                       onPressed: () {
                         final addrs = relay.lanIps.isEmpty ? ['SOCKS5 127.0.0.1:${relay.port}'] : relay.lanIps.map((ip) => 'SOCKS5 $ip:${relay.port}').toList();
+                        if (s.shareUser.isNotEmpty) addrs.add('User: ${s.shareUser}  Pass: ${s.sharePass}');
                         Clipboard.setData(ClipboardData(text: addrs.join('\n')));
                         _snack(ctx, s.t('copied'));
                       },

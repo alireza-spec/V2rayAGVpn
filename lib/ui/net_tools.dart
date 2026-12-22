@@ -103,7 +103,19 @@ Future<int?> _dnsOnce(String ip) async {
     sub = sock.listen((e) {
       if (e == RawSocketEvent.read) {
         final d = sock?.receive();
-        if (d != null && d.data.length >= 12 && d.data[0] == (id >> 8) && d.data[1] == (id & 0xFF) && (d.data[2] & 0x80) != 0) {
+        // v10.1.12: verify the reply really is this resolver's
+        // answer: source address, ID, QR bit, rcode 0, at least
+        // one answer, question echo. DPI-injected or SERVFAIL
+        // replies used to count as fast healthy DNS.
+        if (d != null &&
+            d.address.address == ip &&
+            d.data.length >= 12 + 13 &&
+            d.data[0] == (id >> 8) &&
+            d.data[1] == (id & 0xFF) &&
+            (d.data[2] & 0x80) != 0 &&
+            (d.data[3] & 0x0F) == 0 &&
+            ((d.data[6] << 8) | d.data[7]) >= 1 &&
+            d.data[12] == 7) {
           if (!done.isCompleted) done.complete(sw.elapsedMilliseconds);
         }
       }
@@ -314,9 +326,15 @@ Future<_DomResult> _checkDomain(String d) async {
   final sw = Stopwatch()..start();
   try {
     final req = await c.getUrl(Uri.parse('https://$d/'));
+    req.followRedirects = false;
     final res = await req.close().timeout(const Duration(seconds: 6));
-    await res.drain();
-    return _DomResult(true, sw.elapsedMilliseconds, res.statusCode);
+    // v10.1.12: headers only (ms = time to first response, not
+    // full homepage download), and status-aware: an ISP block
+    // page (403/451) is not "reachable". 2xx/3xx = reachable.
+    final code = res.statusCode;
+    unawaited(res.drain().catchError((_) => null));
+    final ok = code >= 200 && code < 400;
+    return _DomResult(ok, sw.elapsedMilliseconds, code);
   } catch (_) {
     return const _DomResult(false, -1, null);
   } finally {
@@ -718,7 +736,12 @@ class _LeakState extends State<LeakTestPage> {
           final connected = engOn || psiOn;
           final exitIp = engOn ? (e.exitIp ?? '') : (psiOn ? (s.psiphon.state.exitIp ?? '') : '');
           final exitLoc = engOn ? (e.location ?? '') : (psiOn ? (s.psiphon.state.location ?? '') : '');
-          final verdict = leakVerdict(connected: connected, realIp: realIp, exitIp: exitIp);
+          // v10.1.12: only an exit IP measured THROUGH the tunnel
+          // can pass. Server-host geo (fallback) proves nothing
+          // about what other apps' traffic exits as, so the
+          // verdict stays unknown instead of a fake pass.
+          final measuredExit = engOn ? (e.exitIpMeasured ? exitIp : '') : exitIp;
+          final verdict = leakVerdict(connected: connected, realIp: realIp, exitIp: measuredExit);
           final vColor = verdict == 'leak_ok'
               ? Colors.green
               : verdict == 'leak_warn'

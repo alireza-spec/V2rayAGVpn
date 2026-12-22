@@ -41,6 +41,9 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
   String _stageDetail = '';
 
   bool get _connected => widget.s.engine.state.phase == Phase.connected || widget.s.psiphon.state.phase == PsiphonPhase.connected;
+  bool get _viaTunnel => widget.s.psiphon.state.phase == PsiphonPhase.connected
+      ? (widget.s.psiphon.state.httpPort ?? 0) > 0
+      : widget.s.engine.hasLocalProxy;
   String get _modeLabel {
     if (widget.s.psiphon.state.phase == PsiphonPhase.connected) return 'Psiphon';
     return widget.s.mode;
@@ -130,7 +133,7 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
           onProgress: _onProgress,
         );
       } else {
-        r = await widget.s.engine.speedTestDetailed(onStage: _onStage, onProgress: _onProgress);
+        r = await widget.s.engine.speedTestDetailed(onStage: _onStage, onProgress: _onProgress, isCancelled: () => _cancel);
       }
     } catch (_) {
       if (!mounted) return;
@@ -177,7 +180,11 @@ class _SpeedTestState extends State<SpeedTestPage> with SingleTickerProviderStat
       body: ListView(padding: const EdgeInsets.all(16), children: [
         if (!_connected)
           Card(child: Padding(padding: const EdgeInsets.all(16), child: Text(widget.s.t('speedneedconn'), textAlign: TextAlign.center))),
-        Text('speed.cloudflare.com  ·  ${_connected ? 'via active tunnel ($_modeLabel)' : 'not connected'}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        // v10.1.12: honest path label. In VPN mode the app
+        // bypasses its own tunnel and has no local proxy, so
+        // this measures the bare network — never label that
+        // "via tunnel".
+        Text('speed.cloudflare.com  ·  ${!_connected ? 'not connected' : _viaTunnel ? 'via active tunnel ($_modeLabel)' : 'bare network (app bypasses its own tunnel in VPN mode)'}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
         const SizedBox(height: 8),
         Center(
           child: SizedBox(
