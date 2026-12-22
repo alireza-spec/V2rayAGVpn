@@ -58,6 +58,13 @@ class FlutterVlessCore implements VpnCore {
   Future<int> delay(String config, String url, Duration timeout) async {
     try {
       return await _v.getServerDelay(config: config, url: url).timeout(timeout);
+    } on TimeoutException {
+      // v10.1.13: a Dart-side timeout does not cancel the native
+      // delay job (single-thread executor, up to 20 measure
+      // retries). It proves nothing about the config, so callers
+      // get -2 (unknown) and must not mark traffic failure.
+      _err = 'delay test timed out (unknown)';
+      return -2;
     } catch (e) {
       _err = '$e';
       return -1;

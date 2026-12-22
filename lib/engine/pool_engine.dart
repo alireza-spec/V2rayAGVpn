@@ -1138,7 +1138,11 @@ class PoolEngine {
       _emit();
       log('Trying ${c.remark}${(c.realMs ?? -1) > 0 ? ' (real ${c.realMs} ms)' : (c.delayMs == null ? '' : ' (${c.delayMs} ms handshake)')}');
       String wrap(String x) => cdnFragment ? applyFragment(x, length: fragLen, interval: fragInt) : x;
-      final cfgs = [wrap(c.cfg), if (c.ipConfig != null) wrap(c.config)];
+      // v10.1.13: tuned variant first, then the raw parsed
+      // config. If our tuning/runtime transform is what the core
+      // rejects, the raw config still connects instead of the
+      // candidate being given up on.
+      final cfgs = <String>{wrap(c.cfg), c.cfg, if (c.ipConfig != null) wrap(c.config), if (c.ipConfig != null) c.config}.toList();
       // v10.1.6: a core rejection (INVALID_CONFIG) is
       // deterministic for a given config — remember it for the
       // whole app session so no later connect re-grinds it. The
@@ -1191,7 +1195,11 @@ class PoolEngine {
         }
       }
       _bad.add(c.link);
-      if (invalid && !everStarted) _badInvalid.add(c.link);
+      // v10.1.13: INVALID_CONFIG is a catch-all (validation,
+      // policy, runtime transform, native test, session state),
+      // not proof the link is dead. Never session-exclude on it:
+      // that shrank a healthy 5-config personal sub to 1 config.
+      if (invalid && !everStarted) log('${c.remark}: start rejected; will retry on the next connect, not excluded');
       if (everStarted) {
         _cNoTraffic++;
         if (_lastProveNoProxy) _cNoProxy++;
@@ -1826,9 +1834,17 @@ class PoolEngine {
       if (!_wanted) break;
       if (tested >= 6 && testSet.any((x) => (x.realMs ?? 99999) <= 300)) break;
       if (sw.elapsed > const Duration(seconds: 40)) break;
+      // v10.1.13: raw config, no injected tunnel DNS (see
+      // testPings). Timeout (-2) is unknown: stop ranking and
+      // fall back to handshake order instead of false failures.
       final cfg = wrap(c.cfg);
-      c.realMs = await core.delay(tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), testUrl, const Duration(seconds: 6));
+      c.realMs = await core.delay(cfg, testUrl, const Duration(seconds: 12));
       tested++;
+      if (c.realMs == -2) {
+        c.realMs = null;
+        log('Real delay ${c.remark}: timed out (unknown, not failed); ranking by handshake');
+        break;
+      }
       log('Real delay ${c.remark}: ${c.realMs! > 0 ? '${c.realMs} ms' : 'failed'}');
     }
     final out = orderByRealDelay(ranked);
