@@ -521,7 +521,10 @@ bool isInfoQuestion(String q) {
       RegExp(r'\b(how|why|what is|what does|about|explain|status)\b').hasMatch(low);
 }
 
-_Action? _actionFor(Store s, String q) {
+_Action? _actionFor(Store s, String q0) {
+  // Normalize ZWNJ/double-space/Arabic letters so «وصل‌نکن»,
+  // «وصل  نکن» and Arabic-script spellings match the patterns.
+  final q = q0.replaceAll('\u200c', ' ').replaceAll(RegExp(r'\s+'), ' ').replaceAll('ي', 'ی').replaceAll('ك', 'ک');
   final low = q.toLowerCase();
   final fa = _replyFa(s, q);
   // Genuine information questions never act, even when they
@@ -533,8 +536,9 @@ _Action? _actionFor(Store s, String q) {
   // v10.1.12: negation wins — «وصل نکن» / "don't connect" must
   // never connect. The model answers instead.
   final negated = RegExp(r'(وصل|متصل|کانکت)(م|ش)? نکن').hasMatch(q) ||
-      q.contains('وصل نشو') ||
-      RegExp(r"\b(don't|do not|never) connect\b").hasMatch(low);
+      q.contains('وصل نشو') || q.contains('وصل نشم') || q.contains('کانکت نشو') ||
+      q.contains('نمی خوام') && q.contains('وصل') ||
+      RegExp(r"\b(don't|dont|do not|never)( ever)? connect\b").hasMatch(low.replaceAll('’', "'"));
   if (negated) return null;
   if (RegExp(r'قطع نکن').hasMatch(q) || RegExp(r"\b(don't|do not|never) disconnect\b").hasMatch(low)) return null;
   // A strong command verb overrides info words:
@@ -542,6 +546,7 @@ _Action? _actionFor(Store s, String q) {
   final isInfo = (isInfoQuestion(q) && !strongConnect) ||
       ((q.contains('خوبه') || q.contains('هستم') || q.contains('آیا')) && !strongConnect);
   if (isInfo) return null;
+  if (q.contains('قطعه') || q.contains('وصل نیستم') || q.contains('متصل نیستم')) return null;
   // Verbs first, so the combined cases below can use them.
   // "وصل کنی؟" contains "وصل کن" as a substring, so polite
   // requests already match these verbs.
@@ -555,7 +560,8 @@ _Action? _actionFor(Store s, String q) {
       q.contains('نشون بده') ||
       q.contains('نمایش بده') ||
       RegExp(r'\b(find|list|show)\b').hasMatch(low);
-  final hasDisconnect = RegExp(r'قطع(ش| اتصال)? کن').hasMatch(q) ||
+  final hasDisconnect = RegExp(r'قطع(ش| اتصال|م|شو)? کن').hasMatch(q) ||
+      q.contains('دیسکانکت') ||
       RegExp(r'\bdisconnect\b').hasMatch(low);
   final psiWord = q.contains('سایفون') || low.contains('psiphon');
   final code = countryIn(q);
@@ -568,7 +574,7 @@ _Action? _actionFor(Store s, String q) {
   }
   // "قطع کن و به X وصل کن": one sequence, not just a
   // disconnect — the connect below carries disconnectFirst.
-  if (hasDisconnect && !wantsConnect) {
+  if (hasDisconnect && !(strongConnect && code != null)) {
     return const _Action(_ActionKind.disconnect);
   }
   const modeWords = {

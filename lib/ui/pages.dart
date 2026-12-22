@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app/store.dart';
 import '../engine/native.dart';
@@ -423,6 +425,36 @@ class Shell extends StatelessWidget {
 
 // ---------------------------------------------------------------- home
 
+/// Stage 3 glass surface: soft blur, translucent fill, hairline
+/// border. Used on Home mode bar and speed cards.
+class GlassCard extends StatelessWidget {
+  const GlassCard({super.key, required this.child, this.radius = 20, this.padding});
+  final Widget child;
+  final double radius;
+  final EdgeInsetsGeometry? padding;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
+          padding: padding,
+          decoration: BoxDecoration(
+            color: cs.surface.withOpacity(.55),
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(color: cs.onSurface.withOpacity(.14)),
+            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [cs.onSurface.withOpacity(.08), cs.onSurface.withOpacity(.02)]),
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
 class HomePage extends StatelessWidget {
   const HomePage(this.s, {super.key});
   final Store s;
@@ -462,9 +494,9 @@ class HomePage extends StatelessWidget {
           ),
         );
     final moreSelected = s.mode == 'smart' || s.mode == 'cdn';
-    return Container(
+    return GlassCard(
+      radius: 18,
       padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(color: Theme.of(ctx).cardColor, borderRadius: BorderRadius.circular(18), border: Border.all(color: Theme.of(ctx).colorScheme.onSurface.withOpacity(.12))),
       child: Row(children: [
         btn('auto', s.t('auto'), icons['auto']!, s.mode == 'auto', () => pick('auto')),
         btn('psiphon', s.t('psiphon'), icons['psiphon']!, s.mode == 'psiphon', () => pick('psiphon')),
@@ -522,7 +554,7 @@ class HomePage extends StatelessWidget {
   }
 
   Widget _speed(BuildContext ctx, IconData ic, Color c, String label, String speed, String total) => Expanded(
-        child: Card(
+        child: GlassCard(
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1641,6 +1673,10 @@ Future<bool> confirm(BuildContext c, Store s, String title) async =>
 
 Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
   final inf = linkInfo(l);
+  final cc = claimedCcOf(inf['n'] ?? '');
+  final title = (inf['n']!.isEmpty ? inf['h']! : inf['n']!)
+      .replaceAll(RegExp(r'[\u{1F1E6}-\u{1F1FF}]{2}', unicode: true), '')
+      .trim();
   final used = s.single == l && s.mode == 'personal';
   return selectable(
     s,
@@ -1649,16 +1685,28 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
     ListTile(
       key: ValueKey('${sub ?? ''}|$l'),
       dense: true,
-      leading: sub == null
-          ? Checkbox(
-              value: s.sel.contains(l),
-              onChanged: (v) {
-                v == true ? s.sel.add(l) : s.sel.remove(l);
-                s.refresh();
-              },
-            )
-          : null,
-      title: Text(inf['n']!.isEmpty ? inf['h']! : inf['n']!, maxLines: 1, overflow: TextOverflow.ellipsis),
+      leading: cc != null
+          ? Row(mainAxisSize: MainAxisSize.min, children: [
+              if (sub == null)
+                Checkbox(
+                  value: s.sel.contains(l),
+                  onChanged: (v) {
+                    v == true ? s.sel.add(l) : s.sel.remove(l);
+                    s.refresh();
+                  },
+                ),
+              FlagChip(cc, width: 26),
+            ])
+          : sub == null
+              ? Checkbox(
+                  value: s.sel.contains(l),
+                  onChanged: (v) {
+                    v == true ? s.sel.add(l) : s.sel.remove(l);
+                    s.refresh();
+                  },
+                )
+              : null,
+      title: Text(title.isEmpty ? inf['h']! : title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text('${inf['p']}   ${inf['h']}${used ? '   •   ${s.t('inuse')}' : ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         pingOrFailed(s, l),
@@ -1676,6 +1724,29 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
         PopupMenuButton<String>(
           onSelected: (v) async {
             if (v == 'copy') copyText(ctx, s, l);
+            if (v == 'speed') {
+              await s.connectLink(l, viaTab: sub == null ? 1 : 2, subUrl: sub);
+              if (ctx.mounted && s.engine.state.phase == Phase.connected) {
+                Navigator.push(ctx, MaterialPageRoute(builder: (_) => SpeedTestPage(s, autoStart: true)));
+              }
+            }
+            if (v == 'qr') {
+              showDialog(
+                context: ctx,
+                builder: (_) => AlertDialog(
+                  title: Text(s.t('qr_share')),
+                  content: SizedBox(
+                    width: 260,
+                    height: 260,
+                    child: Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(12),
+                      child: QrImageView(data: l, version: QrVersions.auto),
+                    ),
+                  ),
+                ),
+              );
+            }
             if (v == 'del') {
               if (s.deleteConfirm && !await confirm(ctx, s, s.t('delete'))) return;
               if (sub == null) {
@@ -1687,29 +1758,49 @@ Widget cfgTile(BuildContext ctx, Store s, String l, {String? sub}) {
               }
             }
           },
-          itemBuilder: (_) => [PopupMenuItem(value: 'copy', child: Text(s.t('copy'))), PopupMenuItem(value: 'del', child: Text(s.t('delete')))],
+          itemBuilder: (_) => [PopupMenuItem(value: 'copy', child: Text(s.t('copy'))), PopupMenuItem(value: 'qr', child: Text(s.t('qr_share'))), PopupMenuItem(value: 'speed', child: Text(s.t('speed_link'))), PopupMenuItem(value: 'del', child: Text(s.t('delete')))],
         ),
       ]),
     ),
   );
 }
 
-class FavoritesPage extends StatelessWidget {
+class FavoritesPage extends StatefulWidget {
   const FavoritesPage(this.s, {super.key});
   final Store s;
+  @override
+  State<FavoritesPage> createState() => _FavoritesState();
+}
+
+class _FavoritesState extends State<FavoritesPage> {
+  String query = '';
+  Store get s => widget.s;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: s,
         builder: (ctx, _) {
-          final list = [...s.favorites];
+          final q = query.trim().toLowerCase();
+          final list = [...s.favorites].where((l) {
+            if (q.isEmpty) return true;
+            final inf = linkInfo(l);
+            return (inf['n'] ?? '').toLowerCase().contains(q) || (inf['h'] ?? '').toLowerCase().contains(q) || (inf['p'] ?? '').toLowerCase().contains(q);
+          }).toList();
           return Scaffold(
             appBar: AppBar(
               title: Text(s.t('favorites')),
             ),
-            body: list.isEmpty
-                ? Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(s.t('nofav'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))))
-                : Column(children: [
+            body: Column(children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                      child: TextField(
+                        decoration: InputDecoration(hintText: '${s.t('searchfav')} (${list.length})', prefixIcon: const Icon(Icons.search, size: 18), isDense: true, border: const OutlineInputBorder()),
+                        onChanged: (v) => setState(() => query = v),
+                      ),
+                    ),
+                    if (list.isEmpty)
+                      Expanded(child: Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(s.t('nofav'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))))),
+                    if (list.isNotEmpty) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                       child: Row(children: [
@@ -1744,6 +1835,7 @@ class FavoritesPage extends StatelessWidget {
                         },
                       ),
                     ),
+                    ],
                   ]),
           );
         },
@@ -1866,11 +1958,35 @@ class _ServersState extends State<ServersPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  onPressed: s.sortMy,
-                  icon: const Icon(Icons.sort, size: 16),
-                  label: Text(s.t('sort'), style: const TextStyle(fontSize: 12)),
+                PopupMenuButton<String>(
+                  onSelected: (v) => v == 'speed' ? s.sortBySpeed(s.myLinks) : s.sortMy(),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(value: 'ping', child: Text(s.t('sort'))),
+                    PopupMenuItem(value: 'speed', child: Text(s.t('sortspeed'))),
+                  ],
+                  child: OutlinedButton.icon(
+                    onPressed: null,
+                    icon: const Icon(Icons.sort, size: 16),
+                    label: Text(s.t('sort'), style: const TextStyle(fontSize: 12)),
+                  ),
                 ),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Row(children: [
+                TextButton.icon(
+                  onPressed: list.isEmpty ? null : () { s.sel.addAll(list); s.save(); },
+                  icon: const Icon(Icons.select_all, size: 16),
+                  label: Text(s.t('selectall')),
+                ),
+                TextButton.icon(
+                  onPressed: s.sel.isEmpty ? null : () { s.sel.clear(); s.save(); },
+                  icon: const Icon(Icons.deselect, size: 16),
+                  label: Text(s.t('selectnone')),
+                ),
+                const Spacer(),
+                Text('${chosen.length} ${s.t('selectedcount')} / ${list.length}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
               ]),
             ),
             if (s.testing) LinearProgressIndicator(value: s.pingTotal == 0 ? null : s.pingDone / s.pingTotal),
@@ -2549,6 +2665,9 @@ class _ToolsState extends State<ToolsPage> {
         const SizedBox(height: 8),
         OutlinedButton.icon(icon: const Icon(Icons.share_outlined), label: Text(s.t('share')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ShareVpnPage(s)))),
       ]),
+      _section(context, s, Icons.link_outlined, s.t('chain'), s.t('chain_d'), [
+        OutlinedButton.icon(icon: const Icon(Icons.link_outlined), label: Text(s.t('chain')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChainPage(s)))),
+      ]),
       _section(context, s, Icons.code_outlined, s.t('cat_codec'), s.t('cat_codec_d'), [
         OutlinedButton.icon(icon: const Icon(Icons.code_outlined), label: Text(s.t('cat_codec')), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CodecPage(s)))),
       ]),
@@ -2558,8 +2677,9 @@ class _ToolsState extends State<ToolsPage> {
     ]);
   }
 
-  Widget _section(BuildContext context, Store s, IconData icon, String title, String desc, List<Widget> children) => Card(
+  Widget _section(BuildContext context, Store s, IconData icon, String title, String desc, List<Widget> children) => Container(
         margin: const EdgeInsets.only(bottom: 16),
+        decoration: glassDecoration(context),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

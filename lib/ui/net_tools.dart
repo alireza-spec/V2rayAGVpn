@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app/store.dart';
+import '../engine/fronting.dart';
 import '../engine/native.dart';
 import '../engine/pool_engine.dart';
 import '../engine/psiphon_engine.dart';
@@ -525,7 +526,9 @@ class _VlessModifierState extends State<VlessModifierPage> {
     }
     final ips = _expandIps(ipsCtl.text);
     setState(() {
-      outputs = ips.map((ip) => u.replace(host: ip).toString()).toList();
+      // applyFronting preserves SNI/Host; a naive host swap
+      // generated dead links when the host was a domain.
+      outputs = ips.map((ip) => applyFronting(cfg, ip: ip, host: '')).toSet().toList();
       note = '${outputs.length} ${s.t('configs')}';
     });
   }
@@ -874,6 +877,77 @@ class _PortCheckState extends State<PortCheckPage> {
             title: Text('$port'),
             trailing: Text(results[port]! >= 0 ? '${s.t('open')} · ${results[port]} ms' : s.t('closed')),
           )),
+      ]),
+    );
+  }
+}
+
+/// Two-hop chain: pick entry + exit from own/sub configs.
+class ChainPage extends StatefulWidget {
+  const ChainPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<ChainPage> createState() => _ChainState();
+}
+
+class _ChainState extends State<ChainPage> {
+  String? entry, exit;
+  bool busy = false;
+
+  List<String> get links {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final l in [...widget.s.personalLinks, for (final v in widget.s.subLinks.values) ...v]) {
+      if (!l.startsWith('json:') && seen.add(l)) out.add(l);
+    }
+    return out;
+  }
+
+  String label(String l) {
+    final r = widget.s.core.parse(l)?.remark ?? '';
+    return r.isEmpty ? l.split('://').first : r;
+  }
+
+  Widget picker(String title, String? value, ValueChanged<String?> onChanged) => DropdownButtonFormField<String>(
+        initialValue: value,
+        isExpanded: true,
+        decoration: InputDecoration(labelText: title, border: const OutlineInputBorder()),
+        items: links.map((l) => DropdownMenuItem(value: l, child: Text(label(l), overflow: TextOverflow.ellipsis))).toList(),
+        onChanged: onChanged,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.s;
+    return Scaffold(
+      appBar: AppBar(title: Text(s.t('chain'))),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Text(s.t('chain_d')),
+        const SizedBox(height: 16),
+        if (links.length < 2)
+          Text(s.t('chain_bad'))
+        else ...[
+          picker(s.t('chain_entry'), entry, (v) => setState(() => entry = v)),
+          const SizedBox(height: 12),
+          const Icon(Icons.arrow_downward),
+          const SizedBox(height: 12),
+          picker(s.t('chain_exit'), exit, (v) => setState(() => exit = v)),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
+            label: Text(s.t('chain_connect')),
+            onPressed: busy || entry == null || exit == null || entry == exit
+                ? null
+                : () async {
+                    setState(() => busy = true);
+                    final ok = await s.connectChain(entry!, exit!);
+                    if (mounted) {
+                      setState(() => busy = false);
+                      if (!ok && context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.t('chain_bad'))));
+                    }
+                  },
+          ),
+        ],
       ]),
     );
   }
