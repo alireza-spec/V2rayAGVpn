@@ -229,7 +229,12 @@ class PsiphonEngine {
   // v46: no manual IDs any more (the setup page no longer asks for
   // them). The secret bootstrap wins, otherwise the built-in public
   // sample bootstrap is used, so Psiphon always has servers to try.
+  String _region = '';
+  bool _regionFallbackTried = false;
+
   Future<void> configure({String egressRegion = '', String upstreamProxy = ''}) async {
+    _region = egressRegion;
+    _regionFallbackTried = false;
     final secret = _secretBootstrap();
     var s = '';
     var c = '';
@@ -268,6 +273,14 @@ class PsiphonEngine {
     if (_autoRetryCount >= 3 || _connectedOnce) return false;
     _autoRetryCount++;
     _wanted = true;
+    // v10.1.15: a saved region with no reachable servers must
+    // not dead-end Psiphon; fall back to all regions once.
+    if (_region.isNotEmpty && !_regionFallbackTried) {
+      _regionFallbackTried = true;
+      log('Psiphon: region $_region failed, retrying with all regions');
+      await configure(egressRegion: '');
+      _regionFallbackTried = true;
+    }
     log('Psiphon: first dial failed, retrying automatically ($_autoRetryCount/3)');
     _set(const PsiphonState(phase: PsiphonPhase.connecting, message: 'Retrying'));
     try {
@@ -359,6 +372,13 @@ class PsiphonEngine {
         // verification that then reports failure over a clean stop.
         if (!_wanted) break;
         _redialAt = null;
+        // v10.1.15: take ports from the connected event itself;
+        // relying on earlier port events could leave verify
+        // probing the fail-closed discard port forever.
+        final sp = j['socksPort'] as int?, hp = j['httpPort'] as int?;
+        if (sp != null || hp != null) {
+          _s = PsiphonState(phase: _s.phase, message: _s.message, socksPort: sp ?? _s.socksPort, httpPort: hp ?? _s.httpPort);
+        }
         if (_s.phase == PsiphonPhase.connected) {
           // Re-dial or re-emit for an already verified session: one
           // light probe to refresh ping/location, never a failure
