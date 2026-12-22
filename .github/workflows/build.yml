@@ -171,17 +171,17 @@ jobs:
           cd dist
           sha256sum V2rayAG-arm64-v8a.apk V2rayAG-armeabi-v7a.apk V2rayAG-universal.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: V2rayAG-arm64-v8a
           path: dist/V2rayAG-arm64-v8a.apk
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: V2rayAG-armeabi-v7a
           path: dist/V2rayAG-armeabi-v7a.apk
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: V2rayAG-universal
           path: dist/V2rayAG-universal.apk
