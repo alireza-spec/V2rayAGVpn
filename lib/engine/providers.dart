@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 /// Providers from the repo secret, not from code.
 ///
@@ -103,14 +104,10 @@ ProviderSource _src(String raw) {
 /// the built-in list now matches it too.)
 final List<ProviderDef> _fallbackProviders = [
   ProviderDef('fast', 'Fast', false, 24, [
-    _src('https://api.jetnox.co/sub/87a4cabf-3290-4d46-8851-79213c1cadff'),
-    _src('https://api.jetnox.co/sub/a09ff82b-984f-4777-a798-ecb7756f9bf1'),
-    _src('https://api.jetnox.co/sub/ccbd45cb-5200-449e-9e0b-005e9573213d'),
-    _src('https://api.jetnox.co/sub/abf26d87-37b8-40c1-9a6e-9ac0f1348795'),
-    _src('https://api.jetnox.co/sub/0481a614-1e7e-42a8-9f18-ca9e084e739a'),
-    _src('https://api.jetnox.co/sub/4293f8a1-dbde-4ce9-a602-a1fc1d52445a'),
-    _src('https://api.jetnox.co/sub/73c6b0a7-83e7-4f89-a7e2-34217f29aff0'),
-    _src('https://api.jetnox.co/sub/3fd10f87-6b74-4a8a-bea7-61014b0cf8ac'),
+    // v10.1.12: all 8 jetnox fallback sources removed on the
+    // user's order after the 2026-12-22 health check found the
+    // host unreachable. Fast now relies on PROVIDER_FAST secret
+    // sources when set; with none, it simply has no configs.
   ]),
   ProviderDef('update', 'Update', false, 6, [
     _src('https://yamyamproxyy.github.io/Yamyamproxy/data/sub.txt'),
@@ -124,12 +121,11 @@ final List<ProviderDef> _fallbackProviders = [
   ]),
   ProviderDef('antifilter', 'Anti-Filter', false, 6, [
     _src('https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt'),
-    _src('https://raw.githubusercontent.com/ZendanTeam/SS44-sub/main/SS44-gold.txt'),
-    _src('https://raw.githubusercontent.com/ZendanTeam/SS44-sub/main/SS44.txt'),
-    _src('https://raw.githubusercontent.com/ZendanTeam/SS44-sub/main/SS44-udp.txt'),
+    // v10.1.12: ZendanTeam SS44 (x3) and Epodonios (x2) sources
+    // removed — all five returned 404 in the 2026-12-22 provider
+    // health check (repos/files gone), so they only cost failed
+    // fetches on every refresh.
     _src('https://raw.githubusercontent.com/Bllare/V2ray-Configs/main/ALL.txt'),
-    _src('https://github.com/Epodonios/v2ray-configs/raw/main/All_Configs_Sub.txt'),
-    _src('https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/vless.txt'),
     _src('https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt'),
     _src('https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/best.txt'),
     _src('https://raw.githubusercontent.com/Alirewa/V2ray-Configs/main/sub1.txt'),
@@ -337,11 +333,67 @@ List<ProviderDef> _applyPerProviderSecrets(List<ProviderDef> base) {
 /// otherwise the built-in fallback below is used (never an empty list).
 final List<ProviderDef> kProviders = _applyPerProviderSecrets(_secretProviders() ?? _fallbackProviders);
 
+/// From the `subscription-userinfo` header. expire 0 / total 0 = unlimited.
+/// v10.1.12: moved here from pool_engine.dart so ProviderBundle can
+/// carry each config's origin subscription; pool_engine re-exports it.
+class SubInfo {
+  final String url;
+  final int upload, download, total, expire;
+  final bool known;
+  const SubInfo({
+    required this.url,
+    this.upload = 0,
+    this.download = 0,
+    this.total = 0,
+    this.expire = 0,
+    this.known = true,
+  });
+
+  factory SubInfo.parse(String url, String? header) {
+    if (header == null || header.trim().isEmpty) {
+      return SubInfo(url: url, known: false);
+    }
+    final m = <String, int>{};
+    for (final part in header.split(';')) {
+      final kv = part.split('=');
+      if (kv.length == 2) {
+        final v = num.tryParse(kv[1].trim());
+        if (v != null) m[kv[0].trim().toLowerCase()] = v.toInt();
+      }
+    }
+    return SubInfo(
+      url: url,
+      upload: m['upload'] ?? 0,
+      download: m['download'] ?? 0,
+      total: m['total'] ?? 0,
+      expire: m['expire'] ?? 0,
+    );
+  }
+
+  int get used => upload + download;
+  int? get remaining => total == 0 ? null : max(0, total - used);
+  bool usableAt(int nowSec) {
+    final margin = total == 0 ? 0 : min(1048576, total ~/ 100);
+    return !(expire != 0 && expire <= nowSec) && !(total != 0 && used >= total - margin);
+  }
+  bool get usable => usableAt(DateTime.now().millisecondsSinceEpoch ~/ 1000);
+  Duration? get timeLeft {
+    if (expire == 0) return null;
+    final s = expire - DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return Duration(seconds: s < 0 ? 0 : s);
+  }
+}
+
 /// A provider's configs, ready for the engine to try, in priority order.
+/// [origin] maps each link to the subscription it came from, so after
+/// connecting the info box can show that sub's live usage (total /
+/// remaining / expiry). Links with no origin (embedded, personal)
+/// simply have no entry.
 class ProviderBundle {
   final String id, name;
   final List<String> links;
-  ProviderBundle(this.id, this.name, this.links);
+  final Map<String, SubInfo> origin;
+  ProviderBundle(this.id, this.name, this.links, [this.origin = const {}]);
 }
 
 typedef BundleFetcher = Future<List<ProviderBundle>> Function();

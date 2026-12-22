@@ -12,62 +12,44 @@ import 'providers.dart';
 import 'tcp_probe.dart';
 import 'vpn_core.dart';
 
-/// From the `subscription-userinfo` header. expire 0 / total 0 = unlimited.
-class SubInfo {
-  final String url;
-  final int upload, download, total, expire;
-  final bool known;
-  const SubInfo({
-    required this.url,
-    this.upload = 0,
-    this.download = 0,
-    this.total = 0,
-    this.expire = 0,
-    this.known = true,
-  });
-
-  factory SubInfo.parse(String url, String? header) {
-    if (header == null || header.trim().isEmpty) {
-      return SubInfo(url: url, known: false);
-    }
-    final m = <String, int>{};
-    for (final part in header.split(';')) {
-      final kv = part.split('=');
-      if (kv.length == 2) {
-        final v = num.tryParse(kv[1].trim());
-        if (v != null) m[kv[0].trim().toLowerCase()] = v.toInt();
-      }
-    }
-    return SubInfo(
-      url: url,
-      upload: m['upload'] ?? 0,
-      download: m['download'] ?? 0,
-      total: m['total'] ?? 0,
-      expire: m['expire'] ?? 0,
-    );
-  }
-
-  int get used => upload + download;
-  int? get remaining => total == 0 ? null : max(0, total - used);
-  bool usableAt(int nowSec) {
-    final margin = total == 0 ? 0 : min(1048576, total ~/ 100);
-    return !(expire != 0 && expire <= nowSec) && !(total != 0 && used >= total - margin);
-  }
-  bool get usable => usableAt(DateTime.now().millisecondsSinceEpoch ~/ 1000);
-  Duration? get timeLeft {
-    if (expire == 0) return null;
-    final s = expire - DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    return Duration(seconds: s < 0 ? 0 : s);
-  }
-}
+// SubInfo moved to providers.dart in v10.1.12 (ProviderBundle
+// carries each config's origin sub); re-exported so existing
+// imports of pool_engine.dart keep working.
+export 'providers.dart' show SubInfo;
 
 class Candidate {
   final String link, remark, config;
   final SubInfo sub;
-  int? delayMs;
+  int? delayMs; // TCP/TLS handshake ms (stage 1, cheap signal only)
+  int? realMs; // v10.1.12: real delay through the tunnel; null = untested, -1 = tested, failed
   String? ipConfig;
   String get cfg => ipConfig ?? config;
   Candidate(this.link, this.remark, this.config, this.sub);
+}
+
+/// v10.1.12: order candidates by REAL delay (through the tunnel),
+/// the way Veloce/v2rayNG pick a server. Handshake time alone is a
+/// weak signal under DPI: a config can open TCP fast and still carry
+/// no traffic, and a working config can fail the handshake probe.
+/// Groups: real-tested OK (fastest first), handshake-reachable but
+/// real-untested, unreached and untested, real-tested failed last.
+List<Candidate> orderByRealDelay(List<Candidate> ranked) {
+  int group(Candidate c) {
+    if ((c.realMs ?? -1) > 0) return 0;
+    if (c.realMs == null && c.delayMs != null) return 1;
+    if (c.realMs == null) return 2;
+    return 3;
+  }
+
+  final out = [...ranked];
+  out.sort((a, b) {
+    final ga = group(a), gb = group(b);
+    if (ga != gb) return ga.compareTo(gb);
+    if (ga == 0) return a.realMs!.compareTo(b.realMs!);
+    if (ga == 1) return a.delayMs!.compareTo(b.delayMs!);
+    return 0;
+  });
+  return out;
 }
 
 /// v10.1.6: structural pre-check for a parsed config JSON. The
@@ -488,10 +470,11 @@ List<String> extractConfigLinks(String body) {
 
 /// Spreads users out: random pick among the few servers near the best
 /// delay measured for THIS user, not always the single best one.
-Candidate chooseFrom(List<Candidate> ranked, Random rng) {
-  final best = ranked.first.delayMs!;
+Candidate chooseFrom(List<Candidate> ranked, Random rng, [int Function(Candidate)? key]) {
+  final k = key ?? (c) => c.delayMs!;
+  final best = k(ranked.first);
   final limit = max(best * 1.25, best + 40.0);
-  final near = ranked.where((c) => c.delayMs! <= limit).take(3).toList();
+  final near = ranked.where((c) => k(c) <= limit).take(3).toList();
   return near[rng.nextInt(near.length)];
 }
 
@@ -542,14 +525,43 @@ class EngineState {
 /// not a JSON object (never break a start on a patch failure).
 /// Literal-IP configs are unaffected by construction: queryStrategy
 /// only guides domain resolution, and they have no domain to resolve.
-String withIpv6Dns(String cfgJson) {
+String withIpv6Dns(String cfgJson) => tuneConfig(cfgJson, ipv6: true);
+
+/// v10.1.12: connection tuning ported from Veloce/Hiddify defaults
+/// (the client the user verified connects well to these same subs):
+/// - Remote DNS over TCP (tcp://8.8.8.8): UDP DNS cannot pass
+///   through VLESS WebSocket servers, which left sites stuck
+///   connecting. 'localhost' (system resolver) stays as fallback
+///   so the proxy server's own hostname still resolves locally,
+///   never through a foreign resolver filtered in Iran.
+/// - QUIC reject (UDP 443 → blackhole): browsers fall back to TCP
+///   instead of hanging on HTTP/3 through the tunnel.
+/// An existing dns section keeps its servers (user JSON configs are
+/// respected); the QUIC rule is added only when a blackhole
+/// outbound exists and no such rule is present. Returns the input
+/// unchanged on any patch failure — never break a start.
+String tuneConfig(String cfgJson, {bool ipv6 = false}) {
   try {
     final m = jsonDecode(cfgJson);
     if (m is! Map<String, dynamic>) return cfgJson;
     final dns = (m['dns'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
-    dns['queryStrategy'] = 'UseIPv6';
-    dns.putIfAbsent('servers', () => ['1.1.1.1']);
+    dns.putIfAbsent('servers', () => ['tcp://8.8.8.8', 'localhost']);
+    if (ipv6) dns['queryStrategy'] = 'UseIPv6';
     m['dns'] = dns;
+    final obs = m['outbounds'];
+    final hasBlock = obs is List && obs.any((o) => o is Map && o['tag'] == 'blackhole');
+    if (hasBlock) {
+      final routing = (m['routing'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      final rules = (routing['rules'] as List?) ?? const [];
+      final hasQuic = rules.any((r) => r is Map && r['outboundTag'] == 'blackhole' && '${r['port']}' == '443');
+      if (!hasQuic) {
+        routing['rules'] = [
+          {'type': 'field', 'network': 'udp', 'port': '443', 'outboundTag': 'blackhole'},
+          ...rules,
+        ];
+      }
+      m['routing'] = routing;
+    }
     return jsonEncode(m);
   } catch (_) {
     return cfgJson;
@@ -598,6 +610,12 @@ class PoolEngine {
   final VpnCore core;
   List<String> poolUrls;
   List<String> directLinks = [];
+  // v10.1.12: origin subscription per direct link (provider bundles
+  // only), so a connected provider config knows which sub it came
+  // from and the info box can show that sub's live usage. Empty on
+  // the personal path, where candidates get their SubInfo from the
+  // fetched subscription itself.
+  Map<String, SubInfo> _linkOrigin = const {};
   List<String> blockedApps = [];
   bool keepOriginal = false, cdnFragment = false, proxyOnly = false, strictVerify = true;
   // v1.0.7: Settings → IPv6 switch (default off). When true, every
@@ -738,6 +756,7 @@ class PoolEngine {
       _bad.clear();
       _cTried = _cStartFail = _cNoTraffic = _cNoProxy = 0;
       _ranked = [];
+      _linkOrigin = const {};
       _cur = null;
       // v10.1.4: a new session must never display the previous
       // session's location: clear the card fields here (disconnect
@@ -799,6 +818,7 @@ class PoolEngine {
     _bundleName = b.name;
     poolUrls = [];
     directLinks = [...b.links];
+    _linkOrigin = b.origin;
     linkFilter = (_) => true;
     keepOriginal = false;
     transform = (l) => l;
@@ -998,11 +1018,20 @@ class PoolEngine {
 
   bool _isPriority(Candidate c) => _isPriorityRemark(c.remark);
 
-  /// Order: configured priority servers first, then the best-ping ones (spread a little
-  /// between near-equals), then every remaining config, so nothing is skipped.
+  /// Order (v10.1.12): best REAL delay first, spread a little
+  /// between near-equals, then handshake-reachable, then every
+  /// remaining config, so nothing is skipped. Priority remarks
+  /// (TR GAMING) no longer jump the queue: they are guaranteed a
+  /// place in the real-delay test set and win only on merit, so
+  /// the most suitable config for this network is chosen, not a
+  /// predetermined one.
   Candidate _next() {
-    final pi = _ranked.indexWhere(_isPriority);
-    if (pi >= 0) return _ranked.removeAt(pi);
+    final real = _ranked.where((c) => (c.realMs ?? -1) > 0).toList();
+    if (real.isNotEmpty) {
+      final c = chooseFrom(real, _rng, (x) => x.realMs!);
+      _ranked.remove(c);
+      return c;
+    }
     final reach = _ranked.where((c) => c.delayMs != null).toList();
     if (reach.isNotEmpty) {
       final c = chooseFrom(reach, _rng);
@@ -1026,6 +1055,10 @@ class PoolEngine {
       _emit();
       _ranked = await _probe(c.where((x) => !_bad.contains(x.link) && !_badInvalid.contains(x.link)).toList());
       if (!_wanted) return;
+      _msg = 'Testing real delay';
+      _emit();
+      _ranked = await _realRank(_ranked);
+      if (!_wanted) return;
     }
     var tries = 0;
     while (_ranked.isNotEmpty && _wanted && (_maxTriesPerBundle == 0 || tries < _maxTriesPerBundle)) {
@@ -1036,24 +1069,30 @@ class PoolEngine {
       _step = 2;
       _msg = 'Connecting ($tries/${tries + _ranked.length})';
       _emit();
-      log('Trying ${c.remark}${c.delayMs == null ? '' : ' (${c.delayMs} ms handshake)'}');
+      log('Trying ${c.remark}${(c.realMs ?? -1) > 0 ? ' (real ${c.realMs} ms)' : (c.delayMs == null ? '' : ' (${c.delayMs} ms handshake)')}');
       String wrap(String x) => cdnFragment ? applyFragment(x, length: fragLen, interval: fragInt) : x;
       final cfgs = [wrap(c.cfg), if (c.ipConfig != null) wrap(c.config)];
-      var cfg = cfgs.first;
-      var started = false;
       // v10.1.6: a core rejection (INVALID_CONFIG) is
       // deterministic for a given config — remember it for the
       // whole app session so no later connect re-grinds it. The
       // attempt loop already breaks on a non-stopping failure,
       // so a rejected config costs at most one start per
       // variant, never a retry spiral.
+      // v10.1.12: each variant is also traffic-proven before the
+      // candidate is given up on. The resolved-IP variant goes
+      // first, but phone DNS can be poisoned: that variant then
+      // starts cleanly and carries nothing, and the old code
+      // marked the whole config bad without ever trying the
+      // hostname config, which resolves inside the core.
       var invalid = false;
+      var everStarted = false;
       for (final x in cfgs) {
+        var started = false;
         for (var a = 0; a < 2 && !started; a++) {
           try {
-            await core.start(c.remark, useIpv6 ? withIpv6Dns(x) : x, blockedApps: blockedApps, proxyOnly: proxyOnly);
-            cfg = x;
+            await core.start(c.remark, tuneConfig(x, ipv6: useIpv6), blockedApps: blockedApps, proxyOnly: proxyOnly);
             started = true;
+            everStarted = true;
           } catch (e) {
             final stopping = proxyOnly ? await _portOpen(10809) : (await Native.vpnActive() == true);
             if ('$e'.contains('INVALID_CONFIG')) invalid = true;
@@ -1062,34 +1101,36 @@ class PoolEngine {
             await _hardStop();
           }
         }
-        if (started) break;
-      }
-      if (!started) {
-        _bad.add(c.link);
-        if (invalid) _badInvalid.add(c.link);
-        _cStartFail++;
-        continue;
-      }
-      if (!_wanted) return;
-      _step = 3;
-      _msg = 'Verifying real traffic';
-      _emit();
-      final p = await _prove(c, cfg);
-      if (!_wanted) return;
-      if (p.ok) {
-        _b0 = await Native.bytes();
-        _bl = _b0;
-        _finish(c, p);
-        return;
+        if (!started) continue;
+        if (!_wanted) return;
+        _step = 3;
+        _msg = 'Verifying real traffic';
+        _emit();
+        final p = await _prove(c, x);
+        if (!_wanted) return;
+        if (p.ok) {
+          _b0 = await Native.bytes();
+          _bl = _b0;
+          _finish(c, p);
+          return;
+        }
+        try {
+          await core.stop();
+        } catch (_) {}
+        _proxyPort = null;
+        _socksPort = null;
+        if (x != cfgs.last) {
+          log('${c.remark}: no traffic via resolved IP, trying the hostname config');
+        }
       }
       _bad.add(c.link);
-      _cNoTraffic++;
-      if (_lastProveNoProxy) _cNoProxy++;
-      try {
-        await core.stop();
-      } catch (_) {}
-      _proxyPort = null;
-      _socksPort = null;
+      if (invalid && !everStarted) _badInvalid.add(c.link);
+      if (everStarted) {
+        _cNoTraffic++;
+        if (_lastProveNoProxy) _cNoProxy++;
+      } else {
+        _cStartFail++;
+      }
     }
     if (!_wanted) return;
     if (_maxTriesPerBundle > 0 && tries >= _maxTriesPerBundle && _bundles != null && _bundleIdx < _bundles!.length - 1) {
@@ -1141,6 +1182,10 @@ class PoolEngine {
     log('CONNECTED via ${c.remark}: ${_loc ?? ''}, ping $_delay ms${_pingOk ? '' : ', traffic NOT measured (strict check is off)'}');
     _startWatch();
     _emit();
+    // v10.1.12: fetch the connected sub's usage right away instead
+    // of waiting for the 20s timer, so the info box shows fresh
+    // real numbers from the first paint (cache can be hours old).
+    unawaited(_refreshSub());
     // v1.0.5: location was decoupled from the verdict above; fill it
     // in the background now that the session is connected.
     if (p.geo == null) _refreshGeoInBackground(c.link);
@@ -1504,7 +1549,7 @@ class PoolEngine {
     try {
       await _hardStop();
       final cfg = cdnFragment ? applyFragment(p.config, length: fragLen, interval: fragInt) : p.config;
-      await core.start(p.remark, useIpv6 ? withIpv6Dns(cfg) : cfg, proxyOnly: true);
+      await core.start(p.remark, tuneConfig(cfg, ipv6: useIpv6), proxyOnly: true);
       _proxyPort = await _findProxy(cfg);
       if (_proxyPort == null) return -1;
       return await measurePing();
@@ -1586,7 +1631,7 @@ class PoolEngine {
           invalidFields++;
           continue;
         }
-        out.add(Candidate(tl, p.remark, p.config, none));
+        out.add(Candidate(tl, p.remark, p.config, _linkOrigin[l] ?? none));
       }
     }
     log('Sources: ${urls.length} subscriptions, ${directLinks.length} direct configs');
@@ -1666,6 +1711,47 @@ class PoolEngine {
     done.sort((a, b) => a.delayMs!.compareTo(b.delayMs!));
     log('Server check: tested $tested, reachable ${done.length}${done.isEmpty ? '' : ', best ${done.first.delayMs} ms'}');
     return [...done, ...cands.where((c) => c.delayMs == null)];
+  }
+
+  /// v10.1.12: real-delay ranking. The core itself fetches the test
+  /// URL through each candidate's tunnel (getServerDelay, the same
+  /// measurement Veloce/v2rayNG show as "real delay"), so ranking
+  /// reflects account validity and actual tunnel speed on THIS
+  /// network, not just TCP/TLS handshake time. Test set: priority
+  /// remarks always (they compete on merit), then best handshake
+  /// reachable, up to 12; if the handshake reached nothing (DPI),
+  /// a shuffled few are real-tested anyway, because a working
+  /// tunnel can fail the handshake probe. Sequential on purpose:
+  /// parallel standalone core instances can collide on local ports
+  /// and report false failures. Early exit once an excellent delay
+  /// is found, and a hard time budget so connecting never stalls.
+  Future<List<Candidate>> _realRank(List<Candidate> ranked) async {
+    if (ranked.isEmpty) return ranked;
+    final testSet = <Candidate>[];
+    for (final c in ranked) {
+      if (_isPriority(c) && !testSet.contains(c)) testSet.add(c);
+    }
+    for (final c in ranked) {
+      if (testSet.length >= 12) break;
+      if (c.delayMs != null && !testSet.contains(c)) testSet.add(c);
+    }
+    if (testSet.isEmpty) testSet.addAll(ranked.take(8));
+    String wrap(String x) => cdnFragment ? applyFragment(x, length: fragLen, interval: fragInt) : x;
+    final sw = Stopwatch()..start();
+    var tested = 0;
+    for (final c in testSet) {
+      if (!_wanted) break;
+      if (tested >= 6 && testSet.any((x) => (x.realMs ?? 99999) <= 300)) break;
+      if (sw.elapsed > const Duration(seconds: 40)) break;
+      final cfg = wrap(c.cfg);
+      c.realMs = await core.delay(tuneConfig(cfg, ipv6: useIpv6), testUrl, const Duration(seconds: 6));
+      tested++;
+      log('Real delay ${c.remark}: ${c.realMs! > 0 ? '${c.realMs} ms' : 'failed'}');
+    }
+    final out = orderByRealDelay(ranked);
+    final ok = out.where((c) => (c.realMs ?? -1) > 0).length;
+    log('Real-delay ranking: $ok of $tested tested configs carried traffic${ok > 0 ? ', best ${out.first.realMs} ms (${out.first.remark})' : ''}');
+    return out;
   }
 
   void _startWatch() {
