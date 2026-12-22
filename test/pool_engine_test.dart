@@ -34,7 +34,7 @@ void main() {
     final patched = jsonDecode(withIpv6Dns('{"outbounds":[]}')) as Map<String, dynamic>;
     expect(patched['dns']['queryStrategy'], 'UseIPv6');
     // v10.1.12: default DNS is TCP remote + localhost fallback.
-    expect(patched['dns']['servers'], ['tcp://8.8.8.8', 'localhost']);
+    expect(patched['dns']['servers'], ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost']);
     final kept = jsonDecode(withIpv6Dns('{"dns":{"servers":["8.8.8.8"]}}')) as Map<String, dynamic>;
     expect(kept['dns']['queryStrategy'], 'UseIPv6');
     expect(kept['dns']['servers'], ['8.8.8.8']);
@@ -70,7 +70,7 @@ void main() {
         '"routing":{"domainStrategy":"AsIs","rules":[]}}';
     final once = tuneConfig(cfg);
     final m = jsonDecode(once) as Map<String, dynamic>;
-    expect(m['dns']['servers'], ['tcp://8.8.8.8', 'localhost']);
+    expect(m['dns']['servers'], ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost']);
     final rules = m['routing']['rules'] as List;
     expect(rules.length, 1);
     expect(rules.first['network'], 'udp');
@@ -89,7 +89,7 @@ void main() {
         '{"tag":"blackhole","protocol":"blackhole"}],'
         '"routing":{"domainStrategy":"AsIs","rules":[]}}';
     final doh = jsonDecode(tuneConfig(cfg, dnsMode: 'doh', blockQuic: false, logLevel: 'debug')) as Map<String, dynamic>;
-    expect(doh['dns']['servers'], ['https://cloudflare-dns.com/dns-query', 'localhost']);
+    expect(doh['dns']['servers'], ['https://1.1.1.1/dns-query', 'tcp://1.1.1.1', 'localhost']);
     expect((doh['routing']['rules'] as List), isEmpty);
     expect(doh['log']['loglevel'], 'debug');
     expect(dnsServersFor('cloudflare').first, 'tcp://1.1.1.1');
