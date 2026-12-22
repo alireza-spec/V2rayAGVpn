@@ -25,7 +25,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.12';
+const kAppVersion = '10.1.13';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -898,6 +898,7 @@ class Store extends ChangeNotifier {
   // again after every restart; cleared only by a successful connect.
   Set<String> trafficFailed = {};
   int themeDefaultsVersion = 1;
+  int pingVerdictVersion = 0;
   final List<String> unlimitedEmbedded = unlimitedEmbeddedLinks();
   int providerDefaultsVersion = 1;
   List<Map<String, dynamic>> speedHistory = [];
@@ -978,7 +979,17 @@ class Store extends ChangeNotifier {
       if (j['pings'] is Map) (j['pings'] as Map).forEach((k, v) => pings['$k'] = (v as num?)?.toInt() ?? -1);
       if (j['pingAt'] is Map) (j['pingAt'] as Map).forEach((k, v) => pingAt['$k'] = (v as num?)?.toInt() ?? 0);
       themeDefaultsVersion = j['themeDefaultsVersion'] ?? 1;
+      pingVerdictVersion = j['pingVerdictVersion'] ?? 0;
       var migrated = false;
+      if (pingVerdictVersion < 1) {
+        // v10.1.13: v10.1.12's parallel delay test produced false
+        // timeout/traffic-failed verdicts on healthy configs.
+        // Drop those marks once; fresh sequential tests re-decide.
+        trafficFailed.clear();
+        pings.removeWhere((k, v) => v < 0);
+        pingVerdictVersion = 1;
+        migrated = true;
+      }
       if (themeDefaultsVersion < 2 && theme == 'forest') {
         // Default theme is graphite now. One-time: an existing install
         // that never chose a theme (still on the old forest default)
@@ -1175,7 +1186,7 @@ class Store extends ChangeNotifier {
   Map<String, dynamic> _storeJson() => {
         'lang': lang, 'theme': theme, 'mode': mode, 'cleanIp': cleanIp, 'frontHost': frontHost,
         'bypass': bypass, 'activeProfile': activeProfile, 'accent': accent,
-        'myLinks': myLinks, 'mySubs': mySubs, 'subNames': subNames, 'profiles': profiles, 'favorites': favorites, 'psiphonAttempts': psiphonAttempts, 'trafficFailed': trafficFailed.toList(), 'themeDefaultsVersion': themeDefaultsVersion, 'speedHistory': speedHistory,
+        'myLinks': myLinks, 'mySubs': mySubs, 'subNames': subNames, 'profiles': profiles, 'favorites': favorites, 'psiphonAttempts': psiphonAttempts, 'trafficFailed': trafficFailed.toList(), 'themeDefaultsVersion': themeDefaultsVersion, 'pingVerdictVersion': pingVerdictVersion, 'speedHistory': speedHistory,
         'session': sessionData, 'psiSession': psiSessionData, 'strict': strict, 'psiCountry': psiCountry, 'psiMode': psiMode, 'psiComboLinks': psiComboLinks, 'psiComboUseApp': psiComboUseApp, 'psiProxyCustom': psiProxyCustom, 'psiProxyIp': psiProxyIp, 'psiProxyPort': psiProxyPort,
         'providerEnabled': providerEnabled, 'providerDefaultsVersion': providerDefaultsVersion, 'providerOrder': providerOrder,
         'providerLastRefresh': providerLastRefresh, 'srcCache': srcCache, 'providersExpanded': providersExpanded, 'connType': connType, 'appMode': appMode, 'appSet': appSet.toList(),
@@ -2463,11 +2474,17 @@ class Store extends ChangeNotifier {
     log('Real test stage: real-delay testing ${ordered.length} configs');
     pingDone = 0;
     var verified = 0, failed = 0;
-    // v10.1.12: stage 2 runs 6 delay tests in parallel (the
-    // plugin's getServerDelay uses a random free port and its
-    // own process per call, so parallel calls cannot collide),
-    // with a cancel flag and throttled UI updates. Sequential
-    // testing made a 237-config sub take up to ~30 minutes.
+    // v10.1.13: stage 2 is SEQUENTIAL. The plugin submits
+    // getServerDelay to a single-thread native executor, so the
+    // old 6 Dart workers only queued natively; Dart's 8s timeout
+    // then abandoned queued jobs and marked healthy configs
+    // timeout/traffic-failed (proven on device 2026-12-22: 5/5
+    // false failures, same config working in another client).
+    // The raw parsed config is tested, without tuneConfig's
+    // injected tunnel DNS: ping must measure the config, not
+    // whether the server passes TCP/53 to 8.8.8.8. A timeout is
+    // unknown (-2): no failure mark, and the test stops there
+    // because the abandoned native job still owns the queue.
     var idx = 0;
     DateTime lastUi2 = DateTime.now();
     Future<void> delayWorker() async {
@@ -2480,18 +2497,28 @@ class Store extends ChangeNotifier {
         if (l.startsWith('json:')) {
           final cfg = decodeJsonLink(l);
           if (cfg != null) {
-            ms = await core.delay(tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), testUrl, const Duration(seconds: 8));
+            ms = await core.delay(cfg, testUrl, const Duration(seconds: 12));
             tested = true;
           }
         } else {
           final p = core.parse(l);
           if (p != null) {
-            final cfg = fragAll ? applyFragment(p.config, length: fragLen, interval: fragInt) : p.config;
-            ms = await core.delay(tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), testUrl, const Duration(seconds: 8));
+            ms = await core.delay(p.config, testUrl, const Duration(seconds: 12));
             tested = true;
           }
         }
         pingAt[l] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        if (tested && ms == -2) {
+          // Unknown, not failed: leave no verdict and stop, the
+          // native delay queue is still busy with this job.
+          pings.remove(l);
+          trafficFailed.remove(l);
+          log('Real test stopped: delay test timed out on ${core.parse(l)?.remark ?? 'a config'}; result unknown, not marked failed');
+          pingDone++;
+          notifyListeners();
+          _pingCancel = true;
+          return;
+        }
         if (!tested) {
           pings[l] = pr;
         } else if (ms > 0) {
@@ -2512,7 +2539,7 @@ class Store extends ChangeNotifier {
       }
     }
 
-    await Future.wait(List.generate(6, (_) => delayWorker()));
+    await delayWorker();
     if (failed > 0 || verified > 0) save();
     testing = false;
     notifyListeners();
@@ -3421,7 +3448,7 @@ class Store extends ChangeNotifier {
     if (p == null) return 'The core could not read this config';
     final r = await probeLink(l);
     final d = await core.delay(p.config, testUrl, const Duration(seconds: 12));
-    final m = 'Handshake: ${r.ms} ms, core delay: $d ms${core.lastError.isEmpty ? '' : ', error: ${core.lastError}'}';
+    final m = 'Handshake: ${r.ms} ms, core delay: ${d == -2 ? 'unknown (timed out)' : '$d ms'}${core.lastError.isEmpty ? '' : ', error: ${core.lastError}'}';
     log(m);
     return m;
   }
