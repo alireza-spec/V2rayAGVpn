@@ -103,6 +103,7 @@ class CdnHit {
   final String ip, cdn, colo;
   int ms, ok = 0, tries = 0;
   double? mbps;
+  int? realMs;
   CdnHit(this.ip, this.cdn, this.colo, this.ms);
   double get score => ok * 200.0 - ms + (mbps ?? 0) * 10;
 }
@@ -138,6 +139,8 @@ Future<CdnHit?> probeCdn(String ip, String sni, {Duration timeout = const Durati
     }
     final head = buf.toString().toLowerCase();
     if (!head.startsWith('http/')) return null;
+    final status = int.tryParse(head.split(' ').elementAtOrNull(1) ?? '') ?? 0;
+    if (status >= 400) return null;
     final cdn = _detectCdn(head);
     if (cdn == null) return null;
     final m = RegExp(r'cf-ray:\s*[0-9a-f]+-(\w+)').firstMatch(head);

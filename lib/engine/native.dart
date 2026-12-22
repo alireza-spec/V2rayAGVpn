@@ -65,6 +65,22 @@ class Native {
     }
   }
 
+  static Future<bool> openBatterySettings() async {
+    try {
+      return await _c.invokeMethod<bool>('openBatterySettings') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> installApk(String path) async {
+    try {
+      return await _c.invokeMethod<bool>('installApk', {'path': path}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> launch(String pkg) async {
     try {
       return await _c.invokeMethod<bool>('launch', {'pkg': pkg}) ?? false;

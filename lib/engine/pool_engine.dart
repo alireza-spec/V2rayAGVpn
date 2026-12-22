@@ -579,7 +579,7 @@ List<String> dnsServersFor(String mode) => switch (mode) {
       _ => ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost'],
     };
 
-String tuneConfig(String cfgJson, {bool ipv6 = false, bool iranDirect = false, String dnsMode = 'auto', bool blockQuic = true, String logLevel = 'warning'}) {
+String tuneConfig(String cfgJson, {bool ipv6 = false, bool iranDirect = false, String dnsMode = 'auto', bool blockQuic = true, String logLevel = 'warning', String echConfig = '', String cipherSuites = ''}) {
   try {
     final m = jsonDecode(cfgJson);
     if (m is! Map<String, dynamic>) return cfgJson;
@@ -603,6 +603,21 @@ String tuneConfig(String cfgJson, {bool ipv6 = false, bool iranDirect = false, S
       }
     }
     final obs = m['outbounds'];
+    // Stage 3: optional ECH config list + TLS cipher suites from
+    // Settings, applied only where the config has TLS settings
+    // and does not already carry its own ECH value.
+    if ((echConfig.isNotEmpty || cipherSuites.isNotEmpty) && obs is List) {
+      for (final o in obs) {
+        if (o is! Map) continue;
+        if (!const {'vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria'}.contains(o['protocol'])) continue;
+        final ss = o['streamSettings'];
+        if (ss is! Map || ss['security'] != 'tls') continue;
+        final tls = ss['tlsSettings'];
+        if (tls is! Map) continue;
+        if (echConfig.isNotEmpty && ((tls['echConfigList'] as String?)?.isEmpty ?? true)) tls['echConfigList'] = echConfig;
+        if (cipherSuites.isNotEmpty && ((tls['cipherSuites'] as String?)?.isEmpty ?? true)) tls['cipherSuites'] = cipherSuites;
+      }
+    }
     final hasBlock = obs is List && obs.any((o) => o is Map && o['tag'] == 'blackhole');
     final hasDirect = obs is List && obs.any((o) => o is Map && o['tag'] == 'direct');
     if ((blockQuic && hasBlock) || (iranDirect && hasDirect)) {
@@ -692,6 +707,7 @@ class PoolEngine {
   bool blockQuic = true;
   bool autoFailover = true;
   String coreLogLevel = 'warning';
+  String echConfig = '', cipherSuites = '';
   // v1.0.7: the local proxy port this engine proved works (found by
   // _findProxy during verification). The Share relay forwards to it;
   // null when no local proxy was proven for this session.
@@ -1171,7 +1187,7 @@ class PoolEngine {
         var started = false;
         for (var a = 0; a < 2 && !started; a++) {
           try {
-            await core.start(c.remark, tuneConfig(x, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), blockedApps: blockedApps, proxyOnly: proxyOnly);
+            await core.start(c.remark, tuneConfig(x, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel, echConfig: echConfig, cipherSuites: cipherSuites), blockedApps: blockedApps, proxyOnly: proxyOnly);
             started = true;
             everStarted = true;
           } catch (e) {
@@ -1636,7 +1652,7 @@ class PoolEngine {
     try {
       await _hardStop();
       final cfg = cdnFragment ? applyFragment(p.config, length: fragLen, interval: fragInt) : p.config;
-      await core.start(p.remark, tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel), proxyOnly: true);
+      await core.start(p.remark, tuneConfig(cfg, ipv6: useIpv6, iranDirect: iranDirect, dnsMode: dnsMode, blockQuic: blockQuic, logLevel: coreLogLevel, echConfig: echConfig, cipherSuites: cipherSuites), proxyOnly: true);
       _proxyPort = await _findProxy(cfg);
       if (_proxyPort == null) return -1;
       return await measurePing();
