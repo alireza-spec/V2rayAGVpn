@@ -1,5 +1,9 @@
 # Changelog
 
+## v10.1.19
+
+- Stage 4 audit fixes: Psiphon watchdog/generation, WARP corrupt-account heal, VMess ech/cs/fm, chat race/scroll, onboarding once. 106 tests.
+
 ## v10.1.18
 
 - Stage 2+3 overhaul combined (v10.1.17 build failed, superseded): chain, QR, flags, glass, search/bulk, speed sort, clean-IP validation, diagnostics, ECH/TLS, battery, in-app update. 104 tests.
