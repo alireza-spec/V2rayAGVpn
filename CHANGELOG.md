@@ -3,7 +3,7 @@
 All notable changes to V2rayAG are recorded here. Release notes for each
 version also live in `docs/releases/`.
 
-## v10.1.15
+## v10.1.16
 
 - Fixed false `timeout` / `Traffic failed` verdicts on healthy configs: real-delay tests now run sequentially (the native delay executor is single-threaded), test the raw config without forced tunnel DNS, and treat timeouts as unknown instead of failure.
 - Cleared false failure marks left by v10.1.12 on first launch.
