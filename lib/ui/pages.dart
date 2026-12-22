@@ -353,7 +353,14 @@ class Shell extends StatelessWidget {
                 ),
               ),
             ),
-            body: AnimatedSwitcher(duration: const Duration(milliseconds: 250), child: KeyedSubtree(key: ValueKey(s.tab), child: pages[s.tab])),
+            body: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 320),
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(position: Tween(begin: const Offset(0, .015), end: Offset.zero).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)), child: child),
+              ),
+              child: KeyedSubtree(key: ValueKey(s.tab), child: pages[s.tab]),
+            ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: s.tab,
               onDestinationSelected: s.go,
