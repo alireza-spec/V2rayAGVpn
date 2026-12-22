@@ -626,7 +626,7 @@ _Action? _actionFor(Store s, String q0) {
       // reporting the country as absent. Only when neither has
       // it does the honest not-found message go out.
       if (code != null && psiCountries.containsKey(code.toUpperCase())) {
-        return _Action(_ActionKind.psiphon, country: code);
+        return _Action(_ActionKind.psiphon, country: code.toUpperCase());
       }
       return _Action(_ActionKind.find, message: s.tLang('ainofound', fa));
     }
@@ -878,6 +878,8 @@ class _AiChatState extends State<AiChatPage> {
   String? replyQuote;
   // Live "connecting" row for a real action-connect: set when the
   // action starts, cleared only when the verdict lands.
+  final _chatScroll = ScrollController();
+  int _lastMsgCount = -1;
   String? actionProgress;
   bool actionProgressFa = false;
   // v10.1.1: the progress row has two phases — "testing servers"
@@ -1063,11 +1065,13 @@ class _AiChatState extends State<AiChatPage> {
   }
 
   void _switchChat(_Chat c) {
+    if (busy || actionProgress != null) return;
     _saveChats();
     setState(() => _applyChat(c.id, c.title, c.msgs));
   }
 
   void _newChat() {
+    if (busy || actionProgress != null) return;
     _saveChats();
     setState(() => _applyChat(
         DateTime.now().millisecondsSinceEpoch.toString(), '', []));
@@ -1195,6 +1199,7 @@ class _AiChatState extends State<AiChatPage> {
   }
 
   Future<void> _deleteChat(String id) async {
+    if (busy || actionProgress != null) return;
     // v10.1.1: delete takes a confirmation, so a stray tap
     // never wipes a conversation.
     if (_scaffoldKey.currentState?.isDrawerOpen == true) {
@@ -1237,7 +1242,7 @@ class _AiChatState extends State<AiChatPage> {
 
   Future<void> _send(String text) async {
     final q = text.trim();
-    if (q.isEmpty || busy) return;
+    if (q.isEmpty || busy || actionProgress != null) return;
     _chatCancelled = false;
     final s = widget.s;
     // The reply language mirrors the language the user wrote in,
@@ -2774,7 +2779,15 @@ class _AiChatState extends State<AiChatPage> {
               ),
             ),
           Expanded(
-            child: ListView.builder(
+            child: Builder(builder: (ctx) {
+              if (msgs.length != _lastMsgCount) {
+                _lastMsgCount = msgs.length;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (_chatScroll.hasClients) _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
+                });
+              }
+              return ListView.builder(
+              controller: _chatScroll,
               padding: const EdgeInsets.all(12),
               itemCount: msgs.length +
                   ((busy || actionProgress != null) ? 1 : 0),
@@ -3029,7 +3042,8 @@ class _AiChatState extends State<AiChatPage> {
                   ),
                 );
               },
-            ),
+            );
+            }),
           ),
           if (attached != null && attached!.isNotEmpty)
             Padding(
@@ -3151,6 +3165,7 @@ class _AiChatState extends State<AiChatPage> {
   }
 
   void _submit() {
+    if (busy || actionProgress != null) return; // keep typed text
     final q = ctl.text;
     ctl.clear();
     _send(q);

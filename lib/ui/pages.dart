@@ -177,6 +177,7 @@ class Shell extends StatelessWidget {
       if (!ctx.mounted) return;
       showDialog<void>(
         context: ctx,
+        barrierDismissible: false,
         builder: (dctx) => AlertDialog(
           icon: const Icon(Icons.rocket_launch_outlined, size: 36),
           title: Text(s.t('welcome')),
@@ -1992,11 +1993,11 @@ class _ServersState extends State<ServersPage> {
                     PopupMenuItem(value: 'ping', child: Text(s.t('sort'))),
                     PopupMenuItem(value: 'speed', child: Text(s.t('sortspeed'))),
                   ],
-                  child: OutlinedButton.icon(
-                    onPressed: null,
+                  child: IgnorePointer(child: OutlinedButton.icon(
+                    onPressed: () {},
                     icon: const Icon(Icons.sort, size: 16),
                     label: Text(s.t('sort'), style: const TextStyle(fontSize: 12)),
-                  ),
+                  )),
                 ),
               ]),
             ),
@@ -2266,7 +2267,7 @@ class _SubsState extends State<SubsPage> {
     final host = s.subNames[u] ?? Uri.tryParse(u)?.host ?? u;
     final used = s.activeSub == u && s.mode == 'personal';
     // v10.1.9: two compact rows instead of a wrapping pile.
-    Widget act(IconData ic, String t, VoidCallback f) => Expanded(
+    Widget act(IconData ic, String t, VoidCallback? f) => Expanded(
           child: OutlinedButton.icon(
             onPressed: f,
             icon: Icon(ic, size: 16),
@@ -2295,7 +2296,7 @@ class _SubsState extends State<SubsPage> {
                 // after Ping all + Sort all), one at a time.
                 act(Icons.play_arrow, s.t('connect'), () => s.connectSubOrdered(u)),
                 gap(),
-                act(Icons.speed, s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('testsub'), s.testing ? () {} : () => s.testSub(u)),
+                act(Icons.speed, s.testing ? '${s.pingDone}/${s.pingTotal}' : s.t('testsub'), s.testing ? null : () => s.testSub(u)),
                 gap(),
                 act(Icons.copy, s.t('copyall'), () => copyText(ctx, s, links.join('\n'))),
                 gap(),
@@ -3383,7 +3384,7 @@ class _SettingsState extends State<SettingsPage> {
             ],
             _fragPreset,
             (v) {
-              if (v != 'custom') _applyFragPreset(v);
+              if (v != 'custom') _applyFragPreset(v); // custom = edit fields below; preset derives from values
             },
             connection: true,
           ),
