@@ -149,6 +149,65 @@ List<WildAttempt> wildPlan({
   return out;
 }
 
+/// The family a forced protocol list belongs to, or null when
+/// the list is empty (bridge default = every protocol) or does
+/// not match one family. A list containing any meek protocol
+/// but not exactly the meek family is the full/default set.
+PsiFamily? psiFamilyForProtocols(List<String> protocols) {
+  if (protocols.isEmpty) return null;
+  for (final f in kPsiFamilies) {
+    if (f.protocols.length == protocols.length &&
+        f.protocols.toSet().containsAll(protocols)) {
+      return f;
+    }
+  }
+  return null;
+}
+
+/// Bounded recovery plan after an established tunnel dies
+/// (typically the VPN layer coming up: Android reports a
+/// network change and tunnel-core tears its tunnels down and
+/// re-dials; phone log 2026-12-22). At most 4 fresh dials,
+/// each different from the last, never an endless loop:
+/// 1. same family + region (affinity server, fastest re-dial),
+/// 2. next family, same region (a transport the network just
+///    killed is not retried unchanged),
+/// 3. direct, all regions (drop a possibly dead egress),
+/// 4. all protocols, all regions (widest net),
+/// then inproxy/meek all-regions only if dedupe left room.
+/// The caller logs every attempt and fails honestly when the
+/// plan is exhausted; success is still real-traffic proof.
+List<WildAttempt> psiRecoveryPlan({
+  required List<String> currentProtocols,
+  required String currentRegion,
+  int maxAttempts = 4,
+}) {
+  final region = currentRegion.trim().toUpperCase();
+  final current =
+      psiFamilyForProtocols(currentProtocols) ?? psiFamilyById('all')!;
+  const nextId = {
+    'direct': 'inproxy',
+    'inproxy': 'meek',
+    'meek': 'all',
+    'all': 'direct',
+  };
+  final candidates = <WildAttempt>[
+    WildAttempt(current, region),
+    WildAttempt(psiFamilyById(nextId[current.id]!)!, region),
+    WildAttempt(psiFamilyById('direct')!, ''),
+    WildAttempt(psiFamilyById('all')!, ''),
+    WildAttempt(psiFamilyById('inproxy')!, ''),
+    WildAttempt(psiFamilyById('meek')!, ''),
+  ];
+  final out = <WildAttempt>[];
+  final seen = <String>{};
+  for (final a in candidates) {
+    if (seen.add(a.key)) out.add(a);
+    if (out.length >= maxAttempts) break;
+  }
+  return out;
+}
+
 /// Outcome of one finished attempt, for the progress list.
 class WildResult {
   const WildResult({

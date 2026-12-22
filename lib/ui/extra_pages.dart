@@ -14,6 +14,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard;
 
 import '../app/store.dart';
 import '../engine/edge_scanner.dart';
@@ -21,6 +22,8 @@ import '../engine/extra_settings.dart';
 import '../engine/ip_scanner.dart';
 import '../engine/psiphon_engine.dart';
 import '../engine/psiphon_wild.dart';
+import '../engine/warp.dart'
+    show WarpOptions, parseWarpReserved, parseWireGuardConfig;
 import 'pages.dart'
     show
         FlagChip,
@@ -836,6 +839,585 @@ class _PsiphonSettingsState extends State<PsiphonSettingsPage> {
                 ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------------
+// WARP Settings (MahsaNG-style): mode toggles, Internal WARP
+// Setup, fragment tuning. Every control writes ExtraSettings
+// and is consumed by the connect path (store _prepare /
+// _connectWarpRounds / chain dialerProxy); scope limits are
+// written on the page in both languages.
+// ------------------------------------------------------------------
+
+class WarpSettingsPage extends StatefulWidget {
+  const WarpSettingsPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<WarpSettingsPage> createState() => _WarpSettingsState();
+}
+
+class _WarpSettingsState extends State<WarpSettingsPage> {
+  Store get s => widget.s;
+  ExtraSettings get x => s.extra;
+  bool _busy = false;
+
+  late final _ip = TextEditingController(text: x.warpIp);
+  late final _port = TextEditingController(text: '${x.warpPort}');
+  late final _pub = TextEditingController(text: x.warpPublicKey);
+  late final _priv = TextEditingController(text: x.warpPrivateKey);
+  late final _psk = TextEditingController(text: x.warpPresharedKey);
+  late final _local = TextEditingController(text: x.warpLocalAddress);
+  late final _reserved = TextEditingController(text: x.warpReserved);
+  late final _mtu = TextEditingController(text: '${x.warpMtu}');
+  late final _keepAlive = TextEditingController(text: '${x.warpKeepAlive}');
+  late final _wnoiseCount = TextEditingController(text: '${x.warpWnoiseCount}');
+  late final _wnoiseDelay = TextEditingController(text: x.warpWnoiseDelay);
+  late final _wpayload = TextEditingController(text: x.warpWpayloadSize);
+  late final _remark = TextEditingController(text: x.warpRemark);
+  late final _fakeHost = TextEditingController(text: x.warpFragFakeHost);
+  late final _fragPackets = TextEditingController(text: x.warpFragPackets);
+  late final _fragLength = TextEditingController(text: x.warpFragLength);
+  late final _fragInterval = TextEditingController(text: x.warpFragInterval);
+  late final _fragBatch = TextEditingController(text: x.warpFragBatch);
+
+  List<TextEditingController> get _ctls => [
+    _ip,
+    _port,
+    _pub,
+    _priv,
+    _psk,
+    _local,
+    _reserved,
+    _mtu,
+    _keepAlive,
+    _wnoiseCount,
+    _wnoiseDelay,
+    _wpayload,
+    _remark,
+    _fakeHost,
+    _fragPackets,
+    _fragLength,
+    _fragInterval,
+    _fragBatch,
+  ];
+
+  @override
+  void dispose() {
+    for (final c in _ctls) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _reloadFields() {
+    _ip.text = x.warpIp;
+    _port.text = '${x.warpPort}';
+    _pub.text = x.warpPublicKey;
+    _priv.text = x.warpPrivateKey;
+    _psk.text = x.warpPresharedKey;
+    _local.text = x.warpLocalAddress;
+    _reserved.text = x.warpReserved;
+    _mtu.text = '${x.warpMtu}';
+    _keepAlive.text = '${x.warpKeepAlive}';
+    _wnoiseCount.text = '${x.warpWnoiseCount}';
+    _wnoiseDelay.text = x.warpWnoiseDelay;
+    _wpayload.text = x.warpWpayloadSize;
+    _remark.text = x.warpRemark;
+    _fakeHost.text = x.warpFragFakeHost;
+    _fragPackets.text = x.warpFragPackets;
+    _fragLength.text = x.warpFragLength;
+    _fragInterval.text = x.warpFragInterval;
+    _fragBatch.text = x.warpFragBatch;
+  }
+
+  /// Reads the form into options, or null with a toast naming
+  /// the broken field. Nothing is saved on a bad form.
+  WarpOptions? _readForm() {
+    String bad(String en, String fa) {
+      toast(context, _tr(s, en, fa));
+      return '';
+    }
+
+    final reserved = parseWarpReserved(_reserved.text);
+    if (reserved == null) {
+      bad(
+        'Reserved must be 3 bytes, like 0,0,0',
+        'Reserved باید ۳ بایت باشد، مثل 0,0,0',
+      );
+      return null;
+    }
+    final port = int.tryParse(_port.text.trim());
+    final mtu = int.tryParse(_mtu.text.trim());
+    final keepAlive = int.tryParse(_keepAlive.text.trim());
+    final wnoiseCount = int.tryParse(_wnoiseCount.text.trim());
+    if (port == null ||
+        mtu == null ||
+        keepAlive == null ||
+        wnoiseCount == null) {
+      bad(
+        'Port, MTU, keep alive and Wnoise count must be numbers',
+        'پورت، MTU، Keep alive و تعداد Wnoise باید عدد باشند',
+      );
+      return null;
+    }
+    final o = x.warpOptions().copyWith(
+      ip: _ip.text.trim(),
+      port: port,
+      publicKey: _pub.text.trim(),
+      privateKey: _priv.text.trim(),
+      presharedKey: _psk.text.trim(),
+      localAddress: _local.text.trim(),
+      reserved: reserved,
+      mtu: mtu,
+      keepAlive: keepAlive,
+      wnoiseCount: wnoiseCount,
+      wnoiseDelay: _wnoiseDelay.text.trim(),
+      wpayloadSize: _wpayload.text.trim(),
+      remark: _remark.text.trim(),
+      fragFakeHost: _fakeHost.text.trim(),
+      fragPackets: _fragPackets.text.trim(),
+      fragLength: _fragLength.text.trim(),
+      fragInterval: _fragInterval.text.trim(),
+      fragBatch: _fragBatch.text.trim(),
+    );
+    // Validate through the same gate the save uses, on a copy.
+    final probe = ExtraSettings()..applyWarpOptions(x.warpOptions());
+    if (!probe.applyWarpOptions(o)) {
+      bad(
+        'A field is out of range (port/MTU/ranges); nothing saved',
+        'یک فیلد خارج از محدوده است (پورت/MTU/بازه‌ها)؛ چیزی ذخیره نشد',
+      );
+      return null;
+    }
+    return o;
+  }
+
+  void _saveForm() {
+    final o = _readForm();
+    if (o == null) return;
+    x.applyWarpOptions(o);
+    s.save();
+    setState(() {});
+    toast(context, _tr(s, 'Saved to internal WARP', 'در WARP داخلی ذخیره شد'));
+  }
+
+  Widget _field(
+    TextEditingController ctl,
+    String en,
+    String fa, {
+    bool number = false,
+    bool obscure = false,
+    String? hint,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: ctl,
+        keyboardType: number ? TextInputType.number : TextInputType.text,
+        obscureText: obscure,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(
+          labelText: _tr(s, en, fa),
+          hintText: hint,
+          border: const OutlineInputBorder(),
+          isDense: true,
+        ),
+      ),
+    );
+  }
+
+  Widget _pair(Widget a, Widget b) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(child: a),
+      const SizedBox(width: 10),
+      Expanded(child: b),
+    ],
+  );
+
+  void _setMode(String mode) {
+    x.warpMode = mode;
+    // WARP only is the Home WARP mode itself, not a label.
+    if (mode == 'only') s.mode = 'warp';
+    s.save();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(s.t('warpsettings'))),
+      body: ListenableBuilder(
+        listenable: s,
+        builder: (ctx, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _section(ctx, s, Icons.cloud_done_outlined, 'WARP mode', 'حالت WARP', [
+              _hint(
+                s,
+                'Before/after chain WARP with the single config you connect (Personal / server list). WARP only is the Home WARP mode: MASQUE + WireGuard endpoint scan.',
+                'قبل/بعد، WARP را با همان یک کانفیگی که وصل می‌کنی زنجیره می‌کند (شخصی / لیست سرور). فقط WARP همان حالت WARP صفحه اصلی است: اسکن نقطه‌های MASQUE و WireGuard.',
+              ),
+              _switch(
+                s,
+                'WARP only',
+                'فقط WARP',
+                x.warpMode == 'only',
+                (v) {
+                  if (v) _setMode('only');
+                },
+                subEn: 'Connect through WARP alone (MASQUE H2/H3 + WireGuard scan).',
+                subFa: 'اتصال فقط از WARP (MASQUE روی H2/H3 + اسکن WireGuard).',
+              ),
+              _switch(
+                s,
+                'WARP before config',
+                'WARP قبل از کانفیگ',
+                x.warpMode == 'before',
+                (v) {
+                  if (v) _setMode('before');
+                },
+                subEn:
+                    'The config dials through WARP; exit is the config server.',
+                subFa: 'کانفیگ از داخل WARP وصل می‌شود؛ خروجی سرور کانفیگ است.',
+              ),
+              _switch(
+                s,
+                'WARP after config',
+                'WARP بعد از کانفیگ',
+                x.warpMode == 'after',
+                (v) {
+                  if (v) _setMode('after');
+                },
+                subEn: 'WARP dials through the config; exit is WARP.',
+                subFa: 'WARP از داخل کانفیگ وصل می‌شود؛ خروجی WARP است.',
+              ),
+              Text(
+                '${s.t('warp')}: ${s.warpAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}'
+                '\nMASQUE: ${s.masqueAccount == null ? s.t('warp_notregistered') : s.t('warp_registered')}'
+                '\n${_tr(s, 'Internal setup', 'تنظیم داخلی')}: '
+                '${x.warpOptions().hasInternal ? _tr(s, 'saved (used first)', 'ذخیره شده (اول استفاده می‌شود)') : _tr(s, 'empty (auto-registered identity is used)', 'خالی (هویت ثبت خودکار استفاده می‌شود)')}',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ]),
+            _section(
+              ctx,
+              s,
+              Icons.key_outlined,
+              'Internal WARP Setup',
+              'تنظیم داخلی WARP',
+              [
+                _hint(
+                  s,
+                  'Saved keys replace the auto-registered WireGuard identity. IP is the clean IP tried first; the endpoint scan still follows as fallback. Keys stay on this phone and are stripped from secret-free backups.',
+                  'کلیدهای ذخیره‌شده جای هویت WireGuard ثبت خودکار را می‌گیرند. IP همان آی‌پی تمیزی است که اول امتحان می‌شود؛ اسکن نقطه‌ها بعدش به‌عنوان جایگزین می‌آید. کلیدها روی همین گوشی می‌مانند و از بکاپ بدون راز حذف می‌شوند.',
+                ),
+                _pair(
+                  _field(
+                    _ip,
+                    'IP (clean IP)',
+                    'IP (آی‌پی تمیز)',
+                    hint: '162.159.192.1',
+                  ),
+                  _field(_port, 'Port', 'پورت', number: true),
+                ),
+                _field(_pub, 'Public key', 'کلید عمومی'),
+                _field(_priv, 'Private key', 'کلید خصوصی', obscure: true),
+                _field(
+                  _psk,
+                  'Preshared key',
+                  'کلید از پیش مشترک',
+                  obscure: true,
+                ),
+                _pair(
+                  _field(
+                    _local,
+                    'Local address',
+                    'آدرس محلی',
+                    hint: '172.16.0.2/32',
+                  ),
+                  _field(_reserved, 'Reserved', 'Reserved', hint: '0,0,0'),
+                ),
+                _pair(
+                  _field(_mtu, 'MTU', 'MTU', number: true),
+                  _field(_keepAlive, 'Keep alive', 'Keep alive', number: true),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButton<String>(
+                        value: x.warpWnoise,
+                        isExpanded: true,
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'quic',
+                            child: Text('Wnoise: quic'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'random',
+                            child: Text('Wnoise: random'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'none',
+                            child: Text('Wnoise: none'),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            x.warpWnoise = v;
+                            s.save();
+                            setState(() {});
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _field(
+                        _wnoiseCount,
+                        'Wnoise count',
+                        'تعداد Wnoise',
+                        number: true,
+                      ),
+                    ),
+                  ],
+                ),
+                _pair(
+                  _field(
+                    _wnoiseDelay,
+                    'Wnoise delay',
+                    'تأخیر Wnoise',
+                    hint: '1-2',
+                  ),
+                  _field(
+                    _wpayload,
+                    'Wpayload size',
+                    'اندازه Wpayload',
+                    hint: '5-10',
+                  ),
+                ),
+                _hint(
+                  s,
+                  'Wnoise sends decoy packets before the WireGuard handshake (finalmask noise). Plain candidates are always tried too, so noise can never strand the connect.',
+                  'Wnoise قبل از هندشیک WireGuard بسته‌های فریب می‌فرستد (نویز finalmask). کاندیداهای ساده هم همیشه امتحان می‌شوند، پس نویز نمی‌تواند اتصال را گیر بیندازد.',
+                ),
+                _field(_remark, 'Remark', 'نام (Remark)'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      icon: const Icon(Icons.add_circle_outline, size: 18),
+                      label: Text(_tr(s, 'Create new', 'ساخت جدید')),
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              setState(() => _busy = true);
+                              final ok = await s.createInternalWarp();
+                              if (mounted && context.mounted) {
+                                setState(() {
+                                  _busy = false;
+                                  if (ok) _reloadFields();
+                                });
+                                toast(
+                                  context,
+                                  ok
+                                      ? _tr(
+                                          s,
+                                          'New internal WARP created',
+                                          'WARP داخلی جدید ساخته شد',
+                                        )
+                                      : s.t('warp_key_failed'),
+                                );
+                              }
+                            },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.clear_all, size: 18),
+                      label: Text(_tr(s, 'Clear', 'پاک کردن')),
+                      onPressed: _busy
+                          ? null
+                          : () {
+                              s.clearInternalWarp();
+                              setState(_reloadFields);
+                            },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.content_paste, size: 18),
+                      label: Text(
+                        _tr(
+                          s,
+                          'Paste WireGuard config',
+                          'چسباندن کانفیگ WireGuard',
+                        ),
+                      ),
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              final data = await Clipboard.getData(
+                                Clipboard.kTextPlain,
+                              );
+                              final parsed = parseWireGuardConfig(
+                                data?.text ?? '',
+                              );
+                              if (!mounted || !context.mounted) return;
+                              if (parsed == null) {
+                                toast(
+                                  context,
+                                  _tr(
+                                    s,
+                                    'Clipboard has no WireGuard config with both keys',
+                                    'کلیپ‌بورد کانفیگ WireGuard با هر دو کلید ندارد',
+                                  ),
+                                );
+                                return;
+                              }
+                              // Keep mode/fragment choices; the paste
+                              // only fills the setup fields.
+                              final merged = parsed.copyWith(
+                                mode: x.warpMode,
+                                fragEnabled: x.warpFragEnabled,
+                                fragMux: x.warpFragMux,
+                                fragFakeHost: x.warpFragFakeHost,
+                                fragPackets: x.warpFragPackets,
+                                fragLength: x.warpFragLength,
+                                fragInterval: x.warpFragInterval,
+                                fragBatch: x.warpFragBatch,
+                              );
+                              x.applyWarpOptions(merged);
+                              s.save();
+                              setState(_reloadFields);
+                              toast(
+                                context,
+                                _tr(
+                                  s,
+                                  'WireGuard config pasted and saved',
+                                  'کانفیگ WireGuard چسبانده و ذخیره شد',
+                                ),
+                              );
+                            },
+                    ),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.save_outlined, size: 18),
+                      label: Text(
+                        _tr(s, 'Save to internal Warp', 'ذخیره در WARP داخلی'),
+                      ),
+                      onPressed: _busy ? null : _saveForm,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            _section(
+              ctx,
+              s,
+              Icons.call_split_outlined,
+              'Fragment tuning',
+              'تنظیم فرگمنت',
+              [
+                _hint(
+                  s,
+                  'Applies to MASQUE H2 and to a chained config\'s TLS outbound (finalmask fragment). WireGuard has no TLS hello to fragment, so it is never faked there. Fake host replaces the SNI; the MASQUE certificate stays pinned by public key.',
+                  'روی MASQUE H2 و خروجی TLS کانفیگ زنجیره‌شده اعمال می‌شود (فرگمنت finalmask). WireGuard هندشیک TLS ندارد که فرگمنت شود، پس آنجا جعل نمی‌شود. Fake host جای SNI را می‌گیرد؛ گواهی MASQUE همچنان با کلید عمومی پین است.',
+                ),
+                _switch(s, 'Fragment', 'فرگمنت', x.warpFragEnabled, (v) {
+                  // Persist the form first so tuning edits are
+                  // not lost when the toggle flips.
+                  final o = _readForm();
+                  if (o != null) x.applyWarpOptions(o);
+                  x.warpFragEnabled = v;
+                  s.save();
+                  setState(() {});
+                }),
+                _switch(
+                  s,
+                  'Mux',
+                  'Mux',
+                  x.warpFragMux,
+                  (v) {
+                    x.warpFragMux = v;
+                    s.save();
+                    setState(() {});
+                  },
+                  subEn: 'Multiplex streams over one connection (MASQUE / chained config).',
+                  subFa:
+                      'چند استریم روی یک اتصال (MASQUE / کانفیگ زنجیره‌شده).',
+                ),
+                _field(
+                  _fakeHost,
+                  'Fake host',
+                  'Fake host',
+                  hint: 'www.cloudflare.com',
+                ),
+                _pair(
+                  _field(_fragPackets, 'Packets', 'Packets', hint: 'tlshello'),
+                  _field(_fragLength, 'Length', 'Length', hint: '10-20'),
+                ),
+                _pair(
+                  _field(_fragInterval, 'Interval', 'Interval', hint: '10-20'),
+                  _field(_fragBatch, 'Batch', 'Batch', hint: '3-6'),
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.save_outlined, size: 18),
+                  label: Text(
+                    _tr(s, 'Save fragment tuning', 'ذخیره تنظیم فرگمنت'),
+                  ),
+                  onPressed: _saveForm,
+                ),
+              ],
+            ),
+            _section(ctx, s, Icons.shield_outlined, 'Identity', 'هویت', [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  s.t('warp_key_h'),
+                  style: TextStyle(color: mutedColor(ctx), fontSize: 12),
+                ),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: Text(s.t('warp_refreshkey')),
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            setState(() => _busy = true);
+                            final ok = await s.refreshWarpIdentity();
+                            if (mounted && context.mounted) {
+                              setState(() => _busy = false);
+                              toast(
+                                context,
+                                s.t(ok ? 'warp_key_done' : 'warp_key_failed'),
+                              );
+                            }
+                          },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: Text(s.t('warp_resetkey')),
+                    onPressed:
+                        _busy ||
+                            (s.warpAccount == null && s.masqueAccount == null)
+                        ? null
+                        : () {
+                            if (s.clearWarpIdentity()) {
+                              toast(context, s.t('warp_key_removed'));
+                              setState(() {});
+                            }
+                          },
+                  ),
+                ],
+              ),
+            ]),
           ],
         ),
       ),

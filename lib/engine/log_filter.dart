@@ -32,8 +32,7 @@ final _inoRe = RegExp(r'\bino=\d+');
 final _logcatPrefixRe = RegExp(r'^\d{2}-\d{2} [\d:.]+ \d+ \d+ [A-Z] ');
 final _wsRunRe = RegExp(r'\s+');
 
-String _stripTime(String line) =>
-    line.replaceFirst(_timePrefixRe, '').trim();
+String _stripTime(String line) => line.replaceFirst(_timePrefixRe, '').trim();
 
 // Single-entry memos: the same line is classified/filtered/keyed
 // several times in a row (engine deduper -> store filter -> store
@@ -73,6 +72,8 @@ bool _isNeutralOverride(String low) {
     'disconnected',
     'disconnect',
     'real-delay ranking:',
+    'real test finished:',
+    'real test stopped:',
     'diagnosis:', // summary of a failure already logged as an error
     'server check:',
     'pool refreshed',
@@ -189,6 +190,18 @@ bool _isNoiseLog(String line) {
   if (low.contains('session_stop') || low.contains('session_start')) {
     return true;
   }
+  // Android runtime chatter in every [sys] dump (phone log
+  // 2026-12-22: ~90 ApkAssets lines for other apps' splits, the
+  // missing profile file, GC collector banner from both the app
+  // and SoLibXrayDaemon). Meaningful daemon/app errors (FATAL,
+  // failed starts) match none of these and stay.
+  if (low.contains('apkassets')) return true;
+  if (low.contains('could not open the profile file')) return true;
+  if (low.contains('collectortype')) return true;
+  if (low.contains('concurrent copying gc') || low.contains('gc freed')) {
+    return true;
+  }
+  if (low.contains('system log unchanged since')) return true;
   // Psiphon diagnostic dumps. The readable "Psiphon regions
   // available: ..." line is kept; the raw JSON duplicate is not.
   if (low.contains('availableegressregions')) return true;
@@ -289,7 +302,9 @@ class LogDeduper {
     final first = _first!.length > 140
         ? '${_first!.substring(0, 140)}…'
         : _first!;
-    return ['$first (repeated $_suppressed more time${_suppressed == 1 ? '' : 's'})'];
+    return [
+      '$first (repeated $_suppressed more time${_suppressed == 1 ? '' : 's'})',
+    ];
   }
 
   /// Emit any pending repeat summary (call on disconnect/failure).

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:v2rayag/engine/pool_engine.dart';
 import 'package:v2rayag/engine/providers.dart';
@@ -14,15 +16,21 @@ void main() {
         LogKind.neutral,
       );
       expect(
-        classifyLog('Real-delay ranking: 0 of 3 tested configs carried traffic, 2 unknown (timed out)'),
+        classifyLog(
+          'Real-delay ranking: 0 of 3 tested configs carried traffic, 2 unknown (timed out)',
+        ),
         LogKind.neutral,
       );
     });
     test('cancelled is neutral', () {
-      expect(classifyLog('Real test cancelled by user (unknown, not failed)'),
-          LogKind.neutral);
-      expect(classifyLog('Wild: stopped by user after 0 attempts'),
-          LogKind.neutral);
+      expect(
+        classifyLog('Real test cancelled by user (unknown, not failed)'),
+        LogKind.neutral,
+      );
+      expect(
+        classifyLog('Wild: stopped by user after 0 attempts'),
+        LogKind.neutral,
+      );
     });
     test('empty optional pool / provider secrets are neutral', () {
       expect(
@@ -33,38 +41,56 @@ void main() {
       );
       expect(classifyLog(poolStatusLog(0)!), LogKind.neutral);
       expect(
-        classifyLog('Provider secrets: none from secrets; 0 built-in, 7 not set'),
+        classifyLog(
+          'Provider secrets: none from secrets; 0 built-in, 7 not set',
+        ),
         LogKind.neutral,
       );
     });
     test('probing verdicts and counters are neutral', () {
       expect(classifyLog('Real delay TR Gaming: failed'), LogKind.neutral);
-      expect(classifyLog('Psiphon recheck failed (1/2, tunnel-dead notice seen)'),
-          LogKind.neutral);
       expect(
-        classifyLog('IPV 4: start rejected; skipping it for the rest of this session'),
+        classifyLog('Psiphon recheck failed (1/2, tunnel-dead notice seen)'),
+        LogKind.neutral,
+      );
+      expect(
+        classifyLog(
+          'IPV 4: start rejected; skipping it for the rest of this session',
+        ),
         LogKind.neutral,
       );
       expect(classifyLog('Core state: CONNECTED'), LogKind.neutral);
       expect(classifyLog('Core state: DISCONNECTED'), LogKind.neutral);
     });
     test('real failures are error', () {
-      expect(classifyLog('Gave up: tried 8 configs and none carried traffic'),
-          LogKind.error);
-      expect(classifyLog('Start failed (IPV 4): the core rejected this config'),
-          LogKind.error);
-      expect(classifyLog('Psiphon failed: tunnel died and did not recover'),
-          LogKind.error);
+      expect(
+        classifyLog('Gave up: tried 8 configs and none carried traffic'),
+        LogKind.error,
+      );
+      expect(
+        classifyLog('Start failed (IPV 4): the core rejected this config'),
+        LogKind.error,
+      );
+      expect(
+        classifyLog('Psiphon failed: tunnel died and did not recover'),
+        LogKind.error,
+      );
       expect(classifyLog('Error: SocketException'), LogKind.error);
       expect(classifyLog('WARP registration failed'), LogKind.error);
     });
     test('proven connections are success', () {
-      expect(classifyLog('CONNECTED via Ireland, ping 1145 ms'),
-          LogKind.success);
-      expect(classifyLog('Psiphon CONNECTED: ping 1053 ms (location follows)'),
-          LogKind.success);
-      expect(classifyLog('Wild CONNECTED: direct via US in 13s'),
-          LogKind.success);
+      expect(
+        classifyLog('CONNECTED via Ireland, ping 1145 ms'),
+        LogKind.success,
+      );
+      expect(
+        classifyLog('Psiphon CONNECTED: ping 1053 ms (location follows)'),
+        LogKind.success,
+      );
+      expect(
+        classifyLog('Wild CONNECTED: direct via US in 13s'),
+        LogKind.success,
+      );
     });
   });
 
@@ -76,10 +102,14 @@ void main() {
         ),
         isTrue,
       );
-      expect(isNoiseLog('[sys] avc: denied { read } for name="somaxconn"'),
-          isTrue);
-      expect(isNoiseLog("[sys] W v2rayag.v2rayag: Unknown chunk type '200'."),
-          isTrue);
+      expect(
+        isNoiseLog('[sys] avc: denied { read } for name="somaxconn"'),
+        isTrue,
+      );
+      expect(
+        isNoiseLog("[sys] W v2rayag.v2rayag: Unknown chunk type '200'."),
+        isTrue,
+      );
       expect(isNoiseLog('[sys] I FlutterVlessRuntime: SESSION_STOP'), isTrue);
     });
     test('psiphon diagnostic dumps are noise, readable lines are not', () {
@@ -97,9 +127,153 @@ void main() {
       // Raw tunnel-death JSON is noise: one readable neutral
       // summary is logged by the engine/store instead.
       expect(
-        isNoiseLog('[psiphon] LocalProxyError: {"message":"no active tunnels"}'),
+        isNoiseLog(
+          '[psiphon] LocalProxyError: {"message":"no active tunnels"}',
+        ),
         isTrue,
       );
+    });
+    test('sys runtime spam is noise, daemon errors are kept', () {
+      const spam = [
+        '[sys] 12-22 17:39:24.787  9473 13464 W v2rayag.v2rayag: ApkAssets: Deleting an ApkAssets object \'<empty> and /data/app/x/base.apk\' with 1 weak references',
+        '[sys] 12-22 17:39:19.295  9473 13461 W v2rayag.v2rayag: Could not open the profile file: /data/misc/profiles/ref/com.v2rayag.v2rayag/primary.prof: No such file or directory',
+        '[sys] 12-22 17:39:14.294  9473  9473 I v2rayag.v2rayag: Using generational CollectorTypeCMC GC.',
+        '[sys] 12-22 17:39:17.713 13867 13867 I SoLibXrayDaemon: Using generational CollectorTypeCMC GC.',
+        '[sys] 12-22 17:39:22.715 13867 13876 W SoLibXrayDaemon: Could not open the profile file: /data/misc/profiles/ref/com.v2rayag.v2rayag/primary.prof: No such file or directory',
+      ];
+      for (final l in spam) {
+        expect(isNoiseLog(l), isTrue, reason: l);
+        expect(classifyLog(l), LogKind.neutral, reason: l);
+      }
+      expect(
+        isNoiseLog('[sys] E SoLibXrayDaemon: FATAL: core exited with code 1'),
+        isFalse,
+      );
+      expect(
+        isNoiseLog('[sys] E AndroidRuntime: FATAL EXCEPTION: main'),
+        isFalse,
+      );
+      final kept = filterSystemLogLines([
+        ...spam.map((l) => l.substring(6)),
+        '12-22 17:40:00.000 13867 13867 E SoLibXrayDaemon: FATAL: core exited',
+      ]);
+      expect(kept, hasLength(1));
+      expect(kept.single, contains('FATAL'));
+    });
+  });
+
+  group('real-delay batch', () {
+    String cfg(String tag) => jsonEncode({
+      'inbounds': [
+        {'tag': 'socks', 'port': 10808, 'protocol': 'socks'},
+      ],
+      'outbounds': [
+        {'tag': tag, 'protocol': 'vless', 'settings': {}},
+        {'tag': 'direct', 'protocol': 'freedom'},
+      ],
+      'routing': {
+        'rules': [
+          {
+            'type': 'field',
+            'domain': ['domain:ir'],
+            'outboundTag': 'direct',
+          },
+        ],
+      },
+      'dns': {
+        'servers': ['tcp://8.8.8.8'],
+      },
+    });
+
+    test('delayTestConfig pins routing/DNS to the proxy, drops inbounds', () {
+      final d =
+          jsonDecode(delayTestConfig(cfg('proxy'))) as Map<String, dynamic>;
+      expect(d.containsKey('inbounds'), isFalse);
+      final rules = (d['routing'] as Map)['rules'] as List;
+      expect(rules, hasLength(1));
+      expect(rules.single['outboundTag'], 'proxy');
+      expect((d['dns'] as Map)['servers'], ['localhost']);
+      // Untagged proxy outbound gets a tag the rule can point at.
+      final d2 = jsonDecode(
+        delayTestConfig(
+          jsonEncode({
+            'outbounds': [
+              {'protocol': 'trojan', 'settings': {}},
+            ],
+          }),
+        ),
+      ) as Map<String, dynamic>;
+      expect((d2['outbounds'] as List).single['tag'], 'proxy');
+      expect(delayTestConfig('not json'), 'not json');
+    });
+
+    test('verdicts: ms ok, -1 failed, -2 timeout, never unknown', () {
+      expect(classifyRealDelay(433), RealDelayVerdict.ok);
+      expect(classifyRealDelay(-1), RealDelayVerdict.failed);
+      expect(classifyRealDelay(-2), RealDelayVerdict.timeout);
+      expect(classifyRealDelay(0), RealDelayVerdict.failed);
+    });
+
+    test('one timeout never aborts: all get verdicts, retry at end', () async {
+      // Phone-log shape: first config blackholes (timeout), the
+      // known-good one behind it must still show its ms.
+      final calls = <String>[];
+      final attempts = <String, int>{};
+      Future<int> measure(String config, String url, Duration t) async {
+        final tag =
+            ((jsonDecode(config) as Map)['outbounds'] as List).first['tag']
+                as String;
+        calls.add(tag);
+        attempts[tag] = (attempts[tag] ?? 0) + 1;
+        return switch (tag) {
+          'gb' => -2, // blackholed: timeout, also on retry
+          'tr' => attempts[tag] == 1 ? -2 : 433, // queued, retry wins
+          'dead' => -1,
+          _ => 250,
+        };
+      }
+
+      final progress = <int>[];
+      final logs = <String>[];
+      final out = await runRealDelayBatch<String>(
+        ['gb', 'tr', 'dead', 'ok'],
+        configOf: cfg,
+        labelOf: (x) => x.toUpperCase(),
+        measure: measure,
+        drainWait: Duration.zero,
+        sleep: (_) async {},
+        onProgress: (done, total) => progress.add(done),
+        log: logs.add,
+      );
+      expect(out.map((r) => r.verdict), [
+        RealDelayVerdict.timeout,
+        RealDelayVerdict.ok,
+        RealDelayVerdict.failed,
+        RealDelayVerdict.ok,
+      ]);
+      expect(out[1].ms, 433);
+      expect(out[1].retried, isTrue);
+      expect(progress, [1, 2, 3, 4]);
+      // Sequential first pass in order, retries after the rest.
+      expect(calls, ['gb', 'tr', 'dead', 'ok', 'gb', 'tr']);
+      expect(logs.last, 'Real test finished: 2 verified, 1 failed, 1 timeout');
+      expect(classifyLog(logs.last), LogKind.neutral);
+    });
+
+    test('cancelled batch: untested are cancelled, not failed', () async {
+      var n = 0;
+      final out = await runRealDelayBatch<String>(
+        ['a', 'b', 'c'],
+        configOf: cfg,
+        labelOf: (x) => x,
+        measure: (a, b, c) async => 100,
+        drainWait: Duration.zero,
+        sleep: (_) async {},
+        cancelled: () => n++ > 0,
+      );
+      expect(out.first.verdict, RealDelayVerdict.ok);
+      expect(out[1].verdict, RealDelayVerdict.cancelled);
+      expect(out[2].verdict, RealDelayVerdict.cancelled);
     });
   });
 
@@ -110,7 +284,10 @@ void main() {
       const b =
           '[psiphon] LocalProxyError: {"message":"no active tunnels","diagnosticID":"xyz","repeats":3}';
       expect(logDedupeKey(a), logDedupeKey(b));
-      expect(logDedupeKey('16:02:00 Trying A'), isNot(logDedupeKey('Trying B')));
+      expect(
+        logDedupeKey('16:02:00 Trying A'),
+        isNot(logDedupeKey('Trying B')),
+      );
     });
     test('deduper emits first, then one summary', () {
       final d = LogDeduper();
@@ -165,7 +342,11 @@ void main() {
     });
 
     test('rejected and already-tried are skipped', () {
-      final ranked = [c('ipv4', hs: 122), c('tunpro', hs: 134), c('ok', hs: 200)];
+      final ranked = [
+        c('ipv4', hs: 122),
+        c('tunpro', hs: 134),
+        c('ok', hs: 200),
+      ];
       final out = selectAttemptCandidates(
         ranked,
         rejected: {'ipv4', 'tunpro'},
@@ -175,18 +356,26 @@ void main() {
     });
 
     test('connected line has no empty-field colon', () {
-      expect(connectedLogLine('Ireland', '', 1145),
-          'CONNECTED via Ireland, ping 1145 ms');
-      expect(connectedLogLine('Ireland', 'Dublin, Ireland', 1145),
-          'CONNECTED via Ireland: Dublin, Ireland, ping 1145 ms');
+      expect(
+        connectedLogLine('Ireland', '', 1145),
+        'CONNECTED via Ireland, ping 1145 ms',
+      );
+      expect(
+        connectedLogLine('Ireland', 'Dublin, Ireland', 1145),
+        'CONNECTED via Ireland: Dublin, Ireland, ping 1145 ms',
+      );
       expect(connectedLogLine('Ireland', null, null), 'CONNECTED via Ireland');
     });
   });
 
   group('psiphon tunnel-dead', () {
     test('notices from the phone log are detected', () {
-      expect(isPsiphonTunnelDeadNotice('Warning: {"message":"tunnel failed: +JW4ta3H"}'),
-          isTrue);
+      expect(
+        isPsiphonTunnelDeadNotice(
+          'Warning: {"message":"tunnel failed: +JW4ta3H"}',
+        ),
+        isTrue,
+      );
       expect(
         isPsiphonTunnelDeadNotice(
           'LocalProxyError: {"message":"psiphon.(*Controller).Dial#1941: no active tunnels"}',
@@ -195,33 +384,50 @@ void main() {
       );
       expect(isPsiphonTunnelDeadNotice('Tunnels: {"count":0}'), isTrue);
       expect(isPsiphonTunnelDeadNotice('Tunnels: {"count":1}'), isFalse);
-      expect(isPsiphonTunnelDeadNotice('Warning: {"message":"IP is bogon"}'),
-          isFalse);
+      expect(
+        isPsiphonTunnelDeadNotice('Warning: {"message":"IP is bogon"}'),
+        isFalse,
+      );
     });
     test('2 fails + dead notice acts; recoveries bounded; then fail', () {
       expect(
         psiphonRecheckAction(
-            consecutiveFails: 1, tunnelDeadNotice: true, recoveriesUsed: 0),
+          consecutiveFails: 1,
+          tunnelDeadNotice: true,
+          recoveriesUsed: 0,
+        ),
         PsiphonRecheckAction.keep,
       );
       expect(
         psiphonRecheckAction(
-            consecutiveFails: 2, tunnelDeadNotice: true, recoveriesUsed: 0),
+          consecutiveFails: 2,
+          tunnelDeadNotice: true,
+          recoveriesUsed: 0,
+        ),
         PsiphonRecheckAction.restartTunnel,
       );
       expect(
         psiphonRecheckAction(
-            consecutiveFails: 2, tunnelDeadNotice: false, recoveriesUsed: 0),
+          consecutiveFails: 2,
+          tunnelDeadNotice: false,
+          recoveriesUsed: 0,
+        ),
         PsiphonRecheckAction.keep,
       );
       expect(
         psiphonRecheckAction(
-            consecutiveFails: 3, tunnelDeadNotice: false, recoveriesUsed: 0),
+          consecutiveFails: 3,
+          tunnelDeadNotice: false,
+          recoveriesUsed: 0,
+        ),
         PsiphonRecheckAction.restartTunnel,
       );
       expect(
         psiphonRecheckAction(
-            consecutiveFails: 2, tunnelDeadNotice: true, recoveriesUsed: 2),
+          consecutiveFails: 2,
+          tunnelDeadNotice: true,
+          recoveriesUsed: 2,
+        ),
         PsiphonRecheckAction.fail,
       );
     });

@@ -73,6 +73,16 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
     // and the platform thread (setup/status); @Volatile so every
     // reader sees the latest value instead of a stale cached one.
     @Volatile private var tunnel: PsiphonTunnel? = null
+    // Exits we caused ourselves by stopping a tunnel to replace
+    // or end it. HostService callbacks do not say which tunnel
+    // instance they came from, and a replaced tunnel's
+    // onExiting lands after the new tunnel is already dialing:
+    // forwarding it made Dart mark the recovery failed and
+    // orphan the new tunnel, and zeroing the ports here
+    // clobbered the new tunnel's state (phone log 2026-12-22:
+    // restart -> "tunnel exited" -> Tunnels count 1 ignored).
+    // Count expected exits and swallow exactly those.
+    private val expectedExits = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var sink: EventChannel.EventSink? = null
     @Volatile private var connected = false
     @Volatile private var sponsorId = ""
@@ -167,10 +177,21 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
                 lifecycle.execute {
                     try {
                         synchronized(seenNotices) { seenNotices.clear() }
+                        if (tunnel != null) expectedExits.incrementAndGet()
                         tunnel?.stop()
                         connected = false
                         tunnel = PsiphonTunnel.newPsiphonTunnel(this)
                         emit("connecting")
+                        // Prove in the phone log which family/region
+                        // this dial is actually forced to (a Wild
+                        // "direct" attempt must show no MEEK here;
+                        // MeekConn warnings after it are tactics /
+                        // server-list fetches, not the tunnel).
+                        val forced = forcedProtocols
+                        emit("log", mapOf("message" to
+                            "Psiphon dial: region=${egressRegion.ifBlank { "all" }} " +
+                            "protocols=${if (forced.isEmpty()) "all" else forced.joinToString(",")} " +
+                            "socks=$configSocksPort http=$configHttpPort"))
                         tunnel!!.startTunneling("")
                         android.os.Handler(android.os.Looper.getMainLooper()).post { result.success(null) }
                     } catch (e: Exception) {
@@ -183,15 +204,22 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
             }
             "stop" -> {
                 lifecycle.execute {
+                    if (tunnel != null) expectedExits.incrementAndGet()
                     try {
                         tunnel?.stop()
                     } catch (e: Exception) {
                         // ignore: stop() is best-effort
                     }
+                    tunnel = null
                     connected = false
                     socksPort = 0
                     httpPort = 0
-                    emit("stopped")
+                    // No "stopped" emit here: Dart's disconnect()
+                    // already set idle/wanted=false, and a queued
+                    // stopped event landing after the next
+                    // connect() would fail that fresh attempt.
+                    // A tunnel exiting on its own still emits
+                    // via onExiting below.
                     android.os.Handler(android.os.Looper.getMainLooper()).post { result.success(null) }
                 }
             }
@@ -374,6 +402,14 @@ class PsiphonBridge(private val context: Context) : PsiphonTunnel.HostService {
     // onExiting the UI stayed "connecting"/"connected" forever
     // with stale ports, and restore trusted a dead tunnel.
     override fun onExiting() {
+        // Swallow exits we caused by replacing/ending a tunnel:
+        // they belong to the old instance and must not zero the
+        // new tunnel's ports or tell Dart the session stopped.
+        while (true) {
+            val n = expectedExits.get()
+            if (n <= 0) break
+            if (expectedExits.compareAndSet(n, n - 1)) return
+        }
         connected = false
         socksPort = 0
         httpPort = 0

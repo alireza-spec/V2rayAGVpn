@@ -5,25 +5,195 @@ import 'package:flutter_vless/flutter_vless.dart';
 
 import 'vpn_core.dart';
 
+/// This app's own package. In Psiphon VPN mode it MUST be in
+/// blockedApps (the plugin turns that into
+/// VpnService.Builder.addDisallowedApplication): Psiphon's
+/// tunnel-core sockets live in this process, so excluding the
+/// package is what keeps its dials on the physical network
+/// instead of looping into the TUN it feeds. Verified against
+/// flutter_vless 1.1.6 / flutter_vless_android 1.1.7 source:
+/// Dart `blockedApps` -> method-channel `blocked_apps` ->
+/// XrayConfig.BLOCKED_APPS -> addDisallowedApplication per entry.
+/// The field name was already correct; the guarantee now lives
+/// here too, so no caller can silently drop the exclusion.
+const kOwnPackage = 'com.v2rayag.v2rayag';
+
+const _endpointProtocols = {
+  'socks',
+  'http',
+  'vless',
+  'vmess',
+  'trojan',
+  'shadowsocks',
+  'hysteria',
+  'wireguard',
+};
+
+bool _isLoopback(Object? a) =>
+    a == '127.0.0.1' || a == '::1' || a == 'localhost';
+
+/// True only for the whole-device Psiphon shape: the single
+/// endpoint outbound is a SOCKS proxy on loopback (Psiphon's
+/// local listener). Combo mode (a V2Ray outbound chained
+/// through Psiphon) has two endpoint outbounds and is NOT
+/// matched, so its DNS/routing semantics stay untouched.
+bool isPsiphonSocksVpnConfig(String config) =>
+    _psiphonSocksOutbound(config) != null;
+
+Map<String, dynamic>? _psiphonSocksOutbound(String config) {
+  try {
+    final j = jsonDecode(config);
+    if (j is! Map) return null;
+    final outbounds = (j['outbounds'] as List? ?? [])
+        .whereType<Map>()
+        .map((o) => o.cast<String, dynamic>())
+        .toList();
+    final endpoints = outbounds
+        .where((o) => _endpointProtocols.contains('${o['protocol']}'))
+        .toList();
+    if (endpoints.length != 1) return null;
+    final o = endpoints.single;
+    if (o['protocol'] != 'socks') return null;
+    final servers = ((o['settings'] as Map?)?['servers'] as List? ?? [])
+        .whereType<Map>()
+        .toList();
+    if (servers.isEmpty || !_isLoopback(servers.first['address'])) {
+      return null;
+    }
+    return o;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// blockedApps for a Psiphon VPN start: caller's list plus this
+/// app's own package, deduplicated, order preserved.
+List<String> psiphonBlockedApps(List<String>? blockedApps) {
+  final out = <String>[];
+  for (final a in [...?blockedApps, kOwnPackage]) {
+    if (a.isNotEmpty && !out.contains(a)) out.add(a);
+  }
+  return out;
+}
+
+/// Hardens the store-built Psiphon SOCKS config before it
+/// reaches the plugin. Returns null when [config] is not the
+/// Psiphon shape (caller then passes it through unchanged).
+///
+/// What was wrong with the raw shape (phone log 2026-12-22):
+/// the catch-all rule sent `tcp,udp` into Psiphon's SOCKS
+/// listener, which carries TCP only — device DNS (UDP 53 to
+/// the VPN's 8.8.8.8/1.1.1.1) and every other UDP flow went
+/// into a SOCKS UDP-associate that tunnel-core rejects, so
+/// they stalled instead of failing fast or resolving. Now:
+/// loopback goes direct first, DNS (tcp+udp 53) goes to a
+/// dns outbound that rewrites to TCP via the Psiphon SOCKS
+/// outbound, remaining UDP is blackholed (fast failure,
+/// browsers fall back to TCP), and only TCP reaches Psiphon.
+/// Caller rules in between (ads/malicious/QUIC blocking) are
+/// preserved. The plugin's proxy DNS policy (set in start)
+/// additionally puts a virtual system-DNS server in the TUN
+/// and relays it over TCP through the same outbound, so
+/// system resolution never depends on raw UDP either.
+String? hardenPsiphonSocksConfig(String config) {
+  final socks = _psiphonSocksOutbound(config);
+  if (socks == null) return null;
+  try {
+    final j = (jsonDecode(config) as Map).cast<String, dynamic>();
+    final outbounds = (j['outbounds'] as List)
+        .whereType<Map>()
+        .map((o) => o.cast<String, dynamic>())
+        .toList();
+    // Stable tags the rules below (and the plugin's DNS proxy
+    // policy) point at.
+    final psi = outbounds.firstWhere((o) => o['protocol'] == 'socks');
+    psi['tag'] = 'psiphon';
+    void ensureOutbound(Map<String, dynamic> o) {
+      if (!outbounds.any((x) => x['tag'] == o['tag'])) outbounds.add(o);
+    }
+
+    ensureOutbound({'protocol': 'blackhole', 'tag': 'blackhole'});
+    ensureOutbound({'protocol': 'freedom', 'tag': 'direct'});
+    ensureOutbound({
+      'protocol': 'dns',
+      'tag': 'psiphon-dns',
+      'settings': {
+        'rewriteNetwork': 'tcp',
+        'rewriteAddress': '1.1.1.1',
+        'rewritePort': 53,
+        'rules': [
+          {'action': 'return', 'qType': '28', 'rCode': 0},
+          {'action': 'direct'},
+        ],
+      },
+      'streamSettings': {
+        'sockopt': {'dialerProxy': 'psiphon'},
+      },
+    });
+    j['outbounds'] = outbounds;
+
+    final routing = ((j['routing'] as Map?) ?? {}).cast<String, dynamic>();
+    final kept = <Map<String, dynamic>>[];
+    for (final r in (routing['rules'] as List? ?? []).whereType<Map>()) {
+      final rule = r.cast<String, dynamic>();
+      final ips = (rule['ip'] as List? ?? []).map((e) => '$e').toList();
+      final isLoopback = ips.any((e) => e.startsWith('127.'));
+      final isCatchAll =
+          rule['outboundTag'] == 'psiphon' &&
+          rule['domain'] == null &&
+          rule['ip'] == null &&
+          rule['port'] == null;
+      if (isLoopback || isCatchAll) continue; // rebuilt below
+      kept.add(rule);
+    }
+    routing['rules'] = [
+      {
+        'type': 'field',
+        'ip': ['127.0.0.0/8', '::1/128'],
+        'outboundTag': 'direct',
+      },
+      {
+        'type': 'field',
+        'port': '53',
+        'network': 'tcp,udp',
+        'outboundTag': 'psiphon-dns',
+      },
+      ...kept,
+      {'type': 'field', 'network': 'udp', 'outboundTag': 'blackhole'},
+      {'type': 'field', 'network': 'tcp', 'outboundTag': 'psiphon'},
+    ];
+    j['routing'] = routing;
+    return jsonEncode(j);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Adapter for the flutter_vless plugin. Method names follow the
 /// flutter_v2ray family of plugins. If your installed version differs,
 /// this is the ONLY file to adjust.
 class FlutterVlessCore implements VpnCore {
   final _ctrl = StreamController<CoreStatus>.broadcast();
-  late final FlutterVless _v = FlutterVless(onStatusChanged: (s) {
-    _ctrl.add(CoreStatus(
-      durationSec: _secs('${s.duration}'),
-      upSpeed: s.uploadSpeed,
-      downSpeed: s.downloadSpeed,
-      upTotal: s.upload,
-      downTotal: s.download,
-      state: '${s.state}',
-    ));
-  });
+  late final FlutterVless _v = FlutterVless(
+    onStatusChanged: (s) {
+      _ctrl.add(
+        CoreStatus(
+          durationSec: _secs('${s.duration}'),
+          upSpeed: s.uploadSpeed,
+          downSpeed: s.downloadSpeed,
+          upTotal: s.upload,
+          downTotal: s.download,
+          state: '${s.state}',
+        ),
+      );
+    },
+  );
 
   static int _secs(String d) {
     final p = d.split(':').map((e) => int.tryParse(e) ?? 0).toList();
-    return p.length == 3 ? p[0] * 3600 + p[1] * 60 + p[2] : (int.tryParse(d) ?? 0);
+    return p.length == 3
+        ? p[0] * 3600 + p[1] * 60 + p[2]
+        : (int.tryParse(d) ?? 0);
   }
 
   String _err = '';
@@ -36,11 +206,11 @@ class FlutterVlessCore implements VpnCore {
 
   @override
   Future<void> init() => _v.initializeVless(
-        notificationIconResourceType: 'drawable',
-        notificationIconResourceName: 'ic_stat_v2rayag',
-        providerBundleIdentifier: '',
-        groupIdentifier: '',
-      );
+    notificationIconResourceType: 'drawable',
+    notificationIconResourceName: 'ic_stat_v2rayag',
+    providerBundleIdentifier: '',
+    groupIdentifier: '',
+  );
 
   @override
   Future<bool> requestPermission() async => await _v.requestPermission();
@@ -49,7 +219,10 @@ class FlutterVlessCore implements VpnCore {
   ParsedConfig? parse(String link) {
     try {
       final u = FlutterVless.parseFromURL(link);
-      return ParsedConfig(u.remark, _injectLinkParams(link, u.getFullConfiguration()));
+      return ParsedConfig(
+        u.remark,
+        _injectLinkParams(link, u.getFullConfiguration()),
+      );
     } catch (_) {
       return null;
     }
@@ -61,7 +234,9 @@ class FlutterVlessCore implements VpnCore {
   String _injectLinkParams(String link, String cfg) {
     try {
       var q = <String, String>{};
-      try { q = Uri.parse(link).queryParameters; } catch (_) {}
+      try {
+        q = Uri.parse(link).queryParameters;
+      } catch (_) {}
       // VMess links are base64 JSON with no query string: ech/cs/fm
       // live inside the JSON and were silently dropped before.
       if (link.startsWith('vmess://')) {
@@ -70,9 +245,17 @@ class FlutterVlessCore implements VpnCore {
           b = b.padRight((b.length + 3) ~/ 4 * 4, '=');
           final j = jsonDecode(utf8.decode(base64.decode(b)));
           if (j is Map) {
-            for (final k in ['ech','echConfigList','cs','cipherSuites','fm','finalmask']) {
+            for (final k in [
+              'ech',
+              'echConfigList',
+              'cs',
+              'cipherSuites',
+              'fm',
+              'finalmask',
+            ]) {
               final v = j[k];
-              if (v != null && '$v'.isNotEmpty) q[k] = v is String ? v : jsonEncode(v);
+              if (v != null && '$v'.isNotEmpty)
+                q[k] = v is String ? v : jsonEncode(v);
             }
           }
         } catch (_) {}
@@ -85,13 +268,18 @@ class FlutterVlessCore implements VpnCore {
       for (final o in (j['outbounds'] as List? ?? [])) {
         if (o is! Map) continue;
         final proto = '${o['protocol']}';
-        if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns') continue;
+        if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns')
+          continue;
         final ss = (o['streamSettings'] as Map?)?.cast<String, dynamic>();
         if (ss == null) continue;
         if (ss['security'] == 'tls') {
-          final tls = (ss['tlsSettings'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
-          if (ech != null && ech.isNotEmpty && tls['echConfigList'] == null) tls['echConfigList'] = ech;
-          if (cs != null && cs.isNotEmpty && tls['cipherSuites'] == null) tls['cipherSuites'] = cs;
+          final tls =
+              (ss['tlsSettings'] as Map?)?.cast<String, dynamic>() ??
+              <String, dynamic>{};
+          if (ech != null && ech.isNotEmpty && tls['echConfigList'] == null)
+            tls['echConfigList'] = ech;
+          if (cs != null && cs.isNotEmpty && tls['cipherSuites'] == null)
+            tls['cipherSuites'] = cs;
           ss['tlsSettings'] = tls;
         }
         if (fm != null && fm.isNotEmpty && ss['finalmask'] == null) {
@@ -146,11 +334,38 @@ class FlutterVlessCore implements VpnCore {
   }
 
   @override
-  Future<void> start(String remark, String config, {List<String>? blockedApps, bool proxyOnly = false}) async {
+  Future<void> start(
+    String remark,
+    String config, {
+    List<String>? blockedApps,
+    bool proxyOnly = false,
+  }) async {
+    // Whole-device Psiphon (SOCKS outbound to Psiphon's local
+    // listener, VPN mode): harden routing/DNS, guarantee the
+    // own-package exclusion, and use the plugin's proxy DNS
+    // policy so the TUN's system DNS is relayed over TCP
+    // through Psiphon instead of raw UDP into a TCP-only
+    // SOCKS listener. Every other config (normal V2Ray, combo
+    // chained through Psiphon, proxy-only) is unchanged.
+    final hardened = proxyOnly ? null : hardenPsiphonSocksConfig(config);
+    if (hardened != null) {
+      await _v.startVless(
+        remark: remark,
+        config: hardened,
+        blockedApps: psiphonBlockedApps(blockedApps),
+        proxyOnly: false,
+        androidDnsPolicy: AndroidDnsPolicy.proxy,
+        androidDnsProxyOutboundTag: 'psiphon',
+        notificationDisconnectButtonName: 'Disconnect',
+      );
+      return;
+    }
     await _v.startVless(
       remark: remark,
       config: config,
-      blockedApps: (blockedApps == null || blockedApps.isEmpty) ? null : blockedApps,
+      blockedApps: (blockedApps == null || blockedApps.isEmpty)
+          ? null
+          : blockedApps,
       proxyOnly: proxyOnly,
       notificationDisconnectButtonName: 'Disconnect',
     );

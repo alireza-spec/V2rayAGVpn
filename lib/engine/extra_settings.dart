@@ -21,6 +21,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'fronting.dart';
+import 'warp.dart' show WarpOptions, parseWarpReserved, validWarpRange;
 import 'psiphon_wild.dart';
 
 /// All advanced settings in one persisted map, so store load/save
@@ -47,6 +48,99 @@ class ExtraSettings {
   bool noSni = false;
   String sniName = '';
   String tlsProfile = 'chrome'; // uTLS fingerprint name or '' (none)
+
+  // WARP (Internal WARP Setup + fragment tuning, MahsaNG-style).
+  // warpMode: only|before|after. Internal keys are secrets: the
+  // backup scrubber strips warpPrivateKey/warpPresharedKey by name.
+  String warpMode = 'only';
+  String warpIp = '';
+  int warpPort = 2408;
+  String warpPublicKey = '';
+  String warpPrivateKey = '';
+  String warpPresharedKey = '';
+  String warpLocalAddress = '172.16.0.2/32';
+  String warpReserved = '0,0,0';
+  int warpMtu = 1280;
+  int warpKeepAlive = 5;
+  String warpWnoise = 'quic'; // none|quic|random
+  int warpWnoiseCount = 15;
+  String warpWnoiseDelay = '1-2';
+  String warpWpayloadSize = '5-10';
+  String warpRemark = '';
+  bool warpFragEnabled = false;
+  bool warpFragMux = false;
+  String warpFragFakeHost = '';
+  String warpFragPackets = 'tlshello';
+  String warpFragLength = '10-20';
+  String warpFragInterval = '10-20';
+  String warpFragBatch = '3-6';
+
+  /// The persisted WARP fields as the engine's options object.
+  WarpOptions warpOptions() => WarpOptions(
+    mode: warpMode,
+    ip: warpIp,
+    port: warpPort,
+    publicKey: warpPublicKey,
+    privateKey: warpPrivateKey,
+    presharedKey: warpPresharedKey,
+    localAddress: warpLocalAddress,
+    reserved: parseWarpReserved(warpReserved) ?? const [0, 0, 0],
+    mtu: warpMtu,
+    keepAlive: warpKeepAlive,
+    wnoise: warpWnoise,
+    wnoiseCount: warpWnoiseCount,
+    wnoiseDelay: warpWnoiseDelay,
+    wpayloadSize: warpWpayloadSize,
+    remark: warpRemark,
+    fragEnabled: warpFragEnabled,
+    fragMux: warpFragMux,
+    fragFakeHost: warpFragFakeHost,
+    fragPackets: warpFragPackets,
+    fragLength: warpFragLength,
+    fragInterval: warpFragInterval,
+    fragBatch: warpFragBatch,
+  );
+
+  /// Saves a WARP setup form (mode/fragment fields preserved
+  /// unless the form carries them). Returns false and changes
+  /// nothing when a field cannot produce a working outbound.
+  bool applyWarpOptions(WarpOptions o) {
+    if (o.port < 1 || o.port > 65535) return false;
+    if (o.mtu < 576 || o.mtu > 1500) return false;
+    if (o.keepAlive < 0 || o.keepAlive > 120) return false;
+    if (!validWarpRange(o.wnoiseDelay, max: 1000)) return false;
+    if (!validWarpRange(o.wpayloadSize, max: 1400)) return false;
+    if (!validWarpRange(o.fragLength, max: 1400)) return false;
+    if (!validWarpRange(o.fragInterval, max: 1000)) return false;
+    if (!validWarpRange(o.fragBatch, max: 64)) return false;
+    warpMode = o.mode;
+    warpIp = o.ip.trim();
+    warpPort = o.port;
+    warpPublicKey = o.publicKey.trim();
+    warpPrivateKey = o.privateKey.trim();
+    warpPresharedKey = o.presharedKey.trim();
+    warpLocalAddress = o.localAddress.trim().isEmpty
+        ? '172.16.0.2/32'
+        : o.localAddress.trim();
+    warpReserved = o.reserved.join(',');
+    warpMtu = o.mtu;
+    warpKeepAlive = o.keepAlive;
+    warpWnoise = o.wnoise;
+    warpWnoiseCount = o.wnoiseCount.clamp(0, 64);
+    warpWnoiseDelay = o.wnoiseDelay.trim();
+    warpWpayloadSize = o.wpayloadSize.trim();
+    warpRemark = o.remark.trim();
+    warpFragEnabled = o.fragEnabled;
+    warpFragMux = o.fragMux;
+    warpFragFakeHost = o.fragFakeHost.trim();
+    warpFragPackets = o.fragPackets.trim().isEmpty
+        ? 'tlshello'
+        : o.fragPackets.trim();
+    warpFragLength = o.fragLength.trim();
+    warpFragInterval = o.fragInterval.trim();
+    warpFragBatch = o.fragBatch.trim();
+    return true;
+  }
 
   // Routing / DNS / geo.
   // Live traffic (speed + session total) in an ongoing
@@ -102,6 +196,28 @@ class ExtraSettings {
     'noSni': noSni,
     'sniName': sniName,
     'tlsProfile': tlsProfile,
+    'warpMode': warpMode,
+    'warpIp': warpIp,
+    'warpPort': warpPort,
+    'warpPublicKey': warpPublicKey,
+    'warpPrivateKey': warpPrivateKey,
+    'warpPresharedKey': warpPresharedKey,
+    'warpLocalAddress': warpLocalAddress,
+    'warpReserved': warpReserved,
+    'warpMtu': warpMtu,
+    'warpKeepAlive': warpKeepAlive,
+    'warpWnoise': warpWnoise,
+    'warpWnoiseCount': warpWnoiseCount,
+    'warpWnoiseDelay': warpWnoiseDelay,
+    'warpWpayloadSize': warpWpayloadSize,
+    'warpRemark': warpRemark,
+    'warpFragEnabled': warpFragEnabled,
+    'warpFragMux': warpFragMux,
+    'warpFragFakeHost': warpFragFakeHost,
+    'warpFragPackets': warpFragPackets,
+    'warpFragLength': warpFragLength,
+    'warpFragInterval': warpFragInterval,
+    'warpFragBatch': warpFragBatch,
     'notifTraffic': notifTraffic,
     'blockAds': blockAds,
     'blockMalicious': blockMalicious,
@@ -154,6 +270,50 @@ class ExtraSettings {
     s.sniName = str('sniName', '').trim();
     s.tlsProfile = str('tlsProfile', 'chrome');
     if (!kTlsProfiles.contains(s.tlsProfile)) s.tlsProfile = 'chrome';
+    s.warpMode = str('warpMode', 'only');
+    if (!const {'only', 'before', 'after'}.contains(s.warpMode)) {
+      s.warpMode = 'only';
+    }
+    s.warpIp = str('warpIp', '').trim();
+    s.warpPort = integer('warpPort', 2408).clamp(1, 65535);
+    s.warpPublicKey = str('warpPublicKey', '').trim();
+    s.warpPrivateKey = str('warpPrivateKey', '').trim();
+    s.warpPresharedKey = str('warpPresharedKey', '').trim();
+    s.warpLocalAddress = str('warpLocalAddress', '172.16.0.2/32').trim();
+    if (s.warpLocalAddress.isEmpty) s.warpLocalAddress = '172.16.0.2/32';
+    s.warpReserved = str('warpReserved', '0,0,0').trim();
+    if (parseWarpReserved(s.warpReserved) == null) s.warpReserved = '0,0,0';
+    s.warpMtu = integer('warpMtu', 1280).clamp(576, 1500);
+    s.warpKeepAlive = integer('warpKeepAlive', 5).clamp(0, 120);
+    s.warpWnoise = str('warpWnoise', 'quic');
+    if (!const {'none', 'quic', 'random'}.contains(s.warpWnoise)) {
+      s.warpWnoise = 'quic';
+    }
+    s.warpWnoiseCount = integer('warpWnoiseCount', 15).clamp(0, 64);
+    s.warpWnoiseDelay = str('warpWnoiseDelay', '1-2').trim();
+    if (!validWarpRange(s.warpWnoiseDelay, max: 1000)) {
+      s.warpWnoiseDelay = '1-2';
+    }
+    s.warpWpayloadSize = str('warpWpayloadSize', '5-10').trim();
+    if (!validWarpRange(s.warpWpayloadSize, max: 1400)) {
+      s.warpWpayloadSize = '5-10';
+    }
+    s.warpRemark = str('warpRemark', '').trim();
+    s.warpFragEnabled = boolean('warpFragEnabled', false);
+    s.warpFragMux = boolean('warpFragMux', false);
+    s.warpFragFakeHost = str('warpFragFakeHost', '').trim();
+    s.warpFragPackets = str('warpFragPackets', 'tlshello').trim();
+    if (s.warpFragPackets.isEmpty) s.warpFragPackets = 'tlshello';
+    s.warpFragLength = str('warpFragLength', '10-20').trim();
+    if (!validWarpRange(s.warpFragLength, max: 1400)) {
+      s.warpFragLength = '10-20';
+    }
+    s.warpFragInterval = str('warpFragInterval', '10-20').trim();
+    if (!validWarpRange(s.warpFragInterval, max: 1000)) {
+      s.warpFragInterval = '10-20';
+    }
+    s.warpFragBatch = str('warpFragBatch', '3-6').trim();
+    if (!validWarpRange(s.warpFragBatch, max: 64)) s.warpFragBatch = '3-6';
     s.notifTraffic = boolean('notifTraffic', true);
     s.blockAds = boolean('blockAds', false);
     s.blockMalicious = boolean('blockMalicious', false);

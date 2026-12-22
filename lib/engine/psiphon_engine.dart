@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'log_filter.dart';
 import 'native.dart';
+import 'psiphon_wild.dart';
 
 /// Countries the app offers for Psiphon (dropdown in the UI,
 /// and the chat's fallback when no provider has the requested
@@ -195,16 +196,33 @@ bool isPsiphonTunnelDeadNotice(String msg) {
 
 enum PsiphonRecheckAction { keep, restartTunnel, fail }
 
+/// Seconds tunnel-core gets to re-establish on its own after a
+/// network change (the VPN layer coming up IS one: Android
+/// reports a new default network, tunnel-core tears its
+/// tunnels down and re-dials, even though this app's package
+/// is excluded from the TUN). A fresh dial on the user's
+/// network took 13-57s in the 2026-12-22 phone log, so the old
+/// verdict — dead after 2 failed probes ~8s in — restarted a
+/// tunnel that was still legitimately re-dialing, and the
+/// restart then raced the old tunnel's exit event. Probes
+/// keep running during the grace; traffic returning ends it.
+const kPsiphonRedialGraceSeconds = 15;
+
 /// Recheck verdict, pure for tests: a tunnel-dead notice plus 2
-/// consecutive failed traffic rechecks acts at once (restart the
-/// tunnel, bounded); without a notice, 3 fails act. Never stay
-/// fake-CONNECTED, never restart forever.
+/// consecutive failed traffic rechecks acts (restart the
+/// tunnel, bounded) once the re-dial grace has passed; without
+/// a notice, 3 fails act. Never stay fake-CONNECTED, never
+/// restart forever.
 PsiphonRecheckAction psiphonRecheckAction({
   required int consecutiveFails,
   required bool tunnelDeadNotice,
   required int recoveriesUsed,
   int maxRecoveries = 2,
+  int redialAgeSeconds = 1 << 30,
 }) {
+  if (tunnelDeadNotice && redialAgeSeconds < kPsiphonRedialGraceSeconds) {
+    return PsiphonRecheckAction.keep;
+  }
   final threshold = tunnelDeadNotice ? 2 : 3;
   if (consecutiveFails < threshold) return PsiphonRecheckAction.keep;
   return recoveriesUsed < maxRecoveries
@@ -282,6 +300,17 @@ class PsiphonEngine {
   bool _tunnelDead = false;
   int _recoveries = 0;
   bool _recovering = false;
+  // Bounded recovery after an established tunnel dies: a plan
+  // of fresh dials (psiRecoveryPlan, max 4, each a different
+  // family/region), driven until real traffic passes again or
+  // the plan is exhausted and the session fails honestly.
+  // _inRecovery spans the whole plan; _recovering only guards
+  // one attempt's start against re-entry.
+  bool _inRecovery = false;
+  List<WildAttempt> _recoveryPlan = const [];
+  Timer? _recoveryTimer;
+  DateTime? _lastRecoveryStartAt;
+  String _lastUpstreamProxy = '';
   bool _rechecking = false;
   Timer? _fastTimer;
   String _lastRegions = '';
@@ -309,6 +338,9 @@ class PsiphonEngine {
     if (s.phase == PsiphonPhase.connecting && _wanted) {
       _watchdog ??= Timer(const Duration(seconds: 180), () async {
         _watchdog = null;
+        // A recovery plan (up to 4 dials) can legitimately run
+        // past 180s; its per-attempt timer governs, not this.
+        if (_inRecovery) return;
         if (!_wanted || _s.phase != PsiphonPhase.connecting) return;
         _emitLog('Psiphon: connecting watchdog fired, treating as failure');
         if (!await _autoRetry()) {
@@ -370,6 +402,7 @@ class PsiphonEngine {
     DateTime? connectedAt,
   }) {
     _wanted = true;
+    _clearRecovery();
     _redialAt = null;
     _set(
       PsiphonState(
@@ -428,6 +461,7 @@ class PsiphonEngine {
     int? httpPort,
   }) async {
     if (protocols != null) _lastProtocols = protocols;
+    _lastUpstreamProxy = upstreamProxy;
     if (socksPort != null && socksPort >= 1024 && socksPort <= 65535) {
       _lastSocksPort = socksPort;
     }
@@ -547,6 +581,7 @@ class PsiphonEngine {
     _connectedOnce = false;
     _tunnelDead = false;
     _recoveries = 0;
+    _clearRecovery();
     _recheckFails = 0;
     init();
     if (!await isConfigured()) {
@@ -589,6 +624,7 @@ class PsiphonEngine {
     _wanted = false;
     _flushLog();
     _fastTimer?.cancel();
+    _clearRecovery();
     _tunnelDead = false;
     _watchdog?.cancel();
     _watchdog = null;
@@ -674,15 +710,30 @@ class PsiphonEngine {
           // verdict from this path, and the timer is preserved.
           _verify(light: true);
         } else {
-          _emitLog('Psiphon: tunnel-core reports connected, verifying real traffic');
+          _emitLog(
+            'Psiphon: tunnel-core reports connected, verifying real traffic',
+          );
           _verify();
         }
         break;
       case 'failed':
         final wasWanted = _wanted;
+        if (!wasWanted) break; // late failure after manual disconnect: ignore
+        if (_isStaleExit()) {
+          // Exit/failure of the tunnel a recovery restart just
+          // replaced, arriving after the new dial started. The
+          // bridge suppresses these too; belt and braces, since
+          // acting on one used to mark the recovery failed and
+          // orphan the new tunnel (phone log 2026-12-22).
+          _emitLog('Psiphon: ignoring stale exit from replaced tunnel');
+          break;
+        }
         _redialAt = null;
         _emitLog('Psiphon failed: ${j['error']}');
-        if (!wasWanted) break; // late failure after manual disconnect: ignore
+        if (_inRecovery) {
+          _recoverDeadTunnel('tunnel failed during recovery');
+          break;
+        }
         _watchdog?.cancel();
         _watchdog = null;
         // Fire-and-forget by design: _onEvent is synchronous, and
@@ -701,8 +752,17 @@ class PsiphonEngine {
         });
         break;
       case 'stopped':
+        if (_wanted && _isStaleExit()) {
+          _emitLog('Psiphon: ignoring stale exit from replaced tunnel');
+          break;
+        }
         _tick?.cancel();
         _redialAt = null;
+        if (_wanted && _inRecovery) {
+          _emitLog('Psiphon: tunnel exited during recovery, next attempt');
+          _recoverDeadTunnel('tunnel exited during recovery');
+          break;
+        }
         if (_wanted) {
           // tunnel-core exited on its own; honest state, not a silent
           // "still connected". v1.0.6: a first-dial exit also spends
@@ -803,7 +863,21 @@ class PsiphonEngine {
             !msg.contains('stopped') &&
             !msg.contains('peak concurrent'))
           break;
-        _emitLog('[psiphon] $msg');
+        // MeekConn warnings during a forced non-meek family
+        // (e.g. Wild "direct") are tunnel-core's untunneled
+        // tactics / server-list fetches, which use a meek
+        // round-tripper regardless of LimitTunnelProtocols —
+        // not a meek tunnel sneaking past the family. Say so,
+        // or the log reads as if the family was ignored.
+        if (msg.contains('MeekConn') &&
+            _lastProtocols.isNotEmpty &&
+            !_lastProtocols.any((p) => p.contains('MEEK'))) {
+          _emitLog(
+            '[psiphon] $msg (meek tactics/server-list fetch, not the forced tunnel family)',
+          );
+        } else {
+          _emitLog('[psiphon] $msg');
+        }
         break;
     }
   }
@@ -837,6 +911,7 @@ class PsiphonEngine {
         if (ping > 0) {
           _tunnelDead = false;
           _recoveries = 0;
+          _clearRecovery();
           _recheckFails = 0;
           _set(
             _s.copyWith(
@@ -873,6 +948,7 @@ class PsiphonEngine {
           );
           _tunnelDead = false;
           _recoveries = 0;
+          _clearRecovery();
           _recheckFails = 0;
           _emitLog('Psiphon CONNECTED: ping $ping ms (location follows)');
           // The VPN layer is applied right after this and its
@@ -897,6 +973,10 @@ class PsiphonEngine {
       _emitLog(
         'Psiphon: tunnel-core connected but no traffic passed through its local proxy',
       );
+      if (_inRecovery) {
+        await _recoverDeadTunnel('recovery attempt carried no traffic');
+        return;
+      }
       if (await _autoRetry()) return;
       _set(
         _s.copyWith(
@@ -1019,16 +1099,54 @@ class PsiphonEngine {
     _fastTimer = Timer(d, () => _recheck());
   }
 
-  /// Bounded tunnel restart after proven death. The bridge stops
-  /// and restarts tunnel-core on the same fixed local ports, so a
-  /// VPN layer pointing at the SOCKS port survives. The app's own
-  /// package is excluded from that VPN layer by the store
-  /// (blockedApps), so the re-dial goes direct, not in a loop.
-  /// Exhausted recoveries fail honestly instead of fake CONNECTED.
+  void _clearRecovery() {
+    _inRecovery = false;
+    _recoveryPlan = const [];
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _lastRecoveryStartAt = null;
+  }
+
+  /// An exit/failure event within 3s of a recovery restart is
+  /// the replaced tunnel dying, not the new dial: bridge start
+  /// stops the old tunnel and its onExiting can land after the
+  /// new tunnel is already dialing.
+  bool _isStaleExit() {
+    final at = _lastRecoveryStartAt;
+    return _inRecovery &&
+        at != null &&
+        DateTime.now().difference(at) < const Duration(seconds: 3);
+  }
+
+  /// Bounded recovery after proven tunnel death: fresh dials
+  /// while the VPN layer (if any) stays up. The bridge stops
+  /// and restarts tunnel-core on the same fixed local ports,
+  /// so a VPN layer pointing at the SOCKS port survives, and
+  /// this app's package is excluded from that layer
+  /// (blockedApps), so each re-dial goes direct on the
+  /// physical network — the end state "VPN first, then
+  /// Psiphon" would have produced, without tearing the TUN
+  /// down and up again. Attempts follow psiRecoveryPlan
+  /// (max 4, each a different family/region); a short settle
+  /// delay lets the TUN/network change finish first. Success
+  /// is real-traffic proof in _verify; exhausting the plan
+  /// fails honestly instead of fake CONNECTED.
   Future<void> _recoverDeadTunnel(String why) async {
     if (_recovering || !_wanted) return;
-    if (_recoveries >= 2) {
-      _emitLog('Psiphon failed: tunnel died and did not recover ($why)');
+    if (!_inRecovery) {
+      _inRecovery = true;
+      _recoveries = 0;
+      _recoveryPlan = psiRecoveryPlan(
+        currentProtocols: _lastProtocols,
+        currentRegion: _region,
+      );
+    }
+    if (_recoveries >= _recoveryPlan.length) {
+      _emitLog(
+        'Psiphon failed: tunnel died and did not recover '
+        '(${_recoveryPlan.length} attempts, $why)',
+      );
+      _clearRecovery();
       _wanted = false;
       _tick?.cancel();
       _fastTimer?.cancel();
@@ -1043,30 +1161,61 @@ class PsiphonEngine {
       return;
     }
     _recovering = true;
+    final attempt = _recoveryPlan[_recoveries];
     _recoveries++;
     _recheckFails = 0;
     _tunnelDead = false;
     _redialAt = null;
     final gen = _gen;
+    final regionLabel = attempt.region.isEmpty ? 'all regions' : attempt.region;
     _emitLog(
-      'Psiphon: restarting tunnel after death ($_recoveries/2, $why)',
+      'Psiphon: restarting tunnel after death '
+      '($_recoveries/${_recoveryPlan.length}, ${attempt.family.id} '
+      'via $regionLabel, $why)',
     );
-    _set(
-      _s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'),
-    );
+    _set(_s.copyWith(phase: PsiphonPhase.connecting, message: 'Reconnecting'));
     try {
+      // Let the TUN / network change settle before dialing
+      // into it; later attempts already dialed under it.
+      await Future.delayed(Duration(seconds: _recoveries == 1 ? 2 : 1));
+      if (gen != _gen || !_wanted) return;
+      final sameConfig =
+          attempt.region == _region &&
+          attempt.family.protocols.length == _lastProtocols.length &&
+          attempt.family.protocols.toSet().containsAll(_lastProtocols);
+      if (!sameConfig) {
+        await configure(
+          egressRegion: attempt.region,
+          upstreamProxy: _lastUpstreamProxy,
+          protocols: attempt.family.protocols,
+          exactRegion: true,
+          socksPort: _lastSocksPort,
+          httpPort: _lastHttpPort,
+        );
+        if (gen != _gen || !_wanted) return;
+      }
+      _lastRecoveryStartAt = DateTime.now();
       await _m.invokeMethod('start');
+      if (gen != _gen || !_wanted) return;
+      // Per-attempt bound, same window a Wild attempt gets:
+      // a dial that has not carried traffic in 60s is spent,
+      // move to the next family/region instead of waiting
+      // out tunnel-core's 120s establish timeout.
+      _recoveryTimer?.cancel();
+      _recoveryTimer = Timer(const Duration(seconds: 60), () {
+        if (!_wanted || !_inRecovery) return;
+        if (_s.phase == PsiphonPhase.connected) return;
+        _emitLog(
+          'Psiphon: recovery attempt $_recoveries timed out, next attempt',
+        );
+        _recoverDeadTunnel('recovery attempt timed out');
+      });
     } catch (e) {
       if (gen == _gen && _wanted) {
-        _emitLog('Psiphon failed: tunnel restart failed: $e');
-        _wanted = false;
-        _set(
-          _s.copyWith(
-            phase: PsiphonPhase.failed,
-            message: 'Psiphon tunnel restart failed',
-            geoLoading: false,
-          ),
-        );
+        _emitLog('Psiphon: tunnel restart failed: $e, next attempt');
+        _recovering = false;
+        await _recoverDeadTunnel('tunnel restart failed');
+        return;
       }
     } finally {
       _recovering = false;
@@ -1097,13 +1246,20 @@ class PsiphonEngine {
         return;
       }
       _recheckFails++;
+      final redialAge = _redialAt == null
+          ? 1 << 30
+          : DateTime.now().difference(_redialAt!).inSeconds;
       final action = psiphonRecheckAction(
         consecutiveFails: _recheckFails,
         tunnelDeadNotice: _tunnelDead,
         recoveriesUsed: _recoveries,
+        maxRecoveries: 4,
+        redialAgeSeconds: redialAge,
       );
       _emitLog(
-        'Psiphon recheck failed ($_recheckFails/${_tunnelDead ? 2 : 3}${_tunnelDead ? ', tunnel-dead notice seen' : ''})',
+        'Psiphon recheck failed ($_recheckFails/${_tunnelDead ? 2 : 3}'
+        '${_tunnelDead ? ', tunnel-dead notice seen' : ''}'
+        '${_tunnelDead && redialAge < kPsiphonRedialGraceSeconds ? ', tunnel re-establishing ${redialAge}s, waiting' : ''})',
       );
       if (action != PsiphonRecheckAction.keep) {
         await _recoverDeadTunnel('$_recheckFails failed traffic rechecks');

@@ -1012,6 +1012,16 @@ class _ShellState extends State<Shell> {
                               ),
                             ),
                             item(
+                              Icons.cloud_done_outlined,
+                              s.t('warpsettings'),
+                              () => Navigator.push(
+                                ctx,
+                                MaterialPageRoute(
+                                  builder: (_) => WarpSettingsPage(s),
+                                ),
+                              ),
+                            ),
+                            item(
                               Icons.apps,
                               s.t('apps'),
                               () => Navigator.push(
@@ -4269,23 +4279,28 @@ class PingFeedback {
   static bool isUnknown(Store s, String l) =>
       !s.testing && _covered.contains(l) && !_resolved(s, l);
 
-  /// (verified, failed, unknown) over [links] for the last run.
-  static ({int ok, int failed, int unknown}) summary(
+  /// (verified, failed, timeout, unknown) over [links] for the
+  /// last run. Timeout is its own verdict (pinged, no answer
+  /// after the retry); unknown only remains for rows a
+  /// cancelled run never reached.
+  static ({int ok, int failed, int timeout, int unknown}) summary(
     Store s,
     Iterable<String> links,
   ) {
-    var ok = 0, failed = 0, unknown = 0;
+    var ok = 0, failed = 0, timeout = 0, unknown = 0;
     for (final l in links) {
       if (!_covered.contains(l)) continue;
       if (!_resolved(s, l)) {
         unknown++;
       } else if ((s.pings[l] ?? -1) > 0 && !s.trafficFailed.contains(l)) {
         ok++;
-      } else {
+      } else if (s.trafficFailed.contains(l)) {
         failed++;
+      } else {
+        timeout++;
       }
     }
-    return (ok: ok, failed: failed, unknown: unknown);
+    return (ok: ok, failed: failed, timeout: timeout, unknown: unknown);
   }
 }
 
@@ -4300,8 +4315,10 @@ bool _pingBlocked(BuildContext ctx, Store s) {
     return true;
   }
   final ph = s.engine.state.phase;
-  if (ph == Phase.connected ||
-      ph == Phase.searching ||
+  // Connected is fine: the app UID bypasses its own TUN and
+  // the delay core measures the tested config directly. Only
+  // a connect in flight blocks a ping test.
+  if (ph == Phase.searching ||
       ph == Phase.testing ||
       ph == Phase.connecting ||
       ph == Phase.switching) {
@@ -4309,8 +4326,8 @@ bool _pingBlocked(BuildContext ctx, Store s) {
       ctx,
       _tr2(
         s,
-        'Disconnect first: the real-delay test needs the core',
-        'اول قطع کن: تست تأخیر واقعی به هسته نیاز دارد',
+        'Wait for the connection attempt to finish, then ping',
+        'صبر کن تلاش اتصال تمام شود، بعد پینگ بگیر',
       ),
     );
     return true;
@@ -4890,8 +4907,8 @@ class _FavoritesState extends State<FavoritesPage> {
                             ctx,
                             _tr2(
                               s,
-                              'Ping done: ${r.ok} ok, ${r.failed} failed, ${r.unknown} unknown',
-                              'پینگ تمام شد: ${r.ok} سالم، ${r.failed} ناموفق، ${r.unknown} نامشخص',
+                              'Ping done: ${r.ok} ok, ${r.failed} failed, ${r.timeout} timeout${r.unknown > 0 ? ', ${r.unknown} not tested' : ''}',
+                              'پینگ تمام شد: ${r.ok} سالم، ${r.failed} ناموفق، ${r.timeout} تایم‌اوت${r.unknown > 0 ? '، ${r.unknown} تست‌نشده' : ''}',
                             ),
                           );
                         },
@@ -5141,7 +5158,10 @@ class _ServersState extends State<ServersPage> {
                       final text = await pickQrText();
                       if (text == null) {
                         if (ctx.mounted)
-                          toast(ctx, _tr2(s, 'No QR code found', 'QR پیدا نشد'));
+                          toast(
+                            ctx,
+                            _tr2(s, 'No QR code found', 'QR پیدا نشد'),
+                          );
                         return;
                       }
                       final r = await s.addText(text);

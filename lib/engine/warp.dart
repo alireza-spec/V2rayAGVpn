@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -15,7 +16,15 @@ import 'dart:typed_data';
 
 /// X25519 public key for a 32-byte private key (RFC 7748).
 /// Pure Dart so no new dependency rides into the build.
-Uint8List x25519PublicKey(Uint8List privateKey) {
+Uint8List x25519PublicKey(Uint8List privateKey) =>
+    _x25519(privateKey, Uint8List(32)..[0] = 9);
+
+/// X25519 Diffie-Hellman: [privateKey] x [uCoordinate] (RFC 7748).
+/// Used by the WireGuard handshake probe below.
+Uint8List x25519Dh(Uint8List privateKey, Uint8List uCoordinate) =>
+    _x25519(privateKey, uCoordinate);
+
+Uint8List _x25519(Uint8List privateKey, Uint8List uCoordinate) {
   final k = Uint8List.fromList(privateKey);
   k[0] &= 248;
   k[31] &= 127;
@@ -30,7 +39,7 @@ Uint8List x25519PublicKey(Uint8List privateKey) {
     return v;
   }
 
-  var x1 = BigInt.from(9);
+  var x1 = decode(uCoordinate) & ((BigInt.one << 255) - BigInt.one);
   var x2 = BigInt.one;
   var z2 = BigInt.zero;
   var x3 = x1;
@@ -81,6 +90,16 @@ Uint8List x25519PublicKey(Uint8List privateKey) {
   return out;
 }
 
+/// Strips a CIDR suffix / placeholder so an address can be
+/// re-suffixed exactly once ('172.16.0.2/32' -> '172.16.0.2',
+/// 'null' -> ''). A doubled '/32/32' or 'null/128' in the
+/// outbound makes the core reject the whole WARP config.
+String _cleanAddr(String v) {
+  final t = v.trim();
+  if (t.isEmpty || t == 'null') return '';
+  return t.split('/').first.trim();
+}
+
 class WarpAccount {
   final String privateKey;
   final String peerPublicKey;
@@ -89,6 +108,7 @@ class WarpAccount {
   final String addressV6;
   final List<int> reserved;
   final String accountId;
+  final String presharedKey;
   const WarpAccount({
     required this.privateKey,
     required this.peerPublicKey,
@@ -97,6 +117,7 @@ class WarpAccount {
     required this.addressV6,
     required this.reserved,
     required this.accountId,
+    this.presharedKey = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -107,6 +128,7 @@ class WarpAccount {
     'addressV6': addressV6,
     'reserved': reserved,
     'accountId': accountId,
+    'presharedKey': presharedKey,
   };
 
   static WarpAccount? fromJson(Object? j) {
@@ -130,9 +152,10 @@ class WarpAccount {
         peerPublicKey: '${j['peerPublicKey']}',
         endpointHost: '${j['endpointHost']}',
         addressV4: '${j['addressV4']}',
-        addressV6: '${j['addressV6']}',
+        addressV6: _cleanAddr('${j['addressV6']}'),
         reserved: res,
         accountId: '${j['accountId']}',
+        presharedKey: '${j['presharedKey'] ?? ''}',
       );
     } catch (_) {
       return null;
@@ -192,6 +215,232 @@ String normalizeWarpEndpoint(String endpoint, {int defaultPort = 2408}) {
   return formatWarpEndpoint(p.host, p.port ?? defaultPort);
 }
 
+/// User-facing WARP setup (MahsaNG-style Internal WARP Setup +
+/// fragment tuning), persisted in ExtraSettings. Every field is
+/// wired into a generated outbound: internal keys/reserved/MTU/
+/// keep-alive/noise into the WireGuard outbound, fragment fields
+/// into the MASQUE H2 finalmask (+ mux / fake-host SNI) and into
+/// a chained config's TLS outbound. Nothing here is decorative.
+class WarpOptions {
+  /// 'only' (WARP mode alone) | 'before' (config dials through
+  /// WARP) | 'after' (WARP dials through the config).
+  final String mode;
+  final String ip; // clean IP / endpoint host, '' = scan defaults
+  final int port;
+  final String publicKey;
+  final String privateKey;
+  final String presharedKey;
+  final String localAddress; // e.g. 172.16.0.2/32
+  final List<int> reserved;
+  final int mtu;
+  final int keepAlive;
+  final String wnoise; // none|quic|random
+  final int wnoiseCount;
+  final String wnoiseDelay; // ms range, e.g. 1-2
+  final String wpayloadSize; // byte range, e.g. 5-10
+  final String remark;
+  final bool fragEnabled;
+  final bool fragMux;
+  final String fragFakeHost; // SNI override for MASQUE/config TLS
+  final String fragPackets; // tlshello | 1-3 ...
+  final String fragLength; // e.g. 10-20
+  final String fragInterval; // ms range
+  final String fragBatch; // maxSplit range
+  const WarpOptions({
+    this.mode = 'only',
+    this.ip = '',
+    this.port = 2408,
+    this.publicKey = '',
+    this.privateKey = '',
+    this.presharedKey = '',
+    this.localAddress = '172.16.0.2/32',
+    this.reserved = const [0, 0, 0],
+    this.mtu = 1280,
+    this.keepAlive = 5,
+    this.wnoise = 'quic',
+    this.wnoiseCount = 15,
+    this.wnoiseDelay = '1-2',
+    this.wpayloadSize = '5-10',
+    this.remark = '',
+    this.fragEnabled = false,
+    this.fragMux = false,
+    this.fragFakeHost = '',
+    this.fragPackets = 'tlshello',
+    this.fragLength = '10-20',
+    this.fragInterval = '10-20',
+    this.fragBatch = '3-6',
+  });
+
+  /// A saved internal identity exists only with both keys; a
+  /// half-filled form must never replace the registered account.
+  bool get hasInternal => privateKey.isNotEmpty && publicKey.isNotEmpty;
+  bool get noiseOn => wnoise != 'none' && wnoise.isNotEmpty && wnoiseCount > 0;
+
+  WarpOptions copyWith({
+    String? mode,
+    String? ip,
+    int? port,
+    String? publicKey,
+    String? privateKey,
+    String? presharedKey,
+    String? localAddress,
+    List<int>? reserved,
+    int? mtu,
+    int? keepAlive,
+    String? wnoise,
+    int? wnoiseCount,
+    String? wnoiseDelay,
+    String? wpayloadSize,
+    String? remark,
+    bool? fragEnabled,
+    bool? fragMux,
+    String? fragFakeHost,
+    String? fragPackets,
+    String? fragLength,
+    String? fragInterval,
+    String? fragBatch,
+  }) => WarpOptions(
+    mode: mode ?? this.mode,
+    ip: ip ?? this.ip,
+    port: port ?? this.port,
+    publicKey: publicKey ?? this.publicKey,
+    privateKey: privateKey ?? this.privateKey,
+    presharedKey: presharedKey ?? this.presharedKey,
+    localAddress: localAddress ?? this.localAddress,
+    reserved: reserved ?? this.reserved,
+    mtu: mtu ?? this.mtu,
+    keepAlive: keepAlive ?? this.keepAlive,
+    wnoise: wnoise ?? this.wnoise,
+    wnoiseCount: wnoiseCount ?? this.wnoiseCount,
+    wnoiseDelay: wnoiseDelay ?? this.wnoiseDelay,
+    wpayloadSize: wpayloadSize ?? this.wpayloadSize,
+    remark: remark ?? this.remark,
+    fragEnabled: fragEnabled ?? this.fragEnabled,
+    fragMux: fragMux ?? this.fragMux,
+    fragFakeHost: fragFakeHost ?? this.fragFakeHost,
+    fragPackets: fragPackets ?? this.fragPackets,
+    fragLength: fragLength ?? this.fragLength,
+    fragInterval: fragInterval ?? this.fragInterval,
+    fragBatch: fragBatch ?? this.fragBatch,
+  );
+}
+
+/// '1,2,3' / '1 2 3' -> [1,2,3]; null when not exactly 3 bytes.
+List<int>? parseWarpReserved(String text) {
+  final parts = text
+      .trim()
+      .split(RegExp(r'[\s,;]+'))
+      .where((e) => e.isNotEmpty);
+  final out = <int>[];
+  for (final p in parts) {
+    final n = int.tryParse(p);
+    if (n == null || n < 0 || n > 255) return null;
+    out.add(n);
+  }
+  return out.length == 3 ? out : null;
+}
+
+/// A valid Xray Int32Range string: '5' or '5-10' (min <= max).
+bool validWarpRange(String text, {int max = 100000}) {
+  final m = RegExp(r'^(\d+)(?:-(\d+))?$').firstMatch(text.trim());
+  if (m == null) return false;
+  final a = int.parse(m.group(1)!);
+  final b = m.group(2) == null ? a : int.parse(m.group(2)!);
+  return a <= b && b <= max;
+}
+
+/// The internal identity as a [WarpAccount], or null when the
+/// form has no complete key pair. The clean IP/port become the
+/// first endpoint; the scan ranges still follow as fallbacks.
+WarpAccount? warpInternalAccount(WarpOptions o) {
+  if (!o.hasInternal) return null;
+  final local = _cleanAddr(o.localAddress);
+  return WarpAccount(
+    privateKey: o.privateKey.trim(),
+    peerPublicKey: o.publicKey.trim(),
+    endpointHost: o.ip.trim().isEmpty
+        ? 'engage.cloudflareclient.com'
+        : o.ip.trim(),
+    addressV4: local.isEmpty ? '172.16.0.2' : local,
+    addressV6: '',
+    reserved: o.reserved.length == 3 ? o.reserved : const [0, 0, 0],
+    accountId: 'internal',
+    presharedKey: o.presharedKey.trim(),
+  );
+}
+
+/// Parses a pasted WireGuard config: the INI form
+/// ([Interface]/[Peer], wgcf/MahsaNG export) or a wireguard://
+/// share link (v2rayNG/MahsaNG, incl. wnoise parameters).
+/// Returns null when no private+public key pair is present —
+/// a paste that cannot connect is never half-saved.
+WarpOptions? parseWireGuardConfig(String text) {
+  final t = text.trim();
+  if (t.isEmpty) return null;
+  try {
+    if (t.startsWith('wireguard://')) {
+      final u = Uri.parse(t);
+      final q = u.queryParameters;
+      final priv = Uri.decodeComponent(u.userInfo);
+      final pub = q['publickey'] ?? q['publicKey'] ?? '';
+      if (priv.isEmpty || pub.isEmpty) return null;
+      return WarpOptions(
+        ip: u.host,
+        port: u.hasPort ? u.port : 2408,
+        privateKey: priv,
+        publicKey: pub,
+        presharedKey: q['presharedkey'] ?? q['preSharedKey'] ?? '',
+        localAddress: (q['address'] ?? '172.16.0.2/32').split(',').first,
+        reserved: parseWarpReserved(q['reserved'] ?? '') ?? const [0, 0, 0],
+        mtu: int.tryParse(q['mtu'] ?? '') ?? 1280,
+        keepAlive: int.tryParse(q['keepalive'] ?? q['keepAlive'] ?? '') ?? 5,
+        wnoise: q['wnoise'] ?? 'quic',
+        wnoiseCount: int.tryParse(q['wnoisecount'] ?? '') ?? 15,
+        wnoiseDelay: q['wnoisedelay'] ?? '1-2',
+        wpayloadSize: q['wpayloadsize'] ?? '5-10',
+        remark: u.fragment.isEmpty ? '' : Uri.decodeComponent(u.fragment),
+      );
+    }
+    String? section;
+    final kv = <String, String>{};
+    for (final raw in t.split('\n')) {
+      final line = raw.trim();
+      if (line.startsWith('[') && line.endsWith(']')) {
+        section = line.substring(1, line.length - 1).toLowerCase();
+        continue;
+      }
+      final eq = line.indexOf('=');
+      if (eq <= 0 || section == null) continue;
+      kv['$section.${line.substring(0, eq).trim().toLowerCase()}'] = line
+          .substring(eq + 1)
+          .trim();
+    }
+    final priv = kv['interface.privatekey'] ?? '';
+    final pub = kv['peer.publickey'] ?? '';
+    if (priv.isEmpty || pub.isEmpty) return null;
+    final ep = parseWarpEndpoint(kv['peer.endpoint'] ?? '');
+    final addrs = (kv['interface.address'] ?? '172.16.0.2/32').split(',');
+    return WarpOptions(
+      ip: ep.host,
+      port: ep.port ?? 2408,
+      privateKey: priv,
+      publicKey: pub,
+      presharedKey: kv['peer.presharedkey'] ?? '',
+      localAddress: addrs.first.trim(),
+      reserved:
+          parseWarpReserved(
+            kv['interface.reserved'] ?? kv['peer.reserved'] ?? '',
+          ) ??
+          const [0, 0, 0],
+      mtu: int.tryParse(kv['interface.mtu'] ?? '') ?? 1280,
+      keepAlive: int.tryParse(kv['peer.persistentkeepalive'] ?? '') ?? 5,
+      remark: kv['interface.remark'] ?? '',
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 String _uuid() {
   final r = Random.secure();
   final b = List<int>.generate(16, (_) => r.nextInt(256));
@@ -240,22 +489,45 @@ Future<WarpAccount?> registerWarp({void Function(String)? log}) async {
       log?.call('WARP registration failed: HTTP ${res.statusCode}');
       return null;
     }
-    final j = jsonDecode(body) as Map<String, dynamic>;
-    final cfg = j['config'] as Map<String, dynamic>;
-    final peer = (cfg['peers'] as List).first as Map<String, dynamic>;
-    final endpoint = peer['endpoint'] as Map<String, dynamic>;
-    final iface = cfg['interface'] as Map<String, dynamic>;
-    final addrs = iface['addresses'] as Map<String, dynamic>;
-    final clientId = base64.decode('${cfg['client_id']}');
-    return WarpAccount(
+    final j = _unwrapReg(jsonDecode(body));
+    if (j == null) return null;
+    final cfg = Map<String, dynamic>.from(j['config'] as Map);
+    final peer = Map<String, dynamic>.from((cfg['peers'] as List).first as Map);
+    final endpoint = Map<String, dynamic>.from(peer['endpoint'] as Map);
+    final iface = Map<String, dynamic>.from(cfg['interface'] as Map);
+    final addrs = Map<String, dynamic>.from(iface['addresses'] as Map);
+    // Reserved bytes are the first 3 bytes of the base64
+    // client_id. A missing/short client_id must not crash the
+    // registration or silently produce a short reserved list
+    // the core rejects: fall back to [0,0,0] and say so.
+    var reserved = const [0, 0, 0];
+    try {
+      final clientId = base64.decode(base64.normalize('${cfg['client_id']}'));
+      if (clientId.length >= 3) {
+        reserved = clientId.take(3).toList();
+      } else {
+        log?.call(
+          'WARP: registration returned no usable client_id; reserved defaults to 0,0,0',
+        );
+      }
+    } catch (_) {
+      log?.call('WARP: client_id was not base64; reserved defaults to 0,0,0');
+    }
+    final host = '${endpoint['host'] ?? endpoint['v4'] ?? ''}'.trim();
+    final account = WarpAccount(
       privateKey: base64.encode(priv),
       peerPublicKey: '${peer['public_key']}',
-      endpointHost: '${endpoint['host']}',
-      addressV4: '${addrs['v4']}',
-      addressV6: '${addrs['v6']}',
-      reserved: clientId.take(3).toList(),
+      endpointHost: host.isEmpty ? 'engage.cloudflareclient.com' : host,
+      addressV4: _cleanAddr('${addrs['v4']}'),
+      addressV6: _cleanAddr('${addrs['v6']}'),
+      reserved: reserved,
       accountId: '${j['id']}',
     );
+    if (account.peerPublicKey.isEmpty || account.addressV4.isEmpty) {
+      log?.call('WARP registration failed: final config was incomplete');
+      return null;
+    }
+    return account;
   } catch (e) {
     log?.call('WARP registration failed: ${e.runtimeType}');
     return null;
@@ -264,33 +536,84 @@ Future<WarpAccount?> registerWarp({void Function(String)? log}) async {
   }
 }
 
+/// finalmask UDP noise for the WireGuard outbound (MahsaNG
+/// Wnoise): [WarpOptions.wnoiseCount] decoy packets of
+/// [WarpOptions.wpayloadSize] bytes, [WarpOptions.wnoiseDelay]
+/// ms apart, sent before the handshake initiation. 'quic'
+/// packets start with a QUIC long-header + version bytes;
+/// 'random' is plain random bytes (Xray's own WARP noise).
+Map<String, dynamic> warpNoiseMask(WarpOptions o) {
+  final count = o.wnoiseCount.clamp(1, 64);
+  final size = validWarpRange(o.wpayloadSize, max: 1400)
+      ? o.wpayloadSize.trim()
+      : '5-10';
+  final delay = validWarpRange(o.wnoiseDelay, max: 1000)
+      ? o.wnoiseDelay.trim()
+      : '1-2';
+  return {
+    'udp': [
+      {
+        'type': 'noise',
+        'settings': {
+          'reset': 0,
+          'noise': [
+            for (var i = 0; i < count; i++)
+              if (o.wnoise == 'quic')
+                {
+                  'type': 'exp',
+                  'packet': '<b c000000001><r $size>',
+                  'delay': delay,
+                }
+              else
+                {'rand': size, 'delay': delay},
+          ],
+        },
+      },
+    ],
+  };
+}
+
 /// Xray JSON config for the WARP WireGuard outbound, with the
 /// direct/blackhole outbounds tuneConfig expects. [endpoint]
 /// overrides host:port (clean-IP scans); default is the
-/// registered host on the standard WARP port.
-String warpConfigJson(WarpAccount a, {String? endpoint}) {
+/// registered host on the standard WARP port. [noise] adds the
+/// Wnoise finalmask; plain candidates always exist alongside,
+/// so a core that rejects the mask can never strand WARP.
+String warpConfigJson(
+  WarpAccount a, {
+  String? endpoint,
+  WarpOptions options = const WarpOptions(),
+  bool noise = false,
+}) {
   final ep = normalizeWarpEndpoint(endpoint ?? a.endpointHost);
+  final v4 = _cleanAddr(a.addressV4);
+  final v6 = _cleanAddr(a.addressV6);
   return jsonEncode({
     'log': {'loglevel': 'warning'},
+    if (options.remark.trim().isNotEmpty) 'remarks': options.remark.trim(),
     'outbounds': [
       {
         'protocol': 'wireguard',
         'settings': {
           'secretKey': a.privateKey,
           'address': [
-            '${a.addressV4}/32',
-            if (a.addressV6.isNotEmpty) '${a.addressV6}/128',
+            '${v4.isEmpty ? '172.16.0.2' : v4}/32',
+            if (v6.isNotEmpty) '$v6/128',
           ],
           'peers': [
             {
               'publicKey': a.peerPublicKey,
+              if (a.presharedKey.isNotEmpty) 'preSharedKey': a.presharedKey,
               'endpoint': ep,
               'allowedIPs': ['0.0.0.0/0', '::/0'],
+              'keepAlive': options.keepAlive.clamp(0, 120),
             },
           ],
-          'reserved': a.reserved,
-          'mtu': 1280,
+          'reserved': a.reserved.length == 3 ? a.reserved : const [0, 0, 0],
+          'mtu': options.mtu.clamp(576, 1500),
         },
+        if (noise && options.noiseOn)
+          'streamSettings': {'finalmask': warpNoiseMask(options)},
         'tag': 'proxy',
       },
       {'protocol': 'freedom', 'tag': 'direct'},
@@ -300,30 +623,62 @@ String warpConfigJson(WarpAccount a, {String? endpoint}) {
   });
 }
 
-/// Candidate endpoint configs for one WARP account: registered
-/// hostname first, then sampled consumer-range endpoints
-/// (162.159.192.0/24 + 162.159.193.0/24, whitegame's scan
-/// ranges) on the standard WARP ports. The engine tries each
-/// with a real traffic proof, so validation is the tunnel
-/// itself, never a bare UDP ping.
-List<String> warpCandidateEndpoints(WarpAccount a) {
+/// WARP WireGuard UDP ports (Xray docs + scanner lists). Iranian
+/// networks block/throttle some; the scan covers many, ordered
+/// by how often each survives filtering.
+const kWarpWgPorts = [
+  2408, 500, 1701, 4500, 4443, 8443, 8095, 2371, 4233, 8854, //
+  7152, 7281, 8319, 864, 878, 880, 890, 894, 903, 908, 928, 934,
+  942, 955, 968, 987, 1002, 1010, 1014, 1018, 1026, 1036, 1042,
+  1074, 1180, 1387, 1874, 1919, 3581, 5956, 7103, 7559, 8315,
+];
+
+/// WARP anycast ranges for WireGuard (Xray docs).
+const kWarpWgHosts = [
+  '162.159.192.1',
+  '162.159.193.1',
+  '162.159.195.1',
+  '188.114.96.1',
+  '188.114.97.1',
+  '188.114.98.1',
+  '188.114.99.1',
+  '162.159.192.2',
+  '162.159.193.2',
+  '162.159.192.3',
+];
+
+/// Candidate endpoints for one WARP account, port-major: the
+/// registered/internal endpoint first, then every port on a
+/// rotating host, so the first attempts already cover many
+/// ports AND many anycast hosts instead of grinding one host.
+/// The engine traffic-proves each; a UDP handshake probe (see
+/// [probeWarpEndpoints]) only reorders, never excludes.
+List<String> warpCandidateEndpoints(
+  WarpAccount a, {
+  WarpOptions options = const WarpOptions(),
+}) {
   final host = warpEndpointHost(a.endpointHost);
-  return [
-    formatWarpEndpoint(host, 2408),
-    '162.159.192.1:2408',
-    '162.159.193.1:2408',
-    '162.159.192.1:500',
-    '162.159.193.1:500',
-    '162.159.192.1:4500',
-    '162.159.193.1:4500',
-    formatWarpEndpoint(host, 500),
-    '162.159.192.1:1701',
-    '162.159.193.1:1701',
-    '162.159.192.1:4443',
-    '162.159.193.1:4443',
-    '162.159.192.1:8443',
-    '162.159.193.1:8443',
-  ];
+  final out = <String>[];
+  final seen = <String>{};
+  void add(String ep) {
+    if (seen.add(ep)) out.add(ep);
+  }
+
+  // Internal clean IP + its port first, exactly as saved.
+  if (options.hasInternal && options.ip.trim().isNotEmpty) {
+    add(formatWarpEndpoint(options.ip.trim(), options.port));
+  }
+  add(formatWarpEndpoint(host, 2408));
+  for (var i = 0; i < kWarpWgPorts.length; i++) {
+    add('${kWarpWgHosts[i % kWarpWgHosts.length]}:${kWarpWgPorts[i]}');
+    // Second host on the most survivable ports, interleaved.
+    if (i < 10) {
+      add('${kWarpWgHosts[(i + 3) % kWarpWgHosts.length]}:${kWarpWgPorts[i]}');
+    }
+  }
+  add(formatWarpEndpoint(host, 500));
+  add(formatWarpEndpoint(host, 4500));
+  return out;
 }
 
 /// Outcome of [warpProveWithReregister]: the proof's own result
@@ -712,9 +1067,7 @@ Future<MasqueAccount?> registerMasque({void Function(String)? log}) async {
       '/v0a4471/reg',
       log: log,
       body: {
-        'key': base64.encode(
-          await Isolate.run(() => x25519PublicKey(wgPriv)),
-        ),
+        'key': base64.encode(await Isolate.run(() => x25519PublicKey(wgPriv))),
         'key_type': 'curve25519',
         'tunnel_type': 'wireguard',
         'fcm_token': '',
@@ -783,16 +1136,24 @@ Future<MasqueAccount?> registerMasque({void Function(String)? log}) async {
 
 /// One MASQUE candidate config. [h3] selects HTTP/3/QUIC;
 /// otherwise HTTP/2 over TCP, which survives UDP throttling.
-/// [fragment] adds a TLS-hello fragment mask to the H2 form.
+/// [fragment] adds a TLS-hello fragment mask to the H2 form,
+/// tuned by [options] when fragment tuning is enabled; the
+/// fake-host field overrides the SNI (the endpoint certificate
+/// is pinned by public key, so the name is free to choose),
+/// and mux rides the outbound when enabled.
 String masqueConfigJson(
   MasqueAccount a, {
   String address = '162.159.198.2',
   int port = 443,
   bool h3 = false,
   bool fragment = false,
+  WarpOptions options = const WarpOptions(),
 }) {
+  final frag = fragment || (options.fragEnabled && !h3);
+  final fakeHost = options.fragEnabled ? options.fragFakeHost.trim() : '';
   return jsonEncode({
     'log': {'loglevel': 'warning'},
+    if (options.remark.trim().isNotEmpty) 'remarks': options.remark.trim(),
     'outbounds': [
       {
         'protocol': 'masque',
@@ -808,31 +1169,53 @@ String masqueConfigJson(
               'privateKey': a.privateKey,
               'publicKey': a.endpointPublicKey,
               'address': [
-                '${a.addressV4}/32',
-                if (a.addressV6.isNotEmpty) '${a.addressV6}/128',
+                '${_cleanAddr(a.addressV4)}/32',
+                if (_cleanAddr(a.addressV6).isNotEmpty)
+                  '${_cleanAddr(a.addressV6)}/128',
               ],
             },
           },
           'security': 'tls',
           'tlsSettings': {
-            'serverName': 'consumer-masque.cloudflareclient.com',
+            'serverName': fakeHost.isNotEmpty
+                ? fakeHost
+                : 'consumer-masque.cloudflareclient.com',
             'alpn': [h3 ? 'h3' : 'h2'],
           },
-          if (fragment && !h3)
+          if (frag && !h3)
             'finalmask': {
               'tcp': [
                 {
                   'type': 'fragment',
                   'settings': {
-                    'packets': 'tlshello',
-                    'lengths': ['10-20'],
-                    'delays': ['10-20'],
-                    'maxSplit': '3-6',
+                    'packets': options.fragEnabled
+                        ? options.fragPackets
+                        : 'tlshello',
+                    'lengths': [
+                      options.fragEnabled &&
+                              validWarpRange(options.fragLength, max: 1400)
+                          ? options.fragLength.trim()
+                          : '10-20',
+                    ],
+                    'delays': [
+                      options.fragEnabled &&
+                              validWarpRange(options.fragInterval, max: 1000)
+                          ? options.fragInterval.trim()
+                          : '10-20',
+                    ],
+                    'maxSplit':
+                        options.fragEnabled &&
+                            validWarpRange(options.fragBatch, max: 64)
+                        ? options.fragBatch.trim()
+                        : '3-6',
                   },
                 },
               ],
             },
+          if (h3 && options.noiseOn) 'finalmask': warpNoiseMask(options),
         },
+        if (options.fragEnabled && options.fragMux)
+          'mux': {'enabled': true, 'concurrency': 8},
         'tag': 'proxy',
       },
       {'protocol': 'freedom', 'tag': 'direct'},
@@ -842,31 +1225,616 @@ String masqueConfigJson(
   });
 }
 
-/// Candidate order matters: plain H2/TCP first, alternate H2
-/// ports, one fragmented H2, then H3/QUIC, then more H2 ports.
-/// The engine real-delay-ranks and traffic-proves them; a dead
-/// candidate can never pose as connected.
-List<String> masqueCandidateConfigs(MasqueAccount a) {
+/// MASQUE H2 ports that complete the handshake on the consumer
+/// edge (Xray docs). Hosts: ONLY 162.159.198.2 (+ the registered
+/// endpoint when it differs, + .10 late). The old list tried
+/// .1/.3/.4, which serve a different certificate and always
+/// fail the public-key pin — phone log 2026-12-22 burned half
+/// its attempts on hosts that could never connect.
+List<String> masqueCandidateConfigs(
+  MasqueAccount a, {
+  WarpOptions options = const WarpOptions(),
+}) {
   final out = <String>[];
   final seen = <String>{};
   void add(String cfg) {
     if (seen.add(cfg)) out.add(cfg);
   }
 
-  add(masqueConfigJson(a));
+  add(masqueConfigJson(a, options: options));
   final ep = a.endpoint.trim();
   if (ep.isNotEmpty && ep != '162.159.198.2') {
     final host = warpEndpointHost(ep);
-    if (host.isNotEmpty) add(masqueConfigJson(a, address: host));
+    if (host.isNotEmpty) {
+      add(masqueConfigJson(a, address: host, options: options));
+    }
   }
-  add(masqueConfigJson(a, fragment: true));
-  add(masqueConfigJson(a, port: 8443));
-  add(masqueConfigJson(a, port: 8095));
-  add(masqueConfigJson(a, address: '162.159.198.3'));
-  add(masqueConfigJson(a, address: '162.159.198.4'));
-  add(masqueConfigJson(a, address: '162.159.198.1', h3: true));
-  add(masqueConfigJson(a, h3: true));
-  add(masqueConfigJson(a, address: '162.159.198.10'));
-  add(masqueConfigJson(a, port: 500));
+  add(masqueConfigJson(a, port: 8443, options: options));
+  add(masqueConfigJson(a, fragment: true, options: options));
+  add(masqueConfigJson(a, port: 8095, options: options));
+  add(masqueConfigJson(a, port: 4443, options: options));
+  add(masqueConfigJson(a, port: 500, options: options));
+  add(masqueConfigJson(a, port: 1701, options: options));
+  add(masqueConfigJson(a, port: 4500, options: options));
+  add(masqueConfigJson(a, h3: true, options: options));
+  add(masqueConfigJson(a, address: '162.159.198.10', options: options));
+  add(
+    masqueConfigJson(
+      a,
+      address: '162.159.198.10',
+      port: 8443,
+      options: options,
+    ),
+  );
   return out;
+}
+
+/// The full WARP candidate list, interleaved across transports.
+/// Root cause of the 2026-12-22 phone failure: the list was all
+/// MASQUE first and the engine tries at most 8 candidates per
+/// run, so WireGuard was never attempted at all — and several
+/// MASQUE hosts were pin-doomed. Here the first 8 already cover
+/// MASQUE H2 (plain/fragment/alt-port), WireGuard on several
+/// ports/hosts; later rounds (store rotates the window) cover
+/// the long port scan, H3 and Wnoise variants.
+List<String> warpCandidateConfigs({
+  WarpAccount? wg,
+  MasqueAccount? masque,
+  WarpOptions options = const WarpOptions(),
+}) {
+  final masqueCfgs = masque == null
+      ? const <String>[]
+      : masqueCandidateConfigs(masque, options: options);
+  final wgEps = wg == null
+      ? const <String>[]
+      : warpCandidateEndpoints(wg, options: options);
+  String wgCfg(int i, {bool noise = false}) =>
+      warpConfigJson(wg!, endpoint: wgEps[i], options: options, noise: noise);
+  final out = <String>[];
+  final seen = <String>{};
+  void add(String? cfg) {
+    if (cfg != null && seen.add(cfg)) out.add(cfg);
+  }
+
+  String? m(int i) => i < masqueCfgs.length ? masqueCfgs[i] : null;
+  String? w(int i, {bool noise = false}) =>
+      wg != null && i < wgEps.length ? wgCfg(i, noise: noise) : null;
+
+  // Internal identity: its exact endpoint first (with Wnoise as
+  // saved), then the interleaved scan.
+  if (wg != null && options.hasInternal && options.noiseOn) {
+    add(w(0, noise: true));
+  }
+  add(m(0)); // MASQUE H2 198.2:443
+  add(w(0)); // WG registered/internal endpoint
+  add(w(1)); // WG 2408 anycast
+  add(m(1)); // MASQUE alt host or 8443
+  add(w(2));
+  add(w(3));
+  add(m(2));
+  add(w(4));
+  // Remaining MASQUE and WG interleaved 1:2 (WG has far more
+  // port/host combinations worth covering).
+  var mi = 3, wi = 5;
+  while (mi < masqueCfgs.length || wi < wgEps.length) {
+    add(m(mi++));
+    add(w(wi++));
+    add(w(wi++));
+  }
+  // Wnoise variants of the best WG endpoints, late: if plain
+  // handshakes are fingerprinted, these get their turn; if the
+  // core rejects the mask, only these late candidates die.
+  if (wg != null && options.noiseOn) {
+    for (var i = 0; i < wgEps.length && i < 6; i++) {
+      add(w(i, noise: true));
+    }
+  }
+  return out;
+}
+
+/// Human label for one candidate config, for the connect log:
+/// 'MASQUE H2 162.159.198.2:443', 'MASQUE H2+fragment ...',
+/// 'WireGuard 162.159.192.1:2408', 'WireGuard+noise ...'.
+/// The engine remark is bare host:port, which made plain /
+/// fragment / H3 attempts indistinguishable in the phone log.
+String warpCandidateLabel(String cfgJson) {
+  try {
+    final d = jsonDecode(cfgJson) as Map<String, dynamic>;
+    for (final o in (d['outbounds'] as List)) {
+      if (o is! Map) continue;
+      final proto = '${o['protocol']}';
+      if (proto == 'wireguard') {
+        final s = o['settings'] as Map;
+        final peer = (s['peers'] as List).first as Map;
+        final ss = o['streamSettings'];
+        final noise = ss is Map && ss['finalmask'] != null;
+        return 'WireGuard${noise ? '+noise' : ''} ${peer['endpoint']}';
+      }
+      if (proto == 'masque') {
+        final s = o['settings'] as Map;
+        final ss = o['streamSettings'] as Map;
+        final alpn =
+            ((ss['tlsSettings'] as Map)['alpn'] as List).first as String;
+        final frag = ss['finalmask'] != null && alpn == 'h2';
+        return 'MASQUE ${alpn.toUpperCase()}${frag ? '+fragment' : ''} '
+            '${s['address']}:${s['port']}';
+      }
+    }
+  } catch (_) {}
+  return 'WARP candidate';
+}
+
+// ----------------------------------------------------------
+// Endpoint probes (reorder-only, never exclude)
+//
+// Phone log 2026-12-22: "Server check: tested 24, reachable 0"
+// — the generic probe cannot see UDP/WireGuard or MASQUE at
+// all, so candidates were tried blind, 8 at a time, each
+// burning a full VPN-up traffic proof. These probes run BEFORE
+// the VPN comes up: a real WireGuard handshake initiation
+// (Noise IK, reserved bytes included) per UDP endpoint and a
+// TLS handshake per MASQUE endpoint. Responders move to the
+// front of the candidate list; non-responders stay in line,
+// because a probe can be filtered where the tunnel is not.
+// ----------------------------------------------------------
+
+const _blake2sIv = [
+  0x6A09E667,
+  0xBB67AE85,
+  0x3C6EF372,
+  0xA54FF53A,
+  0x510E527F,
+  0x9B05688C,
+  0x1F83D9AB,
+  0x5BE0CD19,
+];
+const _blake2sSigma = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+  [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+  [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+  [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+  [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+  [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+  [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+  [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+  [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+];
+
+int _rotr32(int x, int n) => ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF;
+
+/// BLAKE2s-256 (RFC 7693), unkeyed or keyed (key <= 32 bytes).
+Uint8List blake2s256(List<int> data, {List<int> key = const []}) {
+  final h = [..._blake2sIv];
+  h[0] ^= 0x01010000 ^ (key.length << 8) ^ 32;
+  final blocks = <Uint8List>[];
+  var input = Uint8List.fromList(data);
+  if (key.isNotEmpty) {
+    final kb = Uint8List(64)..setRange(0, key.length, key);
+    input = Uint8List.fromList([...kb, ...input]);
+  }
+  if (input.isEmpty) input = Uint8List(0);
+  var offset = 0;
+  var counter = 0;
+  while (true) {
+    final remaining = input.length - offset;
+    final take = remaining > 64 ? 64 : remaining;
+    final isLast = remaining <= 64;
+    final block = Uint8List(64);
+    if (take > 0) block.setRange(0, take, input, offset);
+    counter += take;
+    blocks.add(block);
+    // Compress inline (counter/last flag differ per block).
+    final m = List<int>.generate(
+      16,
+      (i) => ByteData.sublistView(
+        block,
+        i * 4,
+        i * 4 + 4,
+      ).getUint32(0, Endian.little),
+    );
+    final v = [...h, ..._blake2sIv];
+    v[12] ^= counter & 0xFFFFFFFF;
+    v[13] ^= (counter >> 32) & 0xFFFFFFFF;
+    if (isLast) v[14] ^= 0xFFFFFFFF;
+    int g(int a, int b, int c, int d, int x, int y) {
+      v[a] = (v[a] + v[b] + x) & 0xFFFFFFFF;
+      v[d] = _rotr32(v[d] ^ v[a], 16);
+      v[c] = (v[c] + v[d]) & 0xFFFFFFFF;
+      v[b] = _rotr32(v[b] ^ v[c], 12);
+      v[a] = (v[a] + v[b] + y) & 0xFFFFFFFF;
+      v[d] = _rotr32(v[d] ^ v[a], 8);
+      v[c] = (v[c] + v[d]) & 0xFFFFFFFF;
+      v[b] = _rotr32(v[b] ^ v[c], 7);
+      return 0;
+    }
+
+    for (var round = 0; round < 10; round++) {
+      final s = _blake2sSigma[round];
+      g(0, 4, 8, 12, m[s[0]], m[s[1]]);
+      g(1, 5, 9, 13, m[s[2]], m[s[3]]);
+      g(2, 6, 10, 14, m[s[4]], m[s[5]]);
+      g(3, 7, 11, 15, m[s[6]], m[s[7]]);
+      g(0, 5, 10, 15, m[s[8]], m[s[9]]);
+      g(1, 6, 11, 12, m[s[10]], m[s[11]]);
+      g(2, 7, 8, 13, m[s[12]], m[s[13]]);
+      g(3, 4, 9, 14, m[s[14]], m[s[15]]);
+    }
+    for (var i = 0; i < 8; i++) {
+      h[i] ^= v[i] ^ v[i + 8];
+    }
+    if (isLast) break;
+    offset += 64;
+  }
+  final out = Uint8List(32);
+  for (var i = 0; i < 8; i++) {
+    ByteData.sublistView(
+      out,
+      i * 4,
+      i * 4 + 4,
+    ).setUint32(0, h[i], Endian.little);
+  }
+  return out;
+}
+
+Uint8List _hmacBlake2s(List<int> key, List<int> data) {
+  final k = key.length > 32 ? blake2s256(key) : Uint8List.fromList(key);
+  final ipad = Uint8List(64), opad = Uint8List(64);
+  for (var i = 0; i < 64; i++) {
+    final b = i < k.length ? k[i] : 0;
+    ipad[i] = b ^ 0x36;
+    opad[i] = b ^ 0x5C;
+  }
+  return blake2s256([
+    ...opad,
+    ...blake2s256([...ipad, ...data]),
+  ]);
+}
+
+/// WireGuard KDF (HKDF-HMAC-BLAKE2s): returns [out1, out2].
+(List<int>, List<int>) _wgKdf2(List<int> ck, List<int> input) {
+  final temp = _hmacBlake2s(ck, input);
+  final out1 = _hmacBlake2s(temp, [0x01]);
+  final out2 = _hmacBlake2s(temp, [...out1, 0x02]);
+  return (out1, out2);
+}
+
+int _rotl32(int x, int n) => ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF;
+
+Uint8List _chacha20Block(List<int> key, int counter, List<int> nonce) {
+  final consts = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574];
+  int word(List<int> b, int i) =>
+      b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24);
+  final state = [
+    ...consts,
+    for (var i = 0; i < 8; i++) word(key, i * 4),
+    counter,
+    for (var i = 0; i < 3; i++) word(nonce, i * 4),
+  ];
+  final work = [...state];
+  void qr(int a, int b, int c, int d) {
+    work[a] = (work[a] + work[b]) & 0xFFFFFFFF;
+    work[d] = _rotl32(work[d] ^ work[a], 16);
+    work[c] = (work[c] + work[d]) & 0xFFFFFFFF;
+    work[b] = _rotl32(work[b] ^ work[c], 12);
+    work[a] = (work[a] + work[b]) & 0xFFFFFFFF;
+    work[d] = _rotl32(work[d] ^ work[a], 8);
+    work[c] = (work[c] + work[d]) & 0xFFFFFFFF;
+    work[b] = _rotl32(work[b] ^ work[c], 7);
+  }
+
+  for (var i = 0; i < 10; i++) {
+    qr(0, 4, 8, 12);
+    qr(1, 5, 9, 13);
+    qr(2, 6, 10, 14);
+    qr(3, 7, 11, 15);
+    qr(0, 5, 10, 15);
+    qr(1, 6, 11, 12);
+    qr(2, 7, 8, 13);
+    qr(3, 4, 9, 14);
+  }
+  final out = Uint8List(64);
+  for (var i = 0; i < 16; i++) {
+    ByteData.sublistView(
+      out,
+      i * 4,
+      i * 4 + 4,
+    ).setUint32(0, (work[i] + state[i]) & 0xFFFFFFFF, Endian.little);
+  }
+  return out;
+}
+
+Uint8List _chacha20Xor(
+  List<int> key,
+  int counter,
+  List<int> nonce,
+  List<int> data,
+) {
+  final out = Uint8List(data.length);
+  var ctr = counter;
+  for (var off = 0; off < data.length; off += 64) {
+    final block = _chacha20Block(key, ctr++, nonce);
+    final n = data.length - off > 64 ? 64 : data.length - off;
+    for (var i = 0; i < n; i++) {
+      out[off + i] = data[off + i] ^ block[i];
+    }
+  }
+  return out;
+}
+
+/// Poly1305 one-time MAC (RFC 8439).
+Uint8List _poly1305Mac(List<int> msg, List<int> key) {
+  BigInt le(List<int> b, [int extra = 0]) {
+    var v = BigInt.zero;
+    for (var i = b.length - 1; i >= 0; i--) {
+      v = (v << 8) | BigInt.from(b[i]);
+    }
+    if (extra != 0) v += BigInt.one << (8 * b.length);
+    return v;
+  }
+
+  final rBytes = Uint8List.fromList(key.sublist(0, 16));
+  rBytes[3] &= 15;
+  rBytes[7] &= 15;
+  rBytes[11] &= 15;
+  rBytes[15] &= 15;
+  rBytes[4] &= 252;
+  rBytes[8] &= 252;
+  rBytes[12] &= 252;
+  final r = le(rBytes);
+  final s = le(key.sublist(16, 32));
+  final p = (BigInt.one << 130) - BigInt.from(5);
+  var acc = BigInt.zero;
+  for (var off = 0; off < msg.length; off += 16) {
+    final end = off + 16 > msg.length ? msg.length : off + 16;
+    final block = msg.sublist(off, end);
+    acc = ((acc + le(block, 1)) * r) % p;
+  }
+  final tag = (acc + s) % (BigInt.one << 128);
+  final out = Uint8List(16);
+  var v = tag;
+  for (var i = 0; i < 16; i++) {
+    out[i] = (v & BigInt.from(0xFF)).toInt();
+    v >>= 8;
+  }
+  return out;
+}
+
+/// ChaCha20-Poly1305 AEAD encrypt (RFC 8439), 12-byte nonce.
+Uint8List chachaPolyEncrypt(
+  List<int> key,
+  List<int> nonce,
+  List<int> plaintext,
+  List<int> aad,
+) {
+  final polyKey = _chacha20Block(key, 0, nonce).sublist(0, 32);
+  final cipher = _chacha20Xor(key, 1, nonce, plaintext);
+  List<int> pad16(int n) => List.filled((16 - n % 16) % 16, 0);
+  List<int> len64(int n) =>
+      (ByteData(8)..setUint64(0, n, Endian.little)).buffer.asUint8List();
+  final macData = [
+    ...aad,
+    ...pad16(aad.length),
+    ...cipher,
+    ...pad16(cipher.length),
+    ...len64(aad.length),
+    ...len64(cipher.length),
+  ];
+  return Uint8List.fromList([...cipher, ..._poly1305Mac(macData, polyKey)]);
+}
+
+/// Builds a WireGuard handshake initiation (148 bytes) for
+/// [account] exactly as the core would: Noise IK, the account's
+/// reserved bytes in the header, mac1 over the packet. A
+/// handshake response (type 2) or cookie reply (type 3) from
+/// the endpoint proves it is alive AND accepts this identity.
+Uint8List warpHandshakeInitiation(
+  WarpAccount account, {
+  Uint8List? ephemeralPrivate,
+  int senderIndex = 0xA61CE001,
+  DateTime? now,
+}) {
+  final staticPriv = base64.decode(base64.normalize(account.privateKey));
+  final staticPub = x25519PublicKey(Uint8List.fromList(staticPriv));
+  final peerPub = base64.decode(base64.normalize(account.peerPublicKey));
+  final r = Random.secure();
+  final ephPriv =
+      ephemeralPrivate ??
+      Uint8List.fromList(List<int>.generate(32, (_) => r.nextInt(256)));
+  final ephPub = x25519PublicKey(ephPriv);
+
+  var ck = blake2s256(utf8.encode('Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s'));
+  var hash = blake2s256([
+    ...ck,
+    ...utf8.encode('WireGuard v1 zx2c4 Jason@zx2c4.com'),
+  ]);
+  hash = blake2s256([...hash, ...peerPub]);
+  hash = blake2s256([...hash, ...ephPub]);
+  final (ck1, k1) = _wgKdf2(ck, x25519Dh(ephPriv, Uint8List.fromList(peerPub)));
+  ck = Uint8List.fromList(ck1);
+  final nonce = Uint8List(12);
+  final encStatic = chachaPolyEncrypt(k1, nonce, staticPub, hash);
+  hash = blake2s256([...hash, ...encStatic]);
+  final (ck2, k2) = _wgKdf2(
+    ck,
+    x25519Dh(Uint8List.fromList(staticPriv), Uint8List.fromList(peerPub)),
+  );
+  ck = Uint8List.fromList(ck2);
+  // TAI64N timestamp: 8-byte big-endian seconds (+2^62 offset)
+  // and 4-byte nanoseconds.
+  final t = now ?? DateTime.now();
+  final secs = t.millisecondsSinceEpoch ~/ 1000 + 4611686018427387914;
+  final ts = Uint8List(12);
+  ByteData.sublistView(ts, 0, 8).setUint64(0, secs, Endian.big);
+  ByteData.sublistView(
+    ts,
+    8,
+    12,
+  ).setUint32(0, (t.millisecond % 1000) * 1000000, Endian.big);
+  final encTs = chachaPolyEncrypt(k2, nonce, ts, hash);
+
+  final reserved = account.reserved.length == 3
+      ? account.reserved
+      : const [0, 0, 0];
+  final packet = BytesBuilder()
+    ..add([1, reserved[0], reserved[1], reserved[2]])
+    ..add(
+      (ByteData(
+        4,
+      )..setUint32(0, senderIndex, Endian.little)).buffer.asUint8List(),
+    )
+    ..add(ephPub)
+    ..add(encStatic)
+    ..add(encTs);
+  final mac1Key = blake2s256([...utf8.encode('mac1----'), ...peerPub]);
+  final mac1 = blake2s256(packet.toBytes(), key: mac1Key).sublist(0, 16);
+  packet
+    ..add(mac1)
+    ..add(Uint8List(16)); // mac2: no cookie yet
+  return packet.toBytes();
+}
+
+/// True when [data] is a WireGuard handshake response or cookie
+/// reply (the endpoint answered our initiation).
+bool isWarpHandshakeReply(List<int> data) =>
+    data.length >= 4 && (data[0] == 2 || data[0] == 3);
+
+/// Probes WireGuard [endpoints] in parallel with real handshake
+/// initiations. Returns the endpoints that answered, in input
+/// order. Bounded: at most [maxEndpoints], one [timeout] total.
+Future<List<String>> probeWarpEndpoints(
+  WarpAccount account,
+  List<String> endpoints, {
+  Duration timeout = const Duration(milliseconds: 2500),
+  int maxEndpoints = 28,
+  void Function(String)? log,
+}) async {
+  final targets = endpoints.take(maxEndpoints).toList();
+  if (targets.isEmpty) return const [];
+  Uint8List packet;
+  try {
+    packet = await Isolate.run(() => warpHandshakeInitiation(account));
+  } catch (e) {
+    log?.call('WARP probe: could not build handshake (${e.runtimeType})');
+    return const [];
+  }
+  final answered = <String>{};
+  final sockets = <RawDatagramSocket>[];
+  try {
+    await Future.wait([
+      for (final ep in targets)
+        () async {
+          final parsed = parseWarpEndpoint(ep);
+          final port = parsed.port ?? 2408;
+          try {
+            final addrs = await InternetAddress.lookup(parsed.host)
+                .timeout(timeout);
+            if (addrs.isEmpty) return;
+            final addr = addrs.firstWhere(
+              (a) => a.type == InternetAddressType.IPv4,
+              orElse: () => addrs.first,
+            );
+            final socket = await RawDatagramSocket.bind(
+              addr.type == InternetAddressType.IPv6
+                  ? InternetAddress.anyIPv6
+                  : InternetAddress.anyIPv4,
+              0,
+            );
+            sockets.add(socket);
+            final done = socket
+                .where((e) => e == RawSocketEvent.read)
+                .map((_) => socket.receive())
+                .where((d) => d != null && isWarpHandshakeReply(d.data))
+                .first
+                .timeout(timeout, onTimeout: () => null);
+            socket.send(packet, addr, port);
+            // One resend halfway: UDP loss must not bury a live
+            // endpoint, but the probe stays bounded.
+            Timer(timeout ~/ 2, () {
+              try {
+                socket.send(packet, addr, port);
+              } catch (_) {}
+            });
+            if (await done != null) answered.add(ep);
+          } catch (_) {
+            // Unresolvable / unbindable endpoint: not answered,
+            // stays in the candidate line regardless.
+          }
+        }(),
+    ]);
+  } finally {
+    for (final s in sockets) {
+      s.close();
+    }
+  }
+  final out = [
+    for (final ep in targets)
+      if (answered.contains(ep)) ep,
+  ];
+  log?.call(
+    'WARP probe: ${out.length}/${targets.length} WireGuard endpoints answered the handshake'
+    '${out.isEmpty ? '' : ' (${out.take(4).join(', ')})'}',
+  );
+  return out;
+}
+
+/// Probes MASQUE endpoints with a TLS handshake (SNI + h2 ALPN,
+/// certificate not verified: the core pins the public key, the
+/// probe only proves reachability). Returns 'host:port' strings
+/// that answered, in input order.
+Future<List<String>> probeMasqueEndpoints(
+  List<({String host, int port})> endpoints, {
+  Duration timeout = const Duration(milliseconds: 2500),
+  void Function(String)? log,
+}) async {
+  final answered = <String>{};
+  await Future.wait([
+    for (final ep in endpoints)
+      () async {
+        Socket? raw;
+        try {
+          raw = await Socket.connect(ep.host, ep.port, timeout: timeout);
+          final secure = await SecureSocket.secure(
+            raw,
+            host: 'consumer-masque.cloudflareclient.com',
+            supportedProtocols: ['h2'],
+            onBadCertificate: (_) => true,
+          ).timeout(timeout);
+          answered.add('${ep.host}:${ep.port}');
+          secure.destroy();
+          raw = null;
+        } catch (_) {
+          // Filtered/refused: stays in line, just not promoted.
+        } finally {
+          raw?.destroy();
+        }
+      }(),
+  ]);
+  final out = [
+    for (final ep in endpoints)
+      if (answered.contains('${ep.host}:${ep.port}')) '${ep.host}:${ep.port}',
+  ];
+  log?.call(
+    'WARP probe: ${out.length}/${endpoints.length} MASQUE endpoints answered TLS'
+    '${out.isEmpty ? '' : ' (${out.take(4).join(', ')})'}',
+  );
+  return out;
+}
+
+/// Moves candidates whose endpoint answered a probe to the
+/// front (stable order). [aliveLabels] holds endpoint strings
+/// as they appear in [warpCandidateLabel] ('162.159.192.1:2408'
+/// or '162.159.198.2:443'). Nothing is removed.
+List<String> promoteProbedWarpCandidates(
+  List<String> candidates,
+  Set<String> aliveEndpoints,
+) {
+  if (aliveEndpoints.isEmpty) return candidates;
+  final alive = <String>[], rest = <String>[];
+  for (final c in candidates) {
+    final label = warpCandidateLabel(c);
+    final ep = label.split(' ').last;
+    (aliveEndpoints.contains(ep) ? alive : rest).add(c);
+  }
+  return [...alive, ...rest];
 }

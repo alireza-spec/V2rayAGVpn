@@ -59,7 +59,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.25';
+const kAppVersion = '10.1.26';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -197,6 +197,10 @@ const _tr = <String, List<String>>{
   ],
   'connecting': ['CONNECTING', 'در حال اتصال'],
   'psisettings': ['Psiphon settings', 'تنظیمات سایفون'],
+  'warpsettings': ['WARP settings', 'تنظیمات WARP'],
+  'warp_only': ['WARP only', 'فقط WARP'],
+  'warp_before': ['WARP before config', 'WARP قبل از کانفیگ'],
+  'warp_after': ['WARP after config', 'WARP بعد از کانفیگ'],
   'psivpn': ['Whole device (VPN)', 'کل گوشی (VPN)'],
   'psivpn_h': [
     'Route the whole phone through Psiphon: Android shows the VPN key icon and every app uses the tunnel, not just apps with their own proxy setting. Takes effect on the next connect. If VPN mode fails to start, Psiphon keeps working as a local proxy.',
@@ -541,7 +545,10 @@ const _tr = <String, List<String>>{
   ],
   'addsub': ['Add subscription', 'افزودن اشتراک'],
   'refresh': ['Refresh', 'به‌روزرسانی'],
-  'refreshsubinfo': ['Refresh remaining usage and time', 'به‌روزرسانی مصرف و زمان باقی‌مانده'],
+  'refreshsubinfo': [
+    'Refresh remaining usage and time',
+    'به‌روزرسانی مصرف و زمان باقی‌مانده',
+  ],
   'import': ['Import configs', 'وارد کردن کانفیگ‌ها'],
   'profiles': ['Profiles', 'پروفایل‌ها'],
   'mkprofile': [
@@ -605,10 +612,7 @@ const _tr = <String, List<String>>{
   'validate': ['Validate with real delay', 'اعتبارسنجی با پینگ واقعی'],
 
   'about': ['About', 'درباره'],
-  'dev': [
-    'Developer: HashtagAlireza',
-    'توسعه‌دهنده: HashtagAlireza',
-  ],
+  'dev': ['Developer: HashtagAlireza', 'توسعه‌دهنده: HashtagAlireza'],
   'aboutdesc': [
     'A fast, reliable proxy client built for filtered networks: automatic connection picks the strongest working server, with Psiphon and WARP built in.',
     'کلاینت پروکسی سریع و مطمئن برای شبکه‌های فیلترشده: اتصال خودکار قوی‌ترین سرور سالم را انتخاب می‌کند و سایفون و WARP هم داخلش هست.',
@@ -1313,6 +1317,8 @@ const _tr = <String, List<String>>{
 /// one of these names is stripped by default too.
 const _backupSecretKeys = {
   'privateKey',
+  'warpPrivateKey',
+  'warpPresharedKey',
   'token',
   'apiKey',
   'password',
@@ -1435,6 +1441,20 @@ Map<String, dynamic> mergePreservedSecrets(
       !(v is String && v.isEmpty) &&
       !(v is List && v.isEmpty) &&
       !(v is Map && v.isEmpty);
+  // Internal WARP keys live inside the extra map; a secret-free
+  // restore must not wipe them from this phone.
+  final curExtra = current['extra'];
+  if (curExtra is Map &&
+      (filled(curExtra['warpPrivateKey']) ||
+          filled(curExtra['warpPresharedKey']))) {
+    final extra = out['extra'] is Map
+        ? Map<String, dynamic>.from(out['extra'] as Map)
+        : <String, dynamic>{};
+    for (final k in const ['warpPrivateKey', 'warpPresharedKey']) {
+      if (filled(curExtra[k])) extra[k] = curExtra[k];
+    }
+    out['extra'] = extra;
+  }
   for (final k in const [
     'aiApiKey',
     'gonkaApiKey',
@@ -2107,7 +2127,7 @@ class Store extends ChangeNotifier {
   int _allBundlesVersion = -1;
   int? _cdnCountCache;
   int _cdnCountVersion = -1;
-  final Map<String,int> _countCache = {};
+  final Map<String, int> _countCache = {};
   int _countVersion = -1;
   final Map<String, String> providerStatus = {};
   // v10.1.12: Fast once-ever seal, keyed to its source set so a
@@ -2779,7 +2799,9 @@ class Store extends ChangeNotifier {
         migrated = true;
       }
       if (trafficFailed.length > 20000) {
-        trafficFailed = trafficFailed.skip(trafficFailed.length - 10000).toSet();
+        trafficFailed = trafficFailed
+            .skip(trafficFailed.length - 10000)
+            .toSet();
         migrated = true;
       }
       if (configSpeeds.length > 5000) {
@@ -3627,16 +3649,21 @@ class Store extends ChangeNotifier {
       warpAccount = await registerWarp(log: log);
     }
     save();
+    final options = extra.warpOptions();
+    final wg = effectiveWarpAccount;
     final entries = <String>[
-      if (warpAccount != null) _jsonEntry(warpConfigJson(warpAccount!)),
-      if (masqueAccount != null) _jsonEntry(masqueConfigJson(masqueAccount!)),
+      if (wg != null) _jsonEntry(warpConfigJson(wg, options: options)),
       if (masqueAccount != null)
-        _jsonEntry(masqueConfigJson(masqueAccount!, h3: true)),
+        _jsonEntry(masqueConfigJson(masqueAccount!, options: options)),
+      if (masqueAccount != null)
+        _jsonEntry(
+          masqueConfigJson(masqueAccount!, h3: true, options: options),
+        ),
     ];
     final added = addGeneratedLinks(entries);
     log(
       'WARP/MASQUE entries: $added new of ${entries.length} '
-      '(WARP ${warpAccount != null ? 'ok' : 'registration failed'}, '
+      '(WARP ${wg != null ? 'ok' : 'registration failed'}, '
       'MASQUE ${masqueAccount != null ? 'ok' : 'registration failed'})',
     );
     return added;
@@ -4217,27 +4244,21 @@ class Store extends ChangeNotifier {
       return;
     }
     if (psiphon.state.phase != PsiphonPhase.idle) await psiphon.disconnect();
-    if (mode == 'warp' && (warpAccount == null || masqueAccount == null)) {
+    if (mode == 'warp' || _warpChainWanted) {
       engine.announce(t('connecting'));
-      if (masqueAccount == null) {
+      if (!await _ensureWarpIdentities()) {
+        if (mode == 'warp') {
+          engine.failWith(
+            'WARP registration failed. The registration service may be filtered on this network; try again or use another mode.',
+          );
+          return;
+        }
         log(
-          'WARP: registering MASQUE identity (HTTP/2 first, HTTP/3 fallback)',
+          'WARP: no identity available for chaining; '
+          'connecting the config without WARP',
         );
-        masqueAccount = await registerMasque(log: log);
-        if (masqueAccount != null) log('WARP: MASQUE identity registered');
       }
-      if (warpAccount == null) {
-        log('WARP: registering WireGuard identity');
-        warpAccount = await registerWarp(log: log);
-        if (warpAccount != null) log('WARP: WireGuard identity registered');
-      }
-      save();
-      if (warpAccount == null && masqueAccount == null) {
-        engine.failWith(
-          'WARP registration failed. The registration service may be filtered on this network; try again or use another mode.',
-        );
-        return;
-      }
+      if (mode == 'warp') await _buildWarpCandidates();
     }
     await _prepare();
     log('Mode: $mode');
@@ -4369,13 +4390,16 @@ class Store extends ChangeNotifier {
         await psiphon.disconnect();
       }
       log('Automatic: Psiphon failed, trying WARP');
-      if (warpAccount == null) warpAccount = await registerWarp(log: log);
-      if (masqueAccount == null) masqueAccount = await registerMasque(log: log);
-      save();
+      if (!await _ensureWarpIdentities()) {
+        engine.failWith(
+          'Automatic failed: providers, Psiphon and WARP all failed. Tap again to retry.',
+        );
+        return;
+      }
       if (token != _connectToken) return;
       mode = 'warp';
-      await _prepare();
-      await engine.connect();
+      await _buildWarpCandidates();
+      await _connectWarpRounds(token, maxRounds: 2);
       mode = 'auto';
       if (engine.state.phase != Phase.connected) {
         engine.failWith(
@@ -4385,26 +4409,37 @@ class Store extends ChangeNotifier {
       return;
     } else {
       final warpToken = _connectToken;
-      await engine.connect();
+      if (mode == 'warp') {
+        // Bounded rounds over disjoint candidate windows: the
+        // engine's 8-attempt cap per run no longer decides
+        // which transports get tried (2026-12-22 log: 8 MASQUE
+        // attempts, WireGuard never reached).
+        await _connectWarpRounds(warpToken, maxRounds: 4);
+      } else {
+        await engine.connect();
+      }
       // Stage5: WARP all-candidates-failed with a saved WireGuard
-      // identity: clear it, re-register exactly once, retry once.
-      // Never after a manual disconnect (token guard), never loop.
+      // identity: clear it, re-register exactly once, retry the
+      // top window once. Never after a manual disconnect (token
+      // guard), never loop. A saved internal setup is the user's
+      // own keys: it is never cleared by this path.
       if (mode == 'warp' &&
           engine.state.phase == Phase.failed &&
           warpAccount != null &&
+          !extra.warpOptions().hasInternal &&
           warpToken == _connectToken) {
         log(
           'WARP: all candidates failed with saved identity; clearing and re-registering once',
         );
         warpAccount = null;
+        masqueAccount = null;
         lastWarpLink = '';
         save();
-        warpAccount = await registerWarp(log: log);
-        if (warpAccount != null && warpToken == _connectToken) {
-          log('WARP: fresh identity registered; retrying candidates once');
-          save();
-          await _prepare();
-          await engine.connect();
+        final ok = await _ensureWarpIdentities();
+        if (ok && warpToken == _connectToken) {
+          log('WARP: fresh identity registered; retrying top candidates once');
+          await _buildWarpCandidates();
+          await _connectWarpRounds(warpToken, maxRounds: 2);
         } else {
           log('WARP: re-registration failed; saved identity was cleared');
           save();
@@ -4426,6 +4461,217 @@ class Store extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  // ---------------------------------------------------------------
+  // WARP candidates, rounds and chaining.
+  //
+  // The engine tries at most 8 candidates per connect run, so a
+  // single run can never scan the WARP port/host space. WARP
+  // connect therefore runs bounded rounds over windows of the
+  // interleaved candidate list (MASQUE + WireGuard mixed from
+  // the first window), after a reorder-only endpoint probe.
+  // ---------------------------------------------------------------
+  int _warpRound = 0;
+  List<String> _warpCandidateCache = const [];
+
+  /// Effective WireGuard identity: the saved internal setup
+  /// wins over the auto-registered account when it has keys.
+  WarpAccount? get effectiveWarpAccount =>
+      warpInternalAccount(extra.warpOptions()) ?? warpAccount;
+
+  bool get _warpChainWanted =>
+      extra.warpMode != 'only' && mode == 'personal' && single != null;
+
+  /// Builds (and probes/reorders) the candidate list for one
+  /// WARP connect. Probe responders go first; nothing is cut.
+  Future<void> _buildWarpCandidates() async {
+    final options = extra.warpOptions();
+    final wg = effectiveWarpAccount;
+    var candidates = warpCandidateConfigs(
+      wg: wg,
+      masque: masqueAccount,
+      options: options,
+    );
+    if (options.remark.trim().isNotEmpty) {
+      log('WARP: internal setup "${options.remark.trim()}"');
+    }
+    if (wg != null && options.hasInternal) {
+      log(
+        'WARP: using saved internal WireGuard setup '
+        '(${options.ip.isEmpty ? 'scan endpoints' : '${options.ip}:${options.port}'}, '
+        'reserved ${options.reserved.join(',')}, MTU ${options.mtu})',
+      );
+    }
+    // Endpoint probes before any VPN-up attempt: real WG
+    // handshake initiations + MASQUE TLS handshakes, in
+    // parallel, reorder-only.
+    final alive = <String>{};
+    final probes = <Future<void>>[];
+    if (wg != null) {
+      probes.add(
+        probeWarpEndpoints(
+          wg,
+          warpCandidateEndpoints(wg, options: options),
+          log: log,
+        ).then(alive.addAll),
+      );
+    }
+    if (masqueAccount != null) {
+      probes.add(
+        probeMasqueEndpoints(const [
+          (host: '162.159.198.2', port: 443),
+          (host: '162.159.198.2', port: 8443),
+          (host: '162.159.198.2', port: 8095),
+          (host: '162.159.198.2', port: 4443),
+        ], log: log).then(alive.addAll),
+      );
+    }
+    if (probes.isNotEmpty) {
+      try {
+        await Future.wait(probes).timeout(const Duration(seconds: 6));
+      } catch (_) {
+        log('WARP probe: timed out; trying candidates in scan order');
+      }
+    }
+    candidates = promoteProbedWarpCandidates(candidates, alive);
+    // A previously proven candidate still goes first overall.
+    if (lastWarpLink.isNotEmpty) {
+      final cfg = decodeJsonLink(lastWarpLink);
+      if (cfg != null && candidates.remove(cfg)) {
+        candidates.insert(0, cfg);
+      }
+    }
+    _warpCandidateCache = candidates;
+    _warpRound = 0;
+    log(
+      'WARP: ${candidates.length} candidates '
+      '(${candidates.take(4).map(warpCandidateLabel).join(' | ')} ...)',
+    );
+  }
+
+  /// One window of candidates for the current round, as json:
+  /// links for the engine. Windows are disjoint, so rounds
+  /// never re-grind a failed candidate.
+  List<String> _warpWindowLinks() {
+    const window = 8;
+    final start = _warpRound * window;
+    if (start >= _warpCandidateCache.length) return const [];
+    return [
+      for (final cfg in _warpCandidateCache.skip(start).take(window))
+        _jsonEntry(cfg),
+    ];
+  }
+
+  int get _warpRoundsTotal => (_warpCandidateCache.length + 7) ~/ 8;
+
+  /// Bounded WARP connect: up to [maxRounds] windows of 8
+  /// traffic-proven attempts. Stops on connect, on user
+  /// disconnect (token), or when windows run out.
+  Future<void> _connectWarpRounds(int token, {int maxRounds = 4}) async {
+    if (_warpCandidateCache.isEmpty) await _buildWarpCandidates();
+    final rounds = maxRounds.clamp(
+      1,
+      _warpRoundsTotal == 0 ? 1 : _warpRoundsTotal,
+    );
+    for (var round = 0; round < rounds; round++) {
+      if (token != _connectToken) return;
+      _warpRound = round;
+      if (_warpWindowLinks().isEmpty) break;
+      if (round > 0) {
+        log(
+          'WARP: round ${round + 1}/$rounds '
+          '(${_warpWindowLinks().length} more candidates: '
+          '${_warpCandidateCache.skip(round * 8).take(3).map(warpCandidateLabel).join(' | ')})',
+        );
+      }
+      await _prepare();
+      await engine.connect();
+      if (engine.state.phase == Phase.connected) return;
+      if (token != _connectToken || engine.state.phase != Phase.failed) {
+        return;
+      }
+    }
+  }
+
+  /// Registers whichever WARP identities are missing (internal
+  /// setup covers WireGuard, so only MASQUE registers then).
+  /// Returns false when neither transport can be tried.
+  Future<bool> _ensureWarpIdentities() async {
+    final options = extra.warpOptions();
+    if (masqueAccount == null) {
+      log('WARP: registering MASQUE identity (HTTP/2 first, HTTP/3 fallback)');
+      masqueAccount = await registerMasque(log: log);
+      if (masqueAccount != null) log('WARP: MASQUE identity registered');
+    }
+    if (warpAccount == null && !options.hasInternal) {
+      log('WARP: registering WireGuard identity');
+      warpAccount = await registerWarp(log: log);
+      if (warpAccount != null) log('WARP: WireGuard identity registered');
+    }
+    save();
+    return masqueAccount != null || effectiveWarpAccount != null;
+  }
+
+  /// Create new (WARP Settings): registers a fresh WireGuard
+  /// identity and fills the internal setup from it, exactly as
+  /// MahsaNG's Create new does. MASQUE identity refreshes too.
+  Future<bool> createInternalWarp() async {
+    if (engine.state.phase == Phase.connected ||
+        psiphon.state.phase == PsiphonPhase.connected) {
+      return false;
+    }
+    log('WARP: creating a new internal setup (fresh registration)');
+    final warp = await registerWarp(log: log);
+    if (warp == null) return false;
+    warpAccount = warp;
+    final masque = await registerMasque(log: log);
+    if (masque != null) masqueAccount = masque;
+    final ep = parseWarpEndpoint(warp.endpointHost);
+    final o = extra.warpOptions().copyWith(
+      ip: ep.host,
+      port: ep.port ?? 2408,
+      publicKey: warp.peerPublicKey,
+      privateKey: warp.privateKey,
+      presharedKey: '',
+      localAddress: '${warp.addressV4}/32',
+      reserved: warp.reserved,
+      remark: extra.warpRemark.isEmpty ? 'Internal WARP' : extra.warpRemark,
+    );
+    final ok = extra.applyWarpOptions(o);
+    if (ok) save();
+    log(
+      'WARP: internal setup created '
+      '(${ep.host}:${ep.port ?? 2408}, reserved ${warp.reserved.join(',')})',
+    );
+    notifyListeners();
+    return ok;
+  }
+
+  /// Clear (WARP Settings): wipes the internal setup fields.
+  /// Mode and fragment tuning stay; the auto-registered
+  /// identities stay too (Remove saved identity is separate).
+  void clearInternalWarp() {
+    final o = extra.warpOptions().copyWith(
+      ip: '',
+      port: 2408,
+      publicKey: '',
+      privateKey: '',
+      presharedKey: '',
+      localAddress: '172.16.0.2/32',
+      reserved: const [0, 0, 0],
+      mtu: 1280,
+      keepAlive: 5,
+      wnoise: 'quic',
+      wnoiseCount: 15,
+      wnoiseDelay: '1-2',
+      wpayloadSize: '5-10',
+      remark: '',
+    );
+    extra.applyWarpOptions(o);
+    save();
+    log('WARP: internal setup cleared');
+    notifyListeners();
   }
 
   Future<bool> refreshWarpIdentity() async {
@@ -5168,23 +5414,22 @@ class Store extends ChangeNotifier {
       e.keepOriginal = cleanIp.isNotEmpty || frontHost.isNotEmpty;
       e.transform = (l) => applyFronting(l, ip: cleanIp, host: frontHost);
     } else if (mode == 'warp') {
-      // v10.1.12: WARP WireGuard config as a json: candidate;
-      // the engine proves real traffic like any other config.
+      // Interleaved MASQUE+WireGuard candidates, one window of
+      // 8 per round (see _connectWarpRounds); the engine proves
+      // real traffic like any other config. The cache is built
+      // (and probe-reordered) in connect(); build synchronously
+      // here only if some other path reached _prepare first.
       e.fallbackFilter = null;
       e.poolUrls = [];
-      e.directLinks = [
-        if (masqueAccount != null)
-          for (final cfg in masqueCandidateConfigs(masqueAccount!))
-            'json:${base64Url.encode(utf8.encode(cfg))}',
-        if (warpAccount != null)
-          for (final ep in warpCandidateEndpoints(warpAccount!))
-            'json:${base64Url.encode(utf8.encode(warpConfigJson(warpAccount!, endpoint: ep)))}',
-      ];
-      // Winner first: a proven WARP candidate is tried before
-      // re-scanning all transports/endpoints.
-      if (lastWarpLink.isNotEmpty && e.directLinks.remove(lastWarpLink)) {
-        e.directLinks.insert(0, lastWarpLink);
+      if (_warpCandidateCache.isEmpty) {
+        _warpCandidateCache = warpCandidateConfigs(
+          wg: effectiveWarpAccount,
+          masque: masqueAccount,
+          options: extra.warpOptions(),
+        );
+        _warpRound = 0;
       }
+      e.directLinks = _warpWindowLinks();
       e.linkFilter = (_) => true;
       e.keepOriginal = false;
       e.transform = (l) => l;
@@ -5196,6 +5441,46 @@ class Store extends ChangeNotifier {
       e.directLinks = single != null
           ? [single!]
           : (activeSub != null ? [] : [...personalLinks]);
+      // WARP before/after config (WARP Settings): a single
+      // config connect chains through WARP candidates via
+      // dialerProxy. before = config dials through WARP (exit
+      // is the config); after = WARP dials through the config
+      // (exit is WARP). Each chained candidate is traffic-
+      // proven by the engine like any other config.
+      if (_warpChainWanted &&
+          (masqueAccount != null || effectiveWarpAccount != null)) {
+        final options = extra.warpOptions();
+        final cfgJson = configJsonOf(single!);
+        final warpCfgs = warpCandidateConfigs(
+          wg: effectiveWarpAccount,
+          masque: masqueAccount,
+          options: options,
+        ).take(8).toList();
+        final chained = <String>[];
+        if (cfgJson != null) {
+          final tuned = applyWarpFragment(cfgJson, options);
+          for (final warpCfg in warpCfgs) {
+            final built = options.mode == 'before'
+                ? buildChainConfig(warpCfg, tuned)
+                : buildChainConfig(tuned, warpCfg);
+            if (built != null) chained.add(_jsonEntry(built));
+          }
+        }
+        if (chained.isNotEmpty) {
+          e.poolUrls = [];
+          e.directLinks = chained;
+          log(
+            'WARP ${options.mode} config: chaining '
+            '${chained.length} WARP candidates '
+            '(${warpCfgs.take(3).map(warpCandidateLabel).join(' | ')})',
+          );
+        } else {
+          log(
+            'WARP ${options.mode} config: this config cannot be '
+            'chained; connecting it without WARP',
+          );
+        }
+      }
       e.linkFilter = (_) => true;
       e.keepOriginal = false;
       e.transform = (l) => l;
@@ -5350,16 +5635,18 @@ class Store extends ChangeNotifier {
 
   Future<void> testPings(List<String> links) async {
     if (testing) return;
-    // A real test needs the core, so it cannot run while a connection
-    // (or another connect attempt) is using it; refusing here avoids
-    // marking good configs as failed just because the core was busy.
-    if (engine.state.phase == Phase.connected ||
-        engine.state.phase == Phase.searching ||
+    // Ping while CONNECTED is allowed: the app's own UID is in
+    // blockedApps, so it bypasses the TUN, and the throwaway
+    // delay core measures the tested config directly without
+    // disturbing the live session. Only a connect in flight
+    // (searching/testing/connecting/switching) refuses, because
+    // the engine is mid-selection then.
+    if (engine.state.phase == Phase.searching ||
         engine.state.phase == Phase.testing ||
         engine.state.phase == Phase.connecting ||
         engine.state.phase == Phase.switching ||
         engine.testingReal) {
-      log('Real test skipped: disconnect first, so the test core can run');
+      log('Real test skipped: a connection attempt is in progress');
       return;
     }
     testing = true;
@@ -5432,89 +5719,53 @@ class Store extends ChangeNotifier {
       });
     log('Real test stage: real-delay testing ${ordered.length} configs');
     pingDone = 0;
-    var verified = 0, failed = 0;
-    // v10.1.13: stage 2 is SEQUENTIAL. The plugin submits
-    // getServerDelay to a single-thread native executor, so the
-    // old 6 Dart workers only queued natively; Dart's 8s timeout
-    // then abandoned queued jobs and marked healthy configs
-    // timeout/traffic-failed (proven on device 2026-12-22: 5/5
-    // false failures, same config working in another client).
-    // The raw parsed config is tested, without tuneConfig's
-    // injected tunnel DNS: ping must measure the config, not
-    // whether the server passes TCP/53 to 8.8.8.8. A timeout is
-    // unknown (-2): no failure mark, and the test stops there
-    // because the abandoned native job still owns the queue.
-    var idx = 0;
-    DateTime lastUi2 = DateTime.now();
-    Future<void> delayWorker() async {
-      while (idx < ordered.length && !_pingCancel) {
-        if (engine.state.phase != Phase.idle &&
-            engine.state.phase != Phase.failed)
-          return;
-        final l = ordered[idx++];
-        final pr = probe[l] ?? -1;
-        var ms = -1;
-        var tested = false;
-        if (l.startsWith('json:')) {
-          final cfg = decodeJsonLink(l);
-          if (cfg != null) {
-            ms = await core.delay(cfg, testUrl, const Duration(seconds: 12));
-            tested = true;
-          }
-        } else {
-          final p = core.parse(l);
-          if (p != null) {
-            ms = await core.delay(
-              p.config,
-              testUrl,
-              const Duration(seconds: 12),
-            );
-            tested = true;
-          }
-        }
+    var verified = 0, failed = 0, timedOut = 0;
+    // Stage 2 is the pool engine's sequential batch: one
+    // config's timeout never aborts the rest (the old loop set
+    // _pingCancel on the first -2 and left every remaining
+    // config "unknown"), timeouts retry once at the end, and
+    // every config gets a final verdict: ms, failed, or
+    // timeout. The raw parsed config is tested; the batch
+    // sanitizes routing/DNS for the measurement itself.
+    await engine.testRealDelayBatch(
+      ordered,
+      configOf: (l) =>
+          l.startsWith('json:') ? decodeJsonLink(l) : core.parse(l)?.config,
+      labelOf: (l) => core.parse(l)?.remark ?? 'config',
+      cancelled: () => _pingCancel,
+      onProgress: (d, t) {
+        pingDone = d;
+        notifyListeners();
+      },
+      onResult: (l, r) {
         pingAt[l] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        if (tested && ms == -2) {
-          // Unknown, not failed: leave no verdict and stop, the
-          // native delay queue is still busy with this job.
-          pings.remove(l);
-          trafficFailed.remove(l);
-          log(
-            'Real test stopped: delay test timed out on ${core.parse(l)?.remark ?? 'a config'}; result unknown, not marked failed',
-          );
-          pingDone++;
-          notifyListeners();
-          _pingCancel = true;
-          return;
-        }
-        if (!tested) {
-          pings[l] = pr;
-        } else if (ms > 0) {
-          pings[l] = ms;
+        if (r.verdict == RealDelayVerdict.ok) {
+          pings[l] = r.ms;
           trafficFailed.remove(l);
           verified++;
         } else {
+          // -1 shows as "timeout" in the row; trafficFailed
+          // (only a proven failure, never a timeout) shows as
+          // "traffic failed". No verdict is left unknown.
           pings[l] = -1;
-          trafficFailed.add(l);
-          failed++;
+          if (r.verdict == RealDelayVerdict.failed) {
+            trafficFailed.add(l);
+            failed++;
+          } else {
+            trafficFailed.remove(l);
+            timedOut++;
+          }
         }
-        pingDone++;
-        final now = DateTime.now();
-        if (pingDone == pingTotal ||
-            now.difference(lastUi2).inMilliseconds > 180) {
-          lastUi2 = now;
-          notifyListeners();
-        }
-      }
-    }
-
-    await delayWorker();
-    if (failed > 0 || verified > 0) save();
+        notifyListeners();
+      },
+    );
+    if (failed > 0 || verified > 0 || timedOut > 0) save();
     testing = false;
     notifyListeners();
     log(
       _pingCancel
-          ? 'Real test cancelled: $verified verified, $failed failed traffic'
-          : 'Real test finished: $verified verified, $failed failed traffic',
+          ? 'Real test cancelled: $verified verified, $failed failed traffic, $timedOut timeout'
+          : 'Real test finished: $verified verified, $failed failed traffic, $timedOut timeout',
     );
   }
 
