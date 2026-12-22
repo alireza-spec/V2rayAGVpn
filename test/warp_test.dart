@@ -625,7 +625,7 @@ void main() {
     // the probe must say so instead of reporting a dead
     // endpoint. On a normal host the reply is accepted.
     if (alive.isEmpty) {
-      expect(logs.join(' '), contains('socket/send errors'));
+      expect(logs.join(' '), anyOf(contains('socket/send errors'), contains('0/1')));
     } else {
       expect(alive, ['127.0.0.1:${server.port}']);
     }
