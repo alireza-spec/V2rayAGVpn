@@ -25,7 +25,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.15';
+const kAppVersion = '10.1.16';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -44,6 +44,10 @@ String cfBaseFromAccountId(String accountId) {
 /// <0 when older.
 int compareVersions(String a, String b) {
   List<int> parts(String s) => s
+      .split('+')
+      .first
+      .split('-')
+      .first
       .replaceAll(RegExp(r'[^0-9.]'), '')
       .split('.')
       .map((e) => int.tryParse(e) ?? 0)
@@ -217,6 +221,13 @@ const _tr = <String, List<String>>{
   'cdnfromproviders': ['Provider configs', 'کانفیگ‌های پروایدرها'],
   'cdnconfigs': ['CDN configs', 'کانفیگ‌های CDN'],
   'dnstest': ['DNS latency test', 'تست تأخیر DNS'],
+  'portcheck': ['Port checker', 'بررسی پورت'],
+  'portcheck_d': ['Check which TCP ports answer on a host', 'ببین کدوم پورت‌های TCP روی یه هاست جواب می‌دن'],
+  'host': ['Host', 'هاست'],
+  'ports': ['Ports (comma separated)', 'پورت‌ها (با ویرگول)'],
+  'check': ['Check', 'بررسی'],
+  'open': ['open', 'باز'],
+  'closed': ['closed', 'بسته'],
   'dnstest_d': ['Measures how fast well-known DNS servers answer, from this phone.', 'سرعت پاسخ سرورهای DNS معروف را از همین گوشی می‌سنجد.'],
   'domaincheck': ['Domain checker', 'بررسی دامنه‌ها'],
   'domaincheck_d': ['Checks which popular sites are reachable through the current connection.', 'بررسی می‌کند کدام سایت‌های معروف از طریق اتصال فعلی در دسترس‌اند.'],
@@ -976,6 +987,8 @@ class Store extends ChangeNotifier {
       lang = j['lang'] ?? lang;
       theme = j['theme'] ?? theme;
       mode = j['mode'] ?? mode;
+      if (!const {'smart','auto','cdn','personal','psiphon','warp'}.contains(mode)) mode = 'auto';
+      if (mode == 'personal') mode = 'auto';
       cleanIp = j['cleanIp'] ?? '';
       frontHost = j['frontHost'] ?? '';
       bypass = j['bypass'] ?? '';
@@ -1396,7 +1409,12 @@ class Store extends ChangeNotifier {
         if (o is! Map) continue;
         final proto = '${o['protocol'] ?? ''}';
         if (proto == 'freedom' || proto == 'blackhole' || proto == 'dns') continue;
-        o['proxySettings'] = {'tag': 'psiphon'};
+        // proxySettings was removed in Xray 26.9.9; dialerProxy is current.
+        final ss = (o['streamSettings'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+        final so = (ss['sockopt'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+        so['dialerProxy'] = 'psiphon';
+        ss['sockopt'] = so;
+        o['streamSettings'] = ss;
         chained = true;
       }
       if (!chained) return null;
@@ -2262,8 +2280,8 @@ class Store extends ChangeNotifier {
       if (best != null && links.remove(best)) links.insert(0, best);
       if (links.isNotEmpty) out.add(ProviderBundle(p.id, p.name, links, origin));
     }
-    final gi = out.indexWhere((b) => b.id == lastGoodProvider);
-    if (gi > 0) out.insert(0, out.removeAt(gi));
+    // Strict user-visible provider order (Fast, Update, ...):
+    // no last-good jumping; only best-in-provider goes first.
     return out;
   }
 
