@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a reproducible V2rayAG problem
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste API keys, tokens, private subscription links or backup files.
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: v10.1.12
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone and Android version
+      placeholder: Phone model, Android 14
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Connection mode
+      options:
+        - Smart
+        - Automatic
+        - CDN Fronting
+        - Personal
+        - Psiphon
+        - WARP
+        - Settings / tools
+        - AI chat
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: What did you tap, in order?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result and exact error text
+    validations:
+      required: true
+  - type: textarea
+    id: network
+    attributes:
+      label: Network
+      placeholder: Operator or Wi-Fi, and whether other VPN apps connect

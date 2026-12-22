@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest a real, testable improvement
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      placeholder: What cannot you do today, or what works badly?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      placeholder: What should happen, step by step?
+    validations:
+      required: true
+  - type: textarea
+    id: proof
+    attributes:
+      label: How can it be proven on a real phone?
+      placeholder: What would the user see or measure when it works?
+    validations:
+      required: true
