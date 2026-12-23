@@ -52,8 +52,13 @@ Future<void> main() async {
     // paths surface the real error when the user taps connect.
   }
   final s = Store(core, await loadPool());
-  await s.load();
-  await s.restoreSession();
+  try {
+    await s.load().timeout(const Duration(seconds: 15));
+    await s.restoreSession().timeout(const Duration(seconds: 15));
+  } catch (_) {
+    // Never black-screen on a damaged store / stale session:
+    // the UI opens and connect paths surface real errors.
+  }
   s.prewarmBackground(); // immediate, on cached configs
   s.initAllProviders().then(
     (_) => s.prewarmBackground(),

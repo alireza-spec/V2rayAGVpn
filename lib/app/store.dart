@@ -60,7 +60,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.28';
+const kAppVersion = '10.1.29';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -111,6 +111,9 @@ bool updateAvailableFor(String tagName, String buildNum) {
 /// re-migrated on EVERY launch: an explicit teal pick turned
 /// blue again, and a saved Personal mode was forced back to
 /// Automatic, so neither choice could ever stick. Pure.
+int _nearestOffered(int v, List<int> offered) =>
+    offered.reduce((a, b) => (v - a).abs() <= (v - b).abs() ? a : b);
+
 ({int accent, String mode, int accentVersion, int modeVersion, bool changed})
 migrateAccentMode({
   required int accent,
@@ -2696,9 +2699,14 @@ class Store extends ChangeNotifier {
       psiWildFamily = j['psiWildFamily'] ?? '';
       psiWildRegion = j['psiWildRegion'] ?? '';
       psiInproxy = j['psiInproxy'] == true;
-      psiInproxyMaxClients =
-          (j['psiInproxyMaxClients'] as num?)?.toInt().clamp(1, 50) ?? 10;
-      psiInproxyMbps = (j['psiInproxyMbps'] as num?)?.toInt().clamp(1, 20) ?? 2;
+      psiInproxyMaxClients = _nearestOffered(
+        (j['psiInproxyMaxClients'] as num?)?.toInt() ?? 10,
+        const [5, 10, 20, 50],
+      );
+      psiInproxyMbps = _nearestOffered(
+        (j['psiInproxyMbps'] as num?)?.toInt() ?? 2,
+        const [1, 2, 5, 10, 20],
+      );
       _syncInproxy();
       if (j['providerEnabled'] is Map)
         (j['providerEnabled'] as Map).forEach(
@@ -2878,6 +2886,27 @@ class Store extends ChangeNotifier {
       profiles = (j['profiles'] as Map<String, dynamic>? ?? {}).map(
         (k, v) => MapEntry(k, List<String>.from(v)),
       );
+      // Last connection survives reopen: mode + the exact
+      // single config / subscription it pointed at. Restored
+      // only while they still exist; a deleted sub/config
+      // falls back cleanly instead of reconnecting a ghost.
+      single = j['single'] as String?;
+      activeSub = j['activeSub'] as String?;
+      if (activeSub != null && !mySubs.contains(activeSub)) {
+        activeSub = null;
+      }
+      if (single != null &&
+          !single!.startsWith('json:') &&
+          !myLinks.contains(single) &&
+          !favorites.contains(single) &&
+          !profiles.values.any((l) => l.contains(single)) &&
+          !subLinks.values.any((l) => l.contains(single))) {
+        single = null;
+      }
+      if (mode == 'personal' && single == null && activeSub == null &&
+          mySubs.isEmpty && personalLinks.isEmpty) {
+        mode = 'auto';
+      }
       // Persist one-time migrations immediately. Previously the provider
       // migration only lived in memory, so a user's later provider
       // changes could be reset by the next launch; now the flag is on
@@ -2996,6 +3025,12 @@ class Store extends ChangeNotifier {
   bool _writeDirty = false;
 
   void save() {
+    if (_loadFailed) {
+      // Damaged store: never overwrite the recoverable file
+      // with half-default in-memory state.
+      notifyListeners();
+      return;
+    }
     // Coalesce hard: whole-store JSON (srcCache ~17k configs) must
     // never encode back-to-back on the UI isolate (v10.1.23 ANR:
     // log persist + snapshot + refresh saves stacked up).
@@ -3012,6 +3047,8 @@ class Store extends ChangeNotifier {
     'lang': lang,
     'theme': theme,
     'mode': mode,
+    'single': single,
+    'activeSub': activeSub,
     'cleanIp': cleanIp,
     'frontHost': frontHost,
     'bypass': bypass,
@@ -3246,6 +3283,7 @@ class Store extends ChangeNotifier {
 
   Future<void> disconnectAll() async {
     _connectToken++;
+    _linkGen++; // a pending server-tap connect must not resume
     // A disconnect supersedes any in-flight connect/Wild/smart
     // run: releasing the guards here lets the very next tap
     // (or connectLink's disconnect-then-connect) start at
@@ -3259,7 +3297,10 @@ class Store extends ChangeNotifier {
     _wildCancel = true;
     wildRunning = false;
     _flushLogDeduper();
-    connectedViaTab = -1;
+    // Last connection stays selected after disconnect:
+    // mode/single/activeSub/connectedViaTab are NOT reset,
+    // so tapping Connect reconnects the same mode/server.
+    // Only the user picking another mode changes it.
     // Every step is guarded: one failing stop (relay, engine,
     // Psiphon) must never leave the rest running or the flags
     // claiming a session the user just ended.
@@ -4710,6 +4751,10 @@ class Store extends ChangeNotifier {
         return;
       }
       log('Smart Connect: CDN failed, trying Psiphon');
+      if (psiMode != 'proxy' && !await core.requestPermission()) {
+        engine.failWith('Smart Connect: VPN permission was not granted.');
+        return;
+      }
       psiphonAttempts++;
       save();
       if (!await _configurePsiphon(protocols: _psiProtocols())) {
@@ -4762,6 +4807,10 @@ class Store extends ChangeNotifier {
           engine.state.phase != Phase.failed)
         return;
       log('Automatic: all providers failed, trying Psiphon');
+      if (psiMode != 'proxy' && !await core.requestPermission()) {
+        engine.failWith('Automatic: VPN permission was not granted.');
+        return;
+      }
       psiphonAttempts++;
       save();
       if (!await _configurePsiphon(protocols: _psiProtocols())) {
@@ -5555,9 +5604,16 @@ class Store extends ChangeNotifier {
           if (ms > 0 && ms < bestMs) {
             bestMs = ms;
             best = e.key;
-            pings[e.key] = ms;
-            pingAt[e.key] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-            trafficFailed.remove(e.key);
+            // Prewarm is background work: it must never
+            // overwrite a ping value the user measured in
+            // Servers (subs/single configs). Only the user's
+            // own ping action updates those rows.
+            if (!myLinks.contains(e.key) &&
+                !subLinks.values.any((l) => l.contains(e.key))) {
+              pings[e.key] = ms;
+              pingAt[e.key] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+              trafficFailed.remove(e.key);
+            }
             if (ms <= 300) break;
           }
         }
@@ -5853,12 +5909,20 @@ class Store extends ChangeNotifier {
       e.transform = (l) => l;
     } else if (mode == 'personal') {
       e.fallbackFilter = null;
+      // Cached sub configs first: re-fetching the panel live
+      // on every connect fails when the panel host is
+      // filtered, despite good cached configs + ping order.
+      final cachedSub = activeSub != null
+          ? (subLinks[activeSub!] ?? const <String>[])
+          : const <String>[];
       e.poolUrls = single != null
           ? []
-          : (activeSub != null ? [activeSub!] : [...mySubs]);
+          : (activeSub != null
+                ? (cachedSub.isEmpty ? [activeSub!] : <String>[])
+                : [...mySubs]);
       e.directLinks = single != null
           ? [single!]
-          : (activeSub != null ? [] : [...personalLinks]);
+          : (activeSub != null ? [...cachedSub] : [...personalLinks]);
       // WARP before/after config (WARP Settings): a single
       // config connect chains through WARP candidates via
       // dialerProxy. before = config dials through WARP (exit
@@ -6200,7 +6264,13 @@ class Store extends ChangeNotifier {
     timedOut = batchResults
         .where((r) => r.verdict == RealDelayVerdict.timeout)
         .length;
-    if (failed > 0 || verified > 0 || timedOut > 0) save();
+    if (failed > 0 || verified > 0 || timedOut > 0) {
+      save();
+      // Ping verdicts are user data: write now, not only on
+      // the coalesced timer, so leaving/killing the app
+      // right after a ping test cannot lose them.
+      unawaited(_writeStore());
+    }
     log(
       _pingCancel
           ? 'Real test cancelled: $verified verified, $failed failed traffic, $timedOut timeout'
@@ -6255,6 +6325,18 @@ class Store extends ChangeNotifier {
 
   /// Manual refresh of ONE subscription only (v34): the per-sub Refresh button
   /// in the Subs tab no longer re-fetches every subscription.
+  /// Identity key for a share link (endpoint+credential+
+  /// transport, remark/cosmetics ignored) so a subscription
+  /// refresh that rewrites the link text still matches the
+  /// config the user pinged/starred/connected.
+  String _linkIdentity(String l) {
+    final cfg = l.startsWith('json:')
+        ? decodeJsonLink(l)
+        : core.parse(l)?.config;
+    if (cfg == null) return l.split('#').first;
+    return candidateIdentityKey(Candidate(l, '', cfg, const SubInfo(url: '', known: false)));
+  }
+
   Future<void> refreshOneSub(String u) async {
     // v10.1.12: same fallback chain as provider sources (direct,
     // then Psiphon proxy, then core tunnel) — a panel blocked
@@ -6283,6 +6365,26 @@ class Store extends ChangeNotifier {
       final freshSet = fresh.toSet();
       final old = subLinks[u] ?? [];
       final oldSet = old.toSet();
+      // Carry ping verdicts across a refresh by config
+      // identity: panels routinely rewrite remark/params, so
+      // exact-link keys orphaned the user's measured pings
+      // (helixgaming screenshot: pings gone after revisit).
+      final oldByIdentity = <String, String>{};
+      for (final l in old) {
+        oldByIdentity.putIfAbsent(_linkIdentity(l), () => l);
+      }
+      for (final l in fresh) {
+        if (oldSet.contains(l) || pings.containsKey(l)) continue;
+        final prev = oldByIdentity[_linkIdentity(l)];
+        if (prev == null || prev == l) continue;
+        if (pings.containsKey(prev)) pings[l] = pings[prev]!;
+        if (pingAt.containsKey(prev)) pingAt[l] = pingAt[prev]!;
+        if (trafficFailed.contains(prev)) trafficFailed.add(l);
+        if (favorites.contains(prev) && !favorites.contains(l)) {
+          favorites[favorites.indexOf(prev)] = l;
+        }
+        if (single == prev) single = l;
+      }
       subLinks[u] = [
         ...old.where(freshSet.contains),
         ...fresh.where((l) => !oldSet.contains(l)),
@@ -7371,7 +7473,7 @@ class Store extends ChangeNotifier {
       final assets = j['assets'];
       if (assets is List) {
         for (final a in assets) {
-          if (a is Map && '${a['name']}'.contains('arm64'))
+          if (a is Map && '${a['name']}'.contains('arm64') && '${a['name']}'.endsWith('.apk'))
             apk = '${a['browser_download_url']}';
         }
       }
@@ -7776,15 +7878,15 @@ class Store extends ChangeNotifier {
     psiInproxyMbps = 2;
     _syncInproxy();
     fragment = true;
-    fragAll = false;
+    fragAll = true;
     fragLen = '100-200';
     fragInt = '10-20';
     strict = true;
     testUrl = 'http://cp.cloudflare.com/';
     autoSortAfterTest = true;
     deleteConfirm = false;
-    useIpv6 = false;
-    iranDirect = false;
+    useIpv6 = true;
+    iranDirect = true;
     dnsMode = 'auto';
     echConfig = '';
     cipherSuites = '';

@@ -22,6 +22,7 @@ import '../engine/fronting.dart';
 import '../engine/native.dart';
 import '../engine/pool_engine.dart';
 import '../engine/psiphon_engine.dart';
+import 'pages.dart' show FlagChip;
 import 'share_links.dart';
 import 'theme_colors.dart';
 
@@ -1735,6 +1736,306 @@ class _ChainState extends State<ChainPage> {
               }
             },
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// IP location lookup tool: enter any IPv4/IPv6, get
+/// country/city/region + ISP/org/timezone/flag from several
+/// independent sources (plurality consensus for country/city,
+/// richest record for details). Copyable result.
+class IpLookupPage extends StatefulWidget {
+  const IpLookupPage(this.s, {super.key});
+  final Store s;
+  @override
+  State<IpLookupPage> createState() => _IpLookupState();
+}
+
+class _IpLookupState extends State<IpLookupPage> {
+  final _ctl = TextEditingController();
+  bool _busy = false;
+  String _error = '';
+  Map<String, String> _r = {};
+
+  String _tr(String en, String fa) => widget.s.fa ? fa : en;
+
+  Future<Map<String, dynamic>?> _get(String url) async {
+    final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final res = await (await c.getUrl(Uri.parse(url)))
+          .close()
+          .timeout(const Duration(seconds: 9));
+      if (res.statusCode != 200) return null;
+      final body = await res.transform(utf8.decoder).join();
+      final j = jsonDecode(body);
+      return j is Map<String, dynamic> ? j : null;
+    } catch (_) {
+      return null;
+    } finally {
+      c.close(force: true);
+    }
+  }
+
+  Future<void> _lookup() async {
+    final ip = _ctl.text.trim();
+    if (InternetAddress.tryParse(ip) == null) {
+      setState(() => _error = _tr('Enter a valid IP address.', 'یه آی‌پی معتبر وارد کن.'));
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = '';
+      _r = {};
+    });
+    final urls = [
+      'http://ip-api.com/json/$ip?fields=status,country,countryCode,regionName,city,timezone,isp,org,as,query',
+      'https://ipwho.is/$ip',
+      'https://ipapi.co/$ip/json/',
+      'https://api.db-ip.com/v2/free/$ip',
+      'https://freeipapi.com/api/json/$ip',
+    ];
+    final answers = await Future.wait(urls.map(_get));
+    final rows = <Map<String, String>>[];
+    for (final j in answers) {
+      if (j == null || j['success'] == false || j['status'] == 'fail') continue;
+      String v(List<String> ks) {
+        for (final k in ks) {
+          final x = j[k];
+          if (x != null && '$x'.isNotEmpty && '$x' != 'null') return '$x';
+        }
+        // Nested: ipwho.is connection/timezone objects.
+        for (final k in ks) {
+          final parts = k.split('.');
+          if (parts.length == 2 && j[parts[0]] is Map) {
+            final x = (j[parts[0]] as Map)[parts[1]];
+            if (x != null && '$x'.isNotEmpty) return '$x';
+          }
+        }
+        return '';
+      }
+
+      final cc = v(['countryCode', 'country_code', 'country_code2', 'countryCode2']);
+      if (cc.length != 2) continue;
+      rows.add({
+        'country': v(['country', 'country_name', 'countryName']),
+        'cc': cc.toUpperCase(),
+        'region': v(['regionName', 'region', 'region_name', 'stateProv']),
+        'city': v(['city', 'cityName']),
+        'timezone': v(['timezone', 'timeZone', 'timezone.id']),
+        'isp': v(['isp', 'connection.isp']),
+        'org': v(['org', 'connection.org', 'organization']),
+        'asn': v(['as', 'asn', 'connection.asn']),
+      });
+    }
+    if (!mounted) return;
+    if (rows.isEmpty) {
+      setState(() {
+        _busy = false;
+        _error = _tr('No source answered for this IP. Try again.', 'هیچ منبعی واسه این آی‌پی جواب نداد. دوباره بزن.');
+      });
+      return;
+    }
+    String mode(String k) {
+      final counts = <String, int>{};
+      var best = '', bestN = 0;
+      for (final r in rows) {
+        final x = (r[k] ?? '').trim();
+        if (x.isEmpty) continue;
+        final n = (counts[x] ?? 0) + 1;
+        counts[x] = n;
+        if (n > bestN) {
+          best = x;
+          bestN = n;
+        }
+      }
+      return best;
+    }
+
+    // Richest record from the winning country fills details.
+    final cc = mode('cc');
+    final win = rows.where((r) => r['cc'] == cc).toList()
+      ..sort((a, b) => b.values.where((x) => x.isNotEmpty).length
+          .compareTo(a.values.where((x) => x.isNotEmpty).length));
+    String pick(String k) {
+      final m = mode(k);
+      if (m.isNotEmpty) return m;
+      for (final r in win) {
+        if ((r[k] ?? '').isNotEmpty) return r[k]!;
+      }
+      return '';
+    }
+
+    setState(() {
+      _busy = false;
+      _r = {
+        'ip': ip,
+        'country': pick('country'),
+        'cc': cc,
+        'region': pick('region'),
+        'city': pick('city'),
+        'timezone': pick('timezone'),
+        'isp': pick('isp'),
+        'org': pick('org'),
+        'asn': pick('asn'),
+        'sources': '${rows.length}',
+      };
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _r;
+    Widget row(String label, String value) => value.isEmpty
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 110,
+                  child: Text(label, style: TextStyle(color: mutedColor(context))),
+                ),
+                Expanded(
+                  child: SelectableText(
+                    value,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.copy_outlined, size: 18),
+                  tooltip: _tr('Copy', 'کپی'),
+                  onPressed: () => _copy(context, value, _tr('Copied', 'کپی شد')),
+                ),
+              ],
+            ),
+          );
+    final summary = r.isEmpty
+        ? ''
+        : [
+            r['ip'],
+            [r['city'], r['region'], r['country']]
+                .where((x) => (x ?? '').isNotEmpty)
+                .join(', '),
+            if ((r['isp'] ?? '').isNotEmpty) 'ISP: ${r['isp']}',
+            if ((r['org'] ?? '').isNotEmpty) 'Org: ${r['org']}',
+            if ((r['timezone'] ?? '').isNotEmpty) 'Timezone: ${r['timezone']}',
+          ].join('\n');
+    return Scaffold(
+      appBar: AppBar(title: Text(_tr('IP location lookup', 'موقعیت آی‌پی'))),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  TextField(
+                    controller: _ctl,
+                    keyboardType: TextInputType.text,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: _tr('IP address', 'آدرس آی‌پی'),
+                      hintText: '8.8.8.8',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.content_paste_outlined),
+                        tooltip: _tr('Paste', 'چسباندن'),
+                        onPressed: () async {
+                          final d = await Clipboard.getData('text/plain');
+                          if (d?.text != null) _ctl.text = d!.text!.trim();
+                        },
+                      ),
+                    ),
+                    onSubmitted: (_) => _lookup(),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : _lookup,
+                      icon: _busy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.travel_explore_outlined),
+                      label: Text(_tr('Look up', 'جستجو')),
+                    ),
+                  ),
+                  if (_error.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(_error, style: TextStyle(color: dangerColor(context))),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (r.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        // Clean real flag (Iran = Lion and Sun).
+                        FlagChip((r['cc'] ?? '').toLowerCase(), width: 64),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SelectableText(
+                                [r['city'], r['country']]
+                                    .where((x) => (x ?? '').isNotEmpty)
+                                    .join(', '),
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              SelectableText(
+                                r['ip'] ?? '',
+                                style: TextStyle(color: mutedColor(context)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy_all_outlined),
+                          tooltip: _tr('Copy all', 'کپی همه'),
+                          onPressed: () =>
+                              _copy(context, summary, _tr('Copied', 'کپی شد')),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 28),
+                    row(_tr('Country', 'کشور'), '${r['country']} (${r['cc']})'),
+                    row(_tr('Region', 'استان/ایالت'), r['region'] ?? ''),
+                    row(_tr('City', 'شهر'), r['city'] ?? ''),
+                    row('ISP', r['isp'] ?? ''),
+                    row(_tr('Organization', 'سازمان'), r['org'] ?? ''),
+                    row('ASN', r['asn'] ?? ''),
+                    row(_tr('Timezone', 'منطقه زمانی'), r['timezone'] ?? ''),
+                    row(_tr('Sources', 'منابع'), r['sources'] ?? ''),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

@@ -2021,6 +2021,8 @@ class _AiChatState extends State<AiChatPage> {
         });
       case _ActionKind.mode:
         s.mode = a.mode!;
+        s.single = null;
+        s.activeSub = null;
         s.save();
         if (!mounted) return;
         setState(() {
@@ -2238,6 +2240,8 @@ class _AiChatState extends State<AiChatPage> {
           await s.disconnectAll();
         }
         s.mode = 'psiphon';
+        s.single = null;
+        s.activeSub = null;
         s.psiCountry = code;
         s.save();
         unawaited(s.connect());

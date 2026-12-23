@@ -1013,10 +1013,10 @@ Map<String, String>? parseGeoBody(String body) {
       if (ip.isEmpty) return null;
       final loc = [
         d['city'],
-        d['country'] ?? d['country_name'],
+        d['country'] ?? d['country_name'] ?? d['countryName'],
       ].where((e) => e != null && '$e'.isNotEmpty).join(', ');
       final cc =
-          '${d['countryCode'] ?? d['country_code'] ?? (('${d['country']}'.length == 2) ? d['country'] : '')}';
+          '${d['countryCode'] ?? d['country_code'] ?? d['country_code2'] ?? (('${d['country']}'.length == 2) ? d['country'] : '')}';
       return {'ip': ip, 'loc': loc, 'cc': cc};
     }
   } catch (_) {}
@@ -1075,7 +1075,29 @@ Map<String, String>? geoConsensus(List<Map<String, String>?> answers) {
     final groups = byCc.values.toList()
       ..sort((a, b) => b.length.compareTo(a.length));
     final top = groups.first;
-    if (top.length < 2 || top.length * 2 <= located.length) return null;
+    // Plurality wins; only a tie for first place is unknown.
+    // The old strict-majority + >=2 rule discarded most real
+    // answers (one located source + agreeing plain IPs, or
+    // 2 TR vs 1 IR vs 1 DE) and the card stayed "-" for
+    // 80-90% of connects. Every answer here was fetched
+    // THROUGH the tunnel (pinned routing on the throwaway
+    // core), so a lone located answer with no contradiction
+    // is measured data, not a guess.
+    if (groups.length > 1 && groups[1].length == top.length) {
+      // Country tie: still return the exit IP when the IP
+      // itself is agreed, location stays unknown and the
+      // retry loop keeps hunting for a located consensus.
+      final ips = <String, int>{};
+      for (final a in located) {
+        ips[a['ip']!] = (ips[a['ip']!] ?? 0) + 1;
+      }
+      plainIps.forEach((ip, n) => ips[ip] = (ips[ip] ?? 0) + n);
+      final bestIp = _geoMode(ips.keys.expand((k) => List.filled(ips[k]!, k)));
+      if ((ips[bestIp] ?? 0) >= 2) {
+        return {'ip': bestIp, 'loc': '', 'cc': ''};
+      }
+      return null;
+    }
     return {
       'ip': _geoMode(top.map((e) => e['ip']!)),
       'loc': _geoMode(top.map((e) => e['loc']!)),
@@ -1094,7 +1116,7 @@ Map<String, String>? geoConsensus(List<Map<String, String>?> answers) {
       tie = true;
     }
   });
-  if (best == null || bestN < 2 || tie) return null;
+  if (best == null || tie) return null;
   return {'ip': best!, 'loc': '', 'cc': ''};
 }
 
@@ -2038,8 +2060,12 @@ class PoolEngine {
           (geo['ip'] ?? '').isNotEmpty) {
         _ip = geo['ip'];
         _ipMeasured = true;
-        _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc'] ?? ''}'.trim();
-        _cc = _normCc(geo['cc']);
+        // Freeze: an IP-only answer never blanks a saved
+        // location for the same session.
+        if ((geo['loc'] ?? '').isNotEmpty) {
+          _loc = '${flagOf(geo['cc'] ?? '')} ${geo['loc']}'.trim();
+          _cc = _normCc(geo['cc']);
+        }
         _emit();
       }
     } catch (_) {}
@@ -2625,7 +2651,9 @@ class PoolEngine {
     unawaited(_refreshSub());
     // v1.0.5: location was decoupled from the verdict above; fill it
     // in the background now that the session is connected.
-    if (p.geo == null) _refreshGeoInBackground(c.link);
+    if (p.geo == null || (p.geo?['loc'] ?? '').isEmpty) {
+      _refreshGeoInBackground(c.link);
+    }
     if (_serverHost != null && _serverHost!.isNotEmpty) {
       unawaited(_refreshServerIp(_serverHost!));
     }
@@ -2640,9 +2668,11 @@ class PoolEngine {
   Future<void> _refreshServerIp(String host) async {
     bool stale() =>
         !_wanted || _phase != Phase.connected || _serverHost != host;
-    for (var attempt = 0; attempt < 2; attempt++) {
+    for (var attempt = 0; ; attempt++) {
       if (attempt > 0) {
-        await Future.delayed(const Duration(seconds: 10));
+        await Future.delayed(
+          Duration(seconds: attempt < 3 ? 10 : 60),
+        );
         if (stale()) return;
       }
       try {
@@ -2805,22 +2835,24 @@ class PoolEngine {
         }
         _emit(); // exit IP fills in while location retries run
       }
-      if (attempt >= kGeoRetryDelays.length) {
+      // Retry until it lands, for as long as this same config
+      // stays connected: exit IP + location must resolve on
+      // every connect, not give up after ~2 minutes and leave
+      // "-" for the whole session. Backoff caps at 60s; logs
+      // throttle after the first cycle so Logs stays readable.
+      final wait = attempt < kGeoRetryDelays.length
+          ? kGeoRetryDelays[attempt]
+          : const Duration(seconds: 60);
+      if (attempt == kGeoRetryDelays.length) {
         _geoLoading = false;
-        _emitLog(
-          (_ip ?? '').isEmpty
-              ? 'Location lookup failed: exit IP and location unknown '
-                    '(no geo consensus through the tunnel)'
-              : 'Location: unknown (exit IP $_ip, no geo consensus)',
-        );
         _emit();
-        return;
       }
-      final wait = kGeoRetryDelays[attempt];
-      _emitLog(
-        'Location lookup failed, retrying in ${wait.inSeconds}s '
-        '(attempt ${attempt + 2}/${kGeoRetryDelays.length + 1})',
-      );
+      if (attempt < kGeoRetryDelays.length || attempt % 5 == 0) {
+        _emitLog(
+          'Location lookup failed, retrying in ${wait.inSeconds}s '
+          '(attempt ${attempt + 2}, until it resolves)',
+        );
+      }
       await Future.delayed(wait);
       if (stale()) {
         clear();
@@ -3969,6 +4001,8 @@ class PoolEngine {
     'https://api64.ipify.org?format=json',
     'https://checkip.amazonaws.com',
     'https://ifconfig.me/ip',
+    'https://api.db-ip.com/v2/free/self',
+    'https://freeipapi.com/api/json',
   ];
 
   /// The connected config for a throwaway-core geo lookup: the
@@ -4275,6 +4309,7 @@ String? _normCc(Object? cc) {
 }
 
 String flagOf(String cc) {
+  if (cc.toUpperCase() == 'IR') return '🦁☀️';
   final c = cc.toUpperCase();
   if (!RegExp(r'^[A-Z]{2}$').hasMatch(c)) return '';
   return String.fromCharCodes(c.codeUnits.map((x) => 0x1F1E6 + x - 65));

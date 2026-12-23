@@ -1121,7 +1121,11 @@ class _WarpSettingsState extends State<WarpSettingsPage> {
   void _setMode(String mode) {
     x.warpMode = mode;
     // WARP only is the Home WARP mode itself, not a label.
-    if (mode == 'only') s.mode = 'warp';
+    if (mode == 'only') {
+      s.mode = 'warp';
+      s.single = null;
+      s.activeSub = null;
+    }
     s.save();
     setState(() {});
     _nextConnectNotice(context, s);

@@ -21,7 +21,7 @@ void main() {
       }
       // Union Jack / Iran emblem are not simple geometry: sprite.
       expect(hasVectorFlag('gb'), isFalse);
-      expect(hasVectorFlag('ir'), isFalse);
+      expect(hasVectorFlag('ir'), isTrue); // Lion and Sun
       expect(hasVectorFlag('US'), isTrue);
     });
 

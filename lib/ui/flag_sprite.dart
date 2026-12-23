@@ -103,6 +103,7 @@ const vectorFlagCodes = <String>{
   'mm',
   'la',
   'kr',
+  'ir', // Lion and Sun (شیر و خورشید), never the current emblem
 };
 
 bool hasVectorFlag(String code) => vectorFlagCodes.contains(code.toLowerCase());
@@ -255,6 +256,7 @@ double _flagAspect(String code) => switch (code) {
   'np' => 0.82,
   'qa' => 2.55,
   'gb' => 2.0,
+  'ir' => 1.75,
   _ => 1.5,
 };
 
@@ -375,6 +377,71 @@ void _nordic(
 void _paintFlag(Canvas cv, String code, double w, double h) {
   final white = _c(0xFFFFFFFF);
   switch (code) {
+    case 'ir':
+      // Lion and Sun flag of Iran (شیر و خورشید): green /
+      // white / red bands, gold sun with rays behind a lion
+      // holding a sword, centred on the white band. Painted
+      // as vectors so it stays clean at chip and button size.
+      _bands(cv, w, h, [_c(0xFF239F40), white, _c(0xFFDA0000)]);
+      final cx = w / 2;
+      final cy = h * 0.50;
+      final gold = _c(0xFFF2A900);
+      final dark = _c(0xFF7A4A00);
+      // Sun rays.
+      final sunC = Offset(cx, cy - h * 0.055);
+      final rayPath = Path();
+      for (var i = 0; i < 24; i++) {
+        final a = i * math.pi / 12;
+        final a1 = a - 0.055, a2 = a + 0.055;
+        final r1 = h * 0.062, r2 = h * (i.isEven ? 0.118 : 0.098);
+        rayPath
+          ..moveTo(sunC.dx + r1 * math.cos(a1), sunC.dy + r1 * math.sin(a1))
+          ..lineTo(sunC.dx + r2 * math.cos(a), sunC.dy + r2 * math.sin(a))
+          ..lineTo(sunC.dx + r1 * math.cos(a2), sunC.dy + r1 * math.sin(a2))
+          ..close();
+      }
+      cv.drawPath(rayPath, Paint()..color = gold);
+      _disc(cv, sunC, h * 0.066, gold);
+      _disc(cv, sunC, h * 0.066, gold);
+      // Lion silhouette (profile, facing left, sword raised).
+      final u = h / 100;
+      Offset pt(double x, double y) => Offset(cx + x * u, cy + y * u);
+      final lion = Path()
+        ..moveTo(pt(-9, 12).dx, pt(-9, 12).dy)
+        ..quadraticBezierTo(pt(-11, 4).dx, pt(-11, 4).dy, pt(-8, 0).dx, pt(-8, 0).dy)
+        ..quadraticBezierTo(pt(-13, -3).dx, pt(-13, -3).dy, pt(-12, -8).dx, pt(-12, -8).dy)
+        ..quadraticBezierTo(pt(-9, -12).dx, pt(-9, -12).dy, pt(-5, -11).dx, pt(-5, -11).dy)
+        ..quadraticBezierTo(pt(-2, -8).dx, pt(-2, -8).dy, pt(1, -6).dx, pt(1, -6).dy)
+        ..quadraticBezierTo(pt(7, -7).dx, pt(7, -7).dy, pt(10, -4).dx, pt(10, -4).dy)
+        ..quadraticBezierTo(pt(14, -9).dx, pt(14, -9).dy, pt(15, -14).dx, pt(15, -14).dy)
+        ..quadraticBezierTo(pt(17, -8).dx, pt(17, -8).dy, pt(14, -2).dx, pt(14, -2).dy)
+        ..quadraticBezierTo(pt(13, 3).dx, pt(13, 3).dy, pt(11, 6).dx, pt(11, 6).dy)
+        ..lineTo(pt(12, 12).dx, pt(12, 12).dy)
+        ..lineTo(pt(8, 12).dx, pt(8, 12).dy)
+        ..quadraticBezierTo(pt(7, 7).dx, pt(7, 7).dy, pt(3, 7).dx, pt(3, 7).dy)
+        ..lineTo(pt(2, 12).dx, pt(2, 12).dy)
+        ..lineTo(pt(-2, 12).dx, pt(-2, 12).dy)
+        ..quadraticBezierTo(pt(-3, 7).dx, pt(-3, 7).dy, pt(-6, 7).dx, pt(-6, 7).dy)
+        ..lineTo(pt(-6, 12).dx, pt(-6, 12).dy)
+        ..close();
+      cv.drawPath(lion, Paint()..color = gold);
+      cv.drawPath(
+        lion,
+        Paint()
+          ..color = dark
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(0.6, u * 0.55),
+      );
+      // Raised foreleg + sword.
+      final sword = Paint()
+        ..color = dark
+        ..strokeWidth = math.max(1.0, u * 1.1)
+        ..strokeCap = StrokeCap.round;
+      cv.drawLine(pt(-8, -2), pt(-14, -9), sword);
+      cv.drawLine(pt(-14, -9), pt(-18, -17), sword);
+      cv.drawLine(pt(-16, -12), pt(-12, -14), sword);
+      // Eye.
+      _disc(cv, pt(-10.5, -8.5), math.max(0.7, u * 0.8), dark);
     case 'us':
       final red = _c(0xFFB22234), blue = _c(0xFF3C3B6E);
       for (var i = 0; i < 13; i++) {

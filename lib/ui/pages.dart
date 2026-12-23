@@ -315,6 +315,7 @@ Widget _wildOnLabel(BuildContext context, Store s) => Padding(
 void startWildToHome(BuildContext ctx, Store s) {
   s.mode = 'psiphon';
   s.single = null;
+  s.activeSub = null;
   s.save();
   s.go(0);
   Navigator.popUntil(ctx, (r) => r.isFirst);
@@ -1405,11 +1406,15 @@ class _HomeState extends State<HomePage> {
       'warp': Icons.cloud_done_outlined,
       'smart': Icons.auto_awesome,
       'cdn': Icons.cloud_outlined,
+      'personal': Icons.person_outline,
     };
     final accent = Theme.of(ctx).colorScheme.primary;
     void pick(String m) {
+      // User explicitly picking a mode is the only thing
+      // that replaces the remembered last connection.
       s.mode = m;
       s.single = null;
+      s.activeSub = null;
       s.connectedViaTab = -1;
       s.save();
     }
@@ -1463,7 +1468,8 @@ class _HomeState extends State<HomePage> {
         ),
       ),
     );
-    final moreSelected = s.mode == 'smart' || s.mode == 'cdn';
+    final moreSelected =
+        s.mode == 'smart' || s.mode == 'cdn' || s.mode == 'personal';
     return GlassCard(
       radius: 18,
       padding: const EdgeInsets.all(4),
@@ -1505,7 +1511,7 @@ class _HomeState extends State<HomePage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (final m in ['smart', 'cdn'])
+                        for (final m in ['smart', 'cdn', if (s.mode == 'personal') 'personal'])
                           ListTile(
                             leading: Icon(
                               icons[m],
@@ -2226,6 +2232,9 @@ String? _claimedCc(String? name) {
 /// Flag emoji for a 2-letter ISO country code, '' when unknown.
 String flagOf(String? cc) {
   if (cc == null || cc.length != 2) return '';
+  // Iran is always Lion and Sun (شیر و خورشید), never the
+  // current-flag emoji.
+  if (cc.toUpperCase() == 'IR') return '🦁☀️';
   final up = cc.toUpperCase();
   if (!_ccRe.hasMatch(up)) return '';
   return String.fromCharCodes(up.runes.map((c) => 0x1F1E6 + c - 65));
@@ -3128,6 +3137,7 @@ class _PsiSetupState extends State<PsiphonSetupPage> {
               _applyForm(s);
               s.mode = 'psiphon';
               s.single = null;
+              s.activeSub = null;
               s.save();
               Navigator.pop(context);
               s.connect();
@@ -4393,7 +4403,11 @@ Widget pingStatus(Store s, String l) => ValueListenableBuilder<int>(
 );
 
 Widget pingOrFailed(Store s, String l) => Builder(
-  builder: (context) => s.trafficFailed.contains(l)
+  // A ping the user measured stays visible until the user
+  // pings again; a later connect verdict must not erase it.
+  builder: (context) => (s.pings[l] ?? -1) > 0
+      ? pingText(s.pings[l])
+      : s.trafficFailed.contains(l)
       ? Text(
           s.t('trafficfailed'),
           style: TextStyle(
@@ -6568,6 +6582,20 @@ class _ToolsState extends State<ToolsPage> {
                 MaterialPageRoute(builder: (_) => QrStudioPage(s)),
               ),
             ),
+            _toolTile(
+              context,
+              Icons.travel_explore_outlined,
+              _tr2(s, 'IP location lookup', 'موقعیت آی‌پی'),
+              _tr2(
+                s,
+                'Enter an IP: country, city, ISP and timezone.',
+                'آی‌پی بده: کشور، شهر، ISP و منطقه زمانی.',
+              ),
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => IpLookupPage(s)),
+              ),
+            ),
             const Divider(height: 28),
             _subHead(s.t('cat_fronting'), s.t('cat_fronting_d')),
             TextField(
@@ -8049,6 +8077,7 @@ class _SettingsState extends State<SettingsPage> {
             (v) {
               s.mode = v;
               s.single = null;
+              s.activeSub = null;
             },
             connection: true,
           ),

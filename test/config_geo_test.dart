@@ -267,14 +267,19 @@ void main() {
       expect(g['loc'], contains('Istanbul'));
     });
 
-    test('a lone located answer is uncertain, never shown', () {
-      expect(
-        geoConsensus([at('198.51.100.1', 'Tehran, Iran', 'IR'), null, null]),
-        isNull,
-      );
+    test('a lone located answer through the tunnel is shown', () {
+      final g = geoConsensus([
+        at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+        null,
+        null,
+      ]);
+      expect(g, isNotNull);
+      expect(g!['cc'], 'tr');
+      expect(g['ip'], '203.0.113.7');
     });
 
     test('a tie between countries is unknown, not a guess', () {
+      // Tie: IP-only when the IP is agreed, else unknown.
       expect(
         geoConsensus([
           at('198.51.100.1', 'Tehran, Iran', 'IR'),
@@ -282,27 +287,25 @@ void main() {
         ]),
         isNull,
       );
-      expect(
-        geoConsensus([
-          at('198.51.100.1', 'Tehran, Iran', 'IR'),
-          at('198.51.100.1', 'Tehran, IR', 'IR'),
-          at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
-          at('203.0.113.7', 'Istanbul, TR', 'TR'),
-        ]),
-        isNull,
-      );
+      final tied = geoConsensus([
+        at('198.51.100.1', 'Tehran, Iran', 'IR'),
+        at('198.51.100.1', 'Tehran, IR', 'IR'),
+        at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+        at('203.0.113.7', 'Istanbul, TR', 'TR'),
+      ]);
+      // Country tie: no guessed city (loc empty), retry continues.
+      expect(tied?['loc'] ?? '', '');
     });
 
-    test('no strict majority is unknown even with two agreeing', () {
-      expect(
-        geoConsensus([
-          at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
-          at('203.0.113.7', 'Istanbul, TR', 'TR'),
-          at('198.51.100.1', 'Tehran, Iran', 'IR'),
-          at('192.0.2.9', 'Frankfurt, Germany', 'DE'),
-        ]),
-        isNull,
-      );
+    test('plurality wins without strict majority', () {
+      final g = geoConsensus([
+        at('203.0.113.7', 'Istanbul, Turkey', 'TR'),
+        at('203.0.113.7', 'Istanbul, TR', 'TR'),
+        at('198.51.100.1', 'Tehran, Iran', 'IR'),
+        at('192.0.2.9', 'Frankfurt, Germany', 'DE'),
+      ]);
+      expect(g, isNotNull);
+      expect(g!['cc'], 'tr');
     });
 
     test('agreeing Iranian exit is shown when truly measured', () {
@@ -315,7 +318,7 @@ void main() {
       expect(g!['cc'], 'ir');
     });
 
-    test('IP-only answers need two agreeing sources', () {
+    test('IP-only answers: agreeing or lone IP shown, conflict unknown', () {
       final g = geoConsensus([
         at('203.0.113.7', '', ''),
         at('203.0.113.7', '', ''),
@@ -324,7 +327,7 @@ void main() {
       expect(g, isNotNull);
       expect(g!['ip'], '203.0.113.7');
       expect(g['loc'], '');
-      expect(geoConsensus([at('203.0.113.7', '', '')]), isNull);
+      expect(geoConsensus([at('203.0.113.7', '', '')])!['ip'], '203.0.113.7');
       expect(
         geoConsensus([at('203.0.113.7', '', ''), at('192.0.2.9', '', '')]),
         isNull,
