@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import 'delay_test.dart';
+
 class AppInfo {
   final String pkg, name;
   final bool system;
@@ -32,20 +34,33 @@ class Native {
   /// call behind abandoned 20-retry jobs: one blackholed config
   /// made every later config time out at exactly the Dart
   /// deadline, including known-good ones (phone log 2026-12-22).
+  /// [timeout] is per request; [samples] requests run through
+  /// one throwaway core and the median of the successful ones
+  /// is returned. Cold = new SOCKS+TCP(+TLS) connection per
+  /// sample; warm = one connection reused for every sample.
   static Future<int?> realDelay(
     String config,
     String url,
-    Duration timeout,
-  ) async {
+    Duration timeout, {
+    int samples = kDelaySamples,
+    bool warm = false,
+  }) async {
     try {
       final r = await _c
-          .invokeMethod<int>('realDelay', {
+          .invokeMethod<List<dynamic>>('realDelay', {
             'config': config,
             'url': url,
             'timeoutMs': timeout.inMilliseconds,
+            'samples': samples,
+            'warm': warm,
           })
-          .timeout(timeout + const Duration(seconds: 3));
-      return r;
+          .timeout(timeout * samples + const Duration(seconds: 5));
+      if (r == null) return null;
+      final values = [for (final e in r) (e as num).toInt()];
+      final median = medianOfSamples(values);
+      if (median != null) return median;
+      if (values.contains(-2)) return -2;
+      return -1;
     } on TimeoutException {
       return -2;
     } catch (_) {

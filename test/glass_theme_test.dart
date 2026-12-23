@@ -7,7 +7,7 @@ import 'package:v2rayag/engine/vpn_core.dart';
 import 'package:v2rayag/ui/ai_chat.dart';
 import 'package:v2rayag/ui/pages.dart';
 
-class _FakeCore implements VpnCore {
+class _FakeCore extends VpnCore {
   @override
   Stream<CoreStatus> get status => const Stream.empty();
   @override
@@ -19,7 +19,13 @@ class _FakeCore implements VpnCore {
   @override
   ParsedConfig? parse(String link) => null;
   @override
-  Future<int> delay(String config, String url, Duration timeout) async => -1;
+  Future<int> delay(
+    String config,
+    String url,
+    Duration timeout, {
+    int samples = 3,
+    bool forceUrl = false,
+  }) async => -1;
   @override
   Future<int> connectedDelay() async => -1;
   @override

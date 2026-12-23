@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_vless/flutter_vless.dart';
 
+import 'delay_test.dart';
 import 'native.dart';
 import 'vpn_core.dart';
 
@@ -192,7 +193,7 @@ String repairRemark(String link, String pluginRemark) {
   return frag.trim().isEmpty ? pluginRemark : frag;
 }
 
-class FlutterVlessCore implements VpnCore {
+class FlutterVlessCore extends VpnCore {
   final _ctrl = StreamController<CoreStatus>.broadcast();
   late final FlutterVless _v = FlutterVless(
     onStatusChanged: (s) {
@@ -254,7 +255,8 @@ class FlutterVlessCore implements VpnCore {
         failure = e;
       }
     }
-    _err = 'initializeVless failed (notification icon may be generic): $failure';
+    _err =
+        'initializeVless failed (notification icon may be generic): $failure';
     throw StateError(_err);
   }
 
@@ -347,18 +349,51 @@ class FlutterVlessCore implements VpnCore {
   Future<void> _delayChain = Future.value();
 
   @override
-  Future<int> delay(String config, String url, Duration timeout) {
-    final run = _delayChain.then((_) => _delayOnce(config, url, timeout));
+  Future<int> delay(
+    String config,
+    String url,
+    Duration timeout, {
+    int samples = kDelaySamples,
+    bool forceUrl = false,
+  }) {
+    final run = _delayChain.then(
+      (_) => _delayOnce(config, url, timeout, samples, forceUrl),
+    );
     _delayChain = run.then((_) {}, onError: (_) {});
     return run;
   }
 
-  Future<int> _delayOnce(String config, String url, Duration timeout) async {
+  Future<int> _delayOnce(
+    String config,
+    String url,
+    Duration timeout,
+    int samples,
+    bool forceUrl,
+  ) async {
+    final type = forceUrl ? 'url' : delayTestType;
+    if (type == 'tcp' || type == 'icmp') {
+      final ep = endpointFromConfigJson(config);
+      if (ep == null) {
+        _err = 'no server endpoint in config';
+        return -1;
+      }
+      final ms = type == 'tcp'
+          ? await tcpDelay(ep, timeout, samples: samples, warm: delayWarm)
+          : await icmpDelay(ep, timeout, samples: samples);
+      if (ms == -2) _err = 'delay test timed out (unknown)';
+      return ms;
+    }
     // Own throwaway-core measurement first (see Native.realDelay):
     // bounded, cancellable by deadline, never queues behind an
     // abandoned job, and never disturbs a live session (own UID
     // is excluded from the TUN; disconnected it dials direct).
-    final own = await Native.realDelay(config, url, timeout);
+    final own = await Native.realDelay(
+      config,
+      url,
+      timeout,
+      samples: samples,
+      warm: delayWarm,
+    );
     if (own != null) {
       if (own == -2) _err = 'delay test timed out (unknown)';
       return own;

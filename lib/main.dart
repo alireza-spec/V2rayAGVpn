@@ -75,6 +75,8 @@ Future<void> main() async {
     s.connect();
   } else if (tileAction == 'disconnect') {
     s.disconnectAll();
+  } else {
+    s.maybeAutoConnect();
   }
 }
 

@@ -15,7 +15,7 @@ import 'package:v2rayag/engine/pool_engine.dart';
 import 'package:v2rayag/engine/psiphon_wild.dart';
 import 'package:v2rayag/engine/vpn_core.dart';
 
-class _FakeCore implements VpnCore {
+class _FakeCore extends VpnCore {
   @override
   Stream<CoreStatus> get status => const Stream.empty();
   @override
@@ -27,7 +27,13 @@ class _FakeCore implements VpnCore {
   @override
   ParsedConfig? parse(String link) => null;
   @override
-  Future<int> delay(String config, String url, Duration timeout) async => -1;
+  Future<int> delay(
+    String config,
+    String url,
+    Duration timeout, {
+    int samples = 3,
+    bool forceUrl = false,
+  }) async => -1;
   @override
   Future<int> connectedDelay() async => -1;
   @override
@@ -69,10 +75,7 @@ void main() {
         );
       }
       // Proxy mode keeps the meek family in the sweep.
-      expect(
-        wildPlan().any((a) => a.family.id == 'meek'),
-        isTrue,
-      );
+      expect(wildPlan().any((a) => a.family.id == 'meek'), isTrue);
     });
 
     test('recovery honours the pin and rotates only family', () {
@@ -111,26 +114,28 @@ void main() {
         '{"tag":"blackhole","protocol":"blackhole"}]}';
 
     test('mux on by default, sniffing + TCP DNS + UseIP', () {
-      final m =
-          jsonDecode(tuneConfig(cfg, ipv6: true, iranDirect: true))
-              as Map<String, dynamic>;
+      final m = jsonDecode(
+        tuneConfig(cfg, ipv6: true, iranDirect: true),
+      ) as Map<String, dynamic>;
       final proxy = (m['outbounds'] as List).first as Map;
       expect(proxy['mux']['enabled'], isTrue);
       expect(proxy['mux']['concurrency'], 8);
       expect(proxy['mux']['xudpProxyUDP443'], 'reject');
       final inbound = (m['inbounds'] as List).first as Map;
       expect(inbound['sniffing']['enabled'], isTrue);
-      expect(inbound['sniffing']['destOverride'],
-          containsAll(['http', 'tls', 'quic']));
+      expect(
+        inbound['sniffing']['destOverride'],
+        containsAll(['http', 'tls', 'quic']),
+      );
       expect(m['dns']['queryStrategy'], 'UseIP');
-      expect(m['dns']['servers'],
-          ['tcp://1.1.1.1', 'tcp://8.8.8.8', 'localhost']);
+      expect(m['dns']['servers'], [
+        'tcp://1.1.1.1',
+        'tcp://8.8.8.8',
+        'localhost',
+      ]);
       // Iran-direct routing rules present.
       final rules = m['routing']['rules'] as List;
-      expect(
-        rules.any((r) => '${r['domain']}'.contains('domain:ir')),
-        isTrue,
-      );
+      expect(rules.any((r) => '${r['domain']}'.contains('domain:ir')), isTrue);
     });
 
     test('mux skipped for flow, existing mux, and non-proxy', () {
@@ -149,8 +154,7 @@ void main() {
     });
 
     test('mux toggle off leaves outbounds untouched', () {
-      final m =
-          jsonDecode(tuneConfig(cfg, mux: false)) as Map<String, dynamic>;
+      final m = jsonDecode(tuneConfig(cfg, mux: false)) as Map<String, dynamic>;
       final proxy = (m['outbounds'] as List).first as Map;
       expect(proxy.containsKey('mux'), isFalse);
     });
@@ -172,10 +176,7 @@ void main() {
 
     test('missing mux key takes new default; explicit off kept', () {
       expect(ExtraSettings.fromJson({}).muxEnabled, isTrue);
-      expect(
-        ExtraSettings.fromJson({'muxEnabled': false}).muxEnabled,
-        isFalse,
-      );
+      expect(ExtraSettings.fromJson({'muxEnabled': false}).muxEnabled, isFalse);
       expect(ExtraSettings().toJson()['muxEnabled'], isTrue);
     });
   });
@@ -183,10 +184,7 @@ void main() {
   group('status-bar icon contract', () {
     test('initializeVless icon args name the PNG drawable', () {
       expect(FlutterVlessCore.notificationIconResourceType, 'drawable');
-      expect(
-        FlutterVlessCore.notificationIconResourceName,
-        'ic_stat_v2rayag',
-      );
+      expect(FlutterVlessCore.notificationIconResourceName, 'ic_stat_v2rayag');
     });
 
     test('density PNGs exist, no same-named vector, keep+meta-data', () {
@@ -202,12 +200,11 @@ void main() {
             .existsSync(),
         isFalse,
       );
-      final keep =
-          File('android/app/src/main/res/raw/keep.xml').readAsStringSync();
+      final keep = File('android/app/src/main/res/raw/keep.xml')
+          .readAsStringSync();
       expect(keep, contains('@drawable/ic_stat_v2rayag'));
-      final manifest =
-          File('android/app/src/main/AndroidManifest.xml')
-              .readAsStringSync();
+      final manifest = File('android/app/src/main/AndroidManifest.xml')
+          .readAsStringSync();
       expect(manifest, contains('com.v2rayag.notification_icon'));
       expect(
         manifest,

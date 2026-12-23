@@ -1511,7 +1511,11 @@ class _HomeState extends State<HomePage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (final m in ['smart', 'cdn', if (s.mode == 'personal') 'personal'])
+                        for (final m in [
+                          'smart',
+                          'cdn',
+                          if (s.mode == 'personal') 'personal',
+                        ])
                           ListTile(
                             leading: Icon(
                               icons[m],
@@ -7648,6 +7652,9 @@ class _SettingsState extends State<SettingsPage> {
 
   final _search = TextEditingController();
   late final _testUrl = TextEditingController(text: s.testUrl);
+  late final _delayTimeout = TextEditingController(
+    text: '${s.delayTimeoutSec}',
+  );
   late final _bypass = TextEditingController(text: s.bypass);
   late final _cleanIp = TextEditingController(text: s.cleanIp);
   late final _frontHost = TextEditingController(text: s.frontHost);
@@ -7677,6 +7684,7 @@ class _SettingsState extends State<SettingsPage> {
   /// later Apply cannot write pre-reset values back.
   void _refreshControllers() {
     _testUrl.text = s.testUrl;
+    _delayTimeout.text = '${s.delayTimeoutSec}';
     _bypass.text = s.bypass;
     _cleanIp.text = s.cleanIp;
     _frontHost.text = s.frontHost;
@@ -7696,6 +7704,7 @@ class _SettingsState extends State<SettingsPage> {
     for (final c in [
       _search,
       _testUrl,
+      _delayTimeout,
       _bypass,
       _cleanIp,
       _frontHost,
@@ -7897,6 +7906,60 @@ class _SettingsState extends State<SettingsPage> {
                 },
         ),
     ],
+  );
+
+  /// Full-width segmented control (glass pill, accent fill on
+  /// the selected segment) — the Real delay type / cold-warm rows.
+  Widget _segmented(
+    List<({String value, String label})> options,
+    String selected,
+    ValueChanged<String> onSelected,
+  ) => Container(
+    padding: const EdgeInsets.all(4),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest
+          .withOpacity(.55),
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: cardBorderColor(context)),
+    ),
+    child: Row(
+      children: [
+        for (final o in options)
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                onSelected(o.value);
+                s.syncDelaySettings();
+                _changed();
+                setState(() {});
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                decoration: BoxDecoration(
+                  color: selected == o.value
+                      ? Theme.of(context).colorScheme.primary.withOpacity(.22)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  o.label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: selected == o.value
+                        ? readableAccent(
+                            context,
+                            Theme.of(context).colorScheme.primary,
+                          )
+                        : mutedColor(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
   );
 
   Widget _label(String text, [String? desc]) => Padding(
@@ -8596,6 +8659,28 @@ class _SettingsState extends State<SettingsPage> {
         desc: s.t('cat_testing_d'),
         keywords: 'ping delay test sort delete url confirm auto sort پینگ تست مرتب حذف تأیید',
         children: [
+          _label(s.t('rd_title')),
+          _label(s.t('rd_type')),
+          _segmented(
+            [
+              (value: 'url', label: s.t('rd_url')),
+              (value: 'tcp', label: s.t('rd_tcp')),
+              (value: 'icmp', label: s.t('rd_icmp')),
+            ],
+            s.delayTestType,
+            (v) => s.delayTestType = v,
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              s.t('rd_type_h'),
+              style: TextStyle(
+                color: mutedColor(context),
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
+          ),
           _field(
             controller: _testUrl,
             label: s.t('testurl2'),
@@ -8606,9 +8691,10 @@ class _SettingsState extends State<SettingsPage> {
               tooltip: s.t('set_reset_default'),
               icon: const Icon(Icons.restart_alt),
               onPressed: () {
-                _testUrl.text = 'http://cp.cloudflare.com/';
+                _testUrl.text = 'http://captive.apple.com/hotspot-detect.html';
                 s.testUrl = _testUrl.text;
-                _changed(connection: true);
+                s.syncDelaySettings();
+                _changed();
                 _toast(s.t('set_saved'));
               },
             ),
@@ -8622,9 +8708,65 @@ class _SettingsState extends State<SettingsPage> {
                 return;
               }
               s.testUrl = v;
-              _changed(connection: true);
+              s.syncDelaySettings();
+              _changed();
               _toast(s.t('set_saved'));
             },
+          ),
+          _field(
+            controller: _delayTimeout,
+            label: s.t('rd_timeout'),
+            keyboardType: TextInputType.number,
+            onApply: () {
+              final v = int.tryParse(_delayTimeout.text.trim());
+              if (v == null || v < 2 || v > 30) {
+                _toast(s.t('set_invalid'));
+                _delayTimeout.text = '${s.delayTimeoutSec}';
+                return;
+              }
+              s.delayTimeoutSec = v;
+              s.syncDelaySettings();
+              _changed();
+              _toast(s.t('set_saved'));
+            },
+          ),
+          const SizedBox(height: 12),
+          _segmented(
+            [
+              (value: 'cold', label: s.t('rd_cold')),
+              (value: 'warm', label: s.t('rd_warm')),
+            ],
+            s.delayWarm ? 'warm' : 'cold',
+            (v) => s.delayWarm = v == 'warm',
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              s.t(s.delayWarm ? 'rd_warm_h' : 'rd_cold_h'),
+              style: TextStyle(
+                color: mutedColor(context),
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              s.t('rd_note'),
+              style: TextStyle(
+                color: mutedColor(context),
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
+          ),
+          _switch(
+            icon: Icons.play_circle_outline,
+            title: s.t('autoconnect'),
+            desc: s.t('autoconnect_h'),
+            value: s.autoConnect,
+            onChanged: (v) => s.autoConnect = v,
           ),
           _switch(
             icon: Icons.sort_outlined,

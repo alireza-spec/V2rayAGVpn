@@ -1,3 +1,6 @@
+import 'delay_test.dart';
+import 'import_formats.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -469,6 +472,7 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
   Duration perConfig = const Duration(seconds: 10),
   Duration retryTimeout = const Duration(seconds: 6),
   Duration drainWait = Duration.zero,
+  bool retryTimeouts = true,
   bool Function()? cancelled,
   void Function(int done, int total)? onProgress,
   void Function(T item, RealDelayResult result)? onResult,
@@ -495,7 +499,7 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
     final ms = await once(item, perConfig);
     done++;
     onProgress?.call(done, items.length);
-    if (classifyRealDelay(ms) == RealDelayVerdict.timeout) {
+    if (retryTimeouts && classifyRealDelay(ms) == RealDelayVerdict.timeout) {
       timedOut.add(i);
       log?.call(
         'Real delay ${labelOf(item)}: timeout, retrying after the rest',
@@ -1205,6 +1209,10 @@ String? _decodeWholeBase64(String t) {
 
 /// Subscription body -> share links (base64 or plain).
 List<String> extractLinks(String body) {
+  // Content-detected formats (Clash YAML, SIP008, WireGuard
+  // .conf) convert to links/json entries first.
+  final imported = extractImportedLinks(body);
+  if (imported.isNotEmpty) return imported;
   var t = body.trim();
   if (!t.contains('://')) {
     final decoded = _decodeWholeBase64(t);
@@ -1248,6 +1256,8 @@ List<String> extractLinks(String body) {
 /// labels are ignored and only real configs are returned. A whole-body
 /// base64 subscription is decoded first, like extractLinks does.
 List<String> extractConfigLinks(String body) {
+  final imported = extractImportedLinks(body);
+  if (imported.isNotEmpty) return imported;
   var text = body.trim();
   if (!text.contains('://')) {
     final decoded = _decodeWholeBase64(text);
@@ -1811,7 +1821,10 @@ class PoolEngine {
   /// config fails where a plain HTTP fetch succeeds), while the
   /// plain Cloudflare root gives an almost-real ping. The old
   /// generate_204 links are gone from every test path.
-  String testUrl = 'http://cp.cloudflare.com/';
+  String testUrl = kDefaultDelayTestUrl;
+  String delayTestType = 'url';
+  int delayTimeoutSec = 8;
+  bool delayWarm = false;
   List<String> get _testUrls {
     final out = <String>[];
     for (final u in [testUrl, 'http://cp.cloudflare.com/']) {
@@ -2670,9 +2683,7 @@ class PoolEngine {
         !_wanted || _phase != Phase.connected || _serverHost != host;
     for (var attempt = 0; ; attempt++) {
       if (attempt > 0) {
-        await Future.delayed(
-          Duration(seconds: attempt < 3 ? 10 : 60),
-        );
+        await Future.delayed(Duration(seconds: attempt < 3 ? 10 : 60));
         if (stale()) return;
       }
       try {
@@ -3581,7 +3592,13 @@ class PoolEngine {
   Future<int> measureRealDelay(
     String cfg, {
     Duration timeout = const Duration(seconds: 10),
-  }) => core.delay(delayTestConfig(cfg), testUrl, timeout);
+  }) => core.delay(
+    delayTestConfig(cfg),
+    testUrl,
+    timeout,
+    samples: 1,
+    forceUrl: true,
+  );
 
   /// Batch real-delay test for UI lists (Favorites/Configs/Subs):
   /// sequential, 10 s per config, timeouts retried once at the
@@ -3602,6 +3619,8 @@ class PoolEngine {
     labelOf: labelOf,
     measure: (cfg, url, timeout) => core.delay(cfg, url, timeout),
     url: testUrl,
+    perConfig: Duration(seconds: delayTimeoutSec),
+    retryTimeouts: false,
     cancelled: cancelled,
     onProgress: onProgress,
     onResult: onResult,

@@ -88,11 +88,14 @@ class MainActivity : FlutterActivity() {
                 "realDelay" -> {
                     val cfg = call.argument<String>("config") ?: ""
                     val url = call.argument<String>("url") ?: "http://cp.cloudflare.com/"
-                    val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong() ?: 10000L)
+                    val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong() ?: 8000L)
                         .coerceIn(1000L, 30000L)
+                    val samples = (call.argument<Number>("samples")?.toInt() ?: 3)
+                        .coerceIn(1, 5)
+                    val warm = call.argument<Boolean>("warm") ?: false
                     Thread {
-                        val ms = realDelay(cfg, url, timeoutMs)
-                        Handler(Looper.getMainLooper()).post { result.success(ms) }
+                        val values = realDelay(cfg, url, timeoutMs, samples, warm)
+                        Handler(Looper.getMainLooper()).post { result.success(values) }
                     }.start()
                 }
                 "geoLookup" -> {
@@ -247,13 +250,13 @@ class MainActivity : FlutterActivity() {
      * process under our UID (excluded from our TUN), so it works
      * connected and disconnected and never touches the session.
      */
-    private fun realDelay(configJson: String, url: String, timeoutMs: Long): Int {
+    private fun realDelay(configJson: String, url: String, timeoutMs: Long, samples: Int, warm: Boolean): List<Int> {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
         var process: java.lang.Process? = null
         val file = File(noBackupFilesDir, "delay-" + UUID.randomUUID() + ".json")
         try {
             val uri = URI(url)
-            val host = uri.host ?: return -1
+            val host = uri.host ?: return listOf(-1)
             val secure = uri.scheme == "https"
             val targetPort = if (uri.port >= 0) uri.port else if (secure) 443 else 80
             val socksPort = ServerSocket(0).use { it.localPort }
@@ -283,7 +286,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
             val exe = File(applicationInfo.nativeLibraryDir, "libxray.so")
-            if (!exe.exists()) return -1
+            if (!exe.exists()) return listOf(-1)
             val builder = ProcessBuilder(exe.absolutePath, "run", "-config", file.absolutePath)
                 .directory(noBackupFilesDir).redirectErrorStream(true)
             builder.environment()["XRAY_LOCATION_ASSET"] = filesDir.absolutePath
@@ -296,20 +299,33 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (_: Exception) {}
             }.apply { isDaemon = true; start() }
-            // Measure until the deadline: early attempts fail while
-            // the core boots; a live config answers in one attempt.
-            while (System.nanoTime() < deadline) {
-                if (!process.isAlive) return -1
-                val remaining = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
-                if (remaining <= 0) break
-                val ms = socksHttpGet(socksPort, host, targetPort, secure, uri, remaining)
-                if (ms > 0) return ms
-                if (ms == -1 && System.nanoTime() + 300_000_000L >= deadline) break
-                Thread.sleep(150)
+            // Wait for the inbound (core boot) before measuring, so
+            // boot time never pollutes a sample or eats its budget.
+            var up = false
+            while (System.nanoTime() < deadline && !up) {
+                if (!process.isAlive) return listOf(-1)
+                try {
+                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", socksPort), 300) }
+                    up = true
+                } catch (_: Exception) { Thread.sleep(120) }
             }
-            return -2
+            if (!up) return listOf(-2)
+            // Per-request timeout, [samples] requests. Cold: a new
+            // SOCKS+TCP(+TLS) connection per sample. Warm: one
+            // connection, warmed up unmeasured, then reused.
+            val budget = timeoutMs.toInt()
+            return if (warm) {
+                socksHttpWarm(socksPort, host, targetPort, secure, uri, budget, samples)
+            } else {
+                val out = ArrayList<Int>()
+                repeat(samples) {
+                    if (!process.isAlive) { out.add(-1); return@repeat }
+                    out.add(socksHttpGet(socksPort, host, targetPort, secure, uri, budget))
+                }
+                out
+            }
         } catch (_: Exception) {
-            return -1
+            return listOf(-1)
         } finally {
             try {
                 process?.destroy()
@@ -627,8 +643,148 @@ class MainActivity : FlutterActivity() {
             if (!line.toString().trimEnd('\r')
                     .matches(Regex("HTTP/1\\.[01] [1-5][0-9]{2}.*"))) return -1
             return ((System.nanoTime() - started) / 1_000_000L).toInt().coerceAtLeast(1)
+        } catch (_: java.net.SocketTimeoutException) {
+            return -2
         } catch (_: Exception) {
             return -1
+        } finally {
+            try { socket?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /** Warm URL test: one SOCKS+TCP(+TLS) connection through the
+     *  throwaway core, one unmeasured warm-up request, then
+     *  [samples] measured requests reusing that connection
+     *  (keep-alive, bodies consumed). Returns sample ms values,
+     *  or a single -1/-2 when the connection never came up. */
+    private fun socksHttpWarm(
+        socksPort: Int, host: String, targetPort: Int,
+        secure: Boolean, uri: URI, budgetMs: Int, samples: Int
+    ): List<Int> {
+        var socket: Socket? = null
+        try {
+            socket = Socket()
+            socket.connect(InetSocketAddress("127.0.0.1", socksPort),
+                budgetMs.coerceIn(200, 2000))
+            socket.soTimeout = budgetMs.coerceAtLeast(200)
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+            output.write(byteArrayOf(5, 1, 0)); output.flush()
+            if (input.read() != 5 || input.read() != 0) return listOf(-1)
+            val name = host.toByteArray(Charsets.US_ASCII)
+            output.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()) + name +
+                byteArrayOf((targetPort shr 8).toByte(), targetPort.toByte()))
+            output.flush()
+            val head = ByteArray(4)
+            if (!readFully(input, head)) return listOf(-1)
+            if (head[0].toInt() != 5 || head[1].toInt() != 0) return listOf(-1)
+            val addrLen = when (head[3].toInt()) {
+                1 -> 4; 4 -> 16; 3 -> input.read(); else -> return listOf(-1)
+            }
+            if (addrLen < 0 || !readFully(input, ByteArray(addrLen + 2)))
+                return listOf(-1)
+            var transport: Socket = socket
+            if (secure) {
+                val factory = javax.net.ssl.SSLSocketFactory.getDefault()
+                        as javax.net.ssl.SSLSocketFactory
+                val tls = factory.createSocket(socket, host, targetPort, true)
+                        as javax.net.ssl.SSLSocket
+                tls.sslParameters = tls.sslParameters.apply {
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
+                tls.soTimeout = budgetMs.coerceAtLeast(200)
+                tls.startHandshake()
+                transport = tls
+            }
+            val path = (uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/") +
+                (uri.rawQuery?.let { "?" + it } ?: "")
+            val request = ("GET " + path + " HTTP/1.1\r\nHost: " + host +
+                "\r\nUser-Agent: V2rayAG\r\nConnection: keep-alive\r\n\r\n")
+                .toByteArray(Charsets.US_ASCII)
+            val tin = java.io.BufferedInputStream(transport.getInputStream())
+            val tout = transport.getOutputStream()
+            fun oneRequest(): Int {
+                val started = System.nanoTime()
+                tout.write(request); tout.flush()
+                // Status line + headers.
+                var status = -1
+                var length: Int? = null
+                var chunked = false
+                while (true) {
+                    val line = StringBuilder()
+                    while (line.length < 4096) {
+                        val v = tin.read()
+                        if (v < 0) return -1
+                        if (v == 10) break
+                        line.append(v.toChar())
+                    }
+                    val text = line.toString().trimEnd('\r')
+                    if (text.isEmpty()) break
+                    if (status < 0) {
+                        val m = Regex("HTTP/1\\.[01] ([1-5][0-9]{2}).*")
+                            .matchEntire(text) ?: return -1
+                        status = m.groupValues[1].toInt()
+                    } else {
+                        val low = text.lowercase()
+                        if (low.startsWith("content-length:"))
+                            length = low.substringAfter(':').trim().toIntOrNull()
+                        if (low.startsWith("transfer-encoding:") &&
+                            low.contains("chunked")) chunked = true
+                    }
+                }
+                // Consume the body so the connection stays reusable.
+                if (status != 204 && status != 304) {
+                    if (chunked) {
+                        while (true) {
+                            val sizeLine = StringBuilder()
+                            while (sizeLine.length < 64) {
+                                val v = tin.read()
+                                if (v < 0) return -1
+                                if (v == 10) break
+                                sizeLine.append(v.toChar())
+                            }
+                            val size = sizeLine.toString().trim()
+                                .substringBefore(';').toIntOrNull(16)
+                                ?: return -1
+                            if (size == 0) {
+                                // Trailer lines until blank.
+                                while (true) {
+                                    var blank = true
+                                    while (true) {
+                                        val v = tin.read()
+                                        if (v < 0) return -1
+                                        if (v == 10) break
+                                        if (v != 13) blank = false
+                                    }
+                                    if (blank) break
+                                }
+                                break
+                            }
+                            if (!readFully(tin, ByteArray(size + 2))) return -1
+                        }
+                    } else if (length != null && length!! > 0) {
+                        if (!readFully(tin, ByteArray(length!!))) return -1
+                    }
+                }
+                return ((System.nanoTime() - started) / 1_000_000L)
+                    .toInt().coerceAtLeast(1)
+            }
+            if (oneRequest() < 0) return listOf(-1)
+            val out = ArrayList<Int>()
+            repeat(samples) {
+                try {
+                    out.add(oneRequest())
+                } catch (_: java.net.SocketTimeoutException) {
+                    out.add(-2)
+                } catch (_: Exception) {
+                    out.add(-1)
+                }
+            }
+            return out
+        } catch (_: java.net.SocketTimeoutException) {
+            return listOf(-2)
+        } catch (_: Exception) {
+            return listOf(-1)
         } finally {
             try { socket?.close() } catch (_: Exception) {}
         }

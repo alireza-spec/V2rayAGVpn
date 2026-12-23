@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show compute;
 
 import '../engine/chain.dart';
+import '../engine/delay_test.dart';
 import '../engine/fronting.dart';
 import '../engine/native.dart';
 import '../engine/pool_engine.dart';
@@ -60,7 +61,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.29';
+const kAppVersion = '10.1.30';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -290,10 +291,45 @@ const _tr = <String, List<String>>{
     'سایفون در اینجا پروکسی محلی است، نه VPN سیستمی، پس بقیه اپ‌ها خودکار از آن استفاده نمی‌کنند. در اپی که پروکسی پشتیبانی می‌کند (مثلاً تلگرام: تنظیمات → داده و حافظه → پروکسی → افزودن پروکسی)، یک پروکسی SOCKS5 با آدرس زیر اضافه کن، وقتی سایفون متصل است. آیکن کلید VPN اندروید فقط برای VPN سیستمی نشان داده می‌شود، پس نبودنش به معنی خراب بودن تونل نیست.',
   ],
   'psi_proxy_copy': ['Copy proxy address', 'کپی آدرس پروکسی'],
-  'testurl2': ['Real delay test URL', 'آدرس تست تأخیر واقعی'],
+  'testurl2': [
+    'HTTPS test URL · must return 204',
+    'آدرس تست HTTPS · باید 204 برگرداند',
+  ],
   'testurl2_h': [
-    'Used for real-traffic ping tests. Leave the default unless you know a better endpoint.',
-    'برای تست پینگ با ترافیک واقعی استفاده می‌شود. مگر اینکه آدرس بهتری بشناسید، پیش‌فرض را عوض نکنید.',
+    'Fetched through each server in the URL test. Leave the default unless you know a better endpoint.',
+    'در تست URL از داخل هر سرور گرفته می‌شود. مگر اینکه آدرس بهتری بشناسید، پیش‌فرض را عوض نکنید.',
+  ],
+  'rd_title': ['Real delay', 'تأخیر واقعی'],
+  'rd_type': ['Test type', 'نوع تست'],
+  'rd_url': ['URL test', 'تست URL'],
+  'rd_tcp': ['TCP', 'TCP'],
+  'rd_icmp': ['ICMP', 'ICMP'],
+  'rd_type_h': [
+    'URL test measures a real request through each server. TCP only connects to the server port. ICMP pings the server.',
+    'تست URL یک درخواست واقعی از داخل هر سرور می‌فرستد. TCP فقط به پورت سرور وصل می‌شود. ICMP سرور را پینگ می‌کند.',
+  ],
+  'rd_timeout': [
+    'Timeout per request · 2–30 seconds',
+    'مهلت هر درخواست · ۲ تا ۳۰ ثانیه',
+  ],
+  'rd_cold': ['Cold', 'سرد'],
+  'rd_warm': ['Warm', 'گرم'],
+  'rd_cold_h': [
+    'Cold tests include the HTTPS connection to the test target. Three samples per server, median shown.',
+    'تست سرد اتصال HTTPS به مقصد تست را هم حساب می‌کند. سه نمونه برای هر سرور، میانه نشان داده می‌شود.',
+  ],
+  'rd_warm_h': [
+    'Warm tests reuse one connection to the test target. Three samples per server, median shown.',
+    'تست گرم از یک اتصال به مقصد تست دوباره استفاده می‌کند. سه نمونه برای هر سرور، میانه نشان داده می‌شود.',
+  ],
+  'rd_note': [
+    'Tests contact the configured target through each tested server. WireGuard, OpenConnect, OpenVPN and IKEv2 profiles have no delay test.',
+    'تست‌ها از داخل هر سرور تست‌شده با مقصد تنظیم‌شده تماس می‌گیرند. پروفایل‌های WireGuard و OpenConnect و OpenVPN و IKEv2 تست تأخیر ندارند.',
+  ],
+  'autoconnect': ['Auto-connect on open', 'اتصال خودکار هنگام باز شدن'],
+  'autoconnect_h': [
+    'Connect the last mode/server automatically when the app opens.',
+    'هنگام باز شدن اپ، آخرین حالت و سرور خودکار وصل شود.',
   ],
   'autosort': ['Auto sort after testing', 'مرتب‌سازی خودکار پس از تست'],
   'autosort_h': [
@@ -1212,8 +1248,8 @@ const _tr = <String, List<String>>{
   ],
   'cat_testing': ['Testing & servers', 'تست و سرورها'],
   'cat_testing_d': [
-    'Real-delay endpoint, sorting and delete confirmation.',
-    'آدرس تست تأخیر واقعی، مرتب‌سازی و تأیید حذف.',
+    'Real-delay test type, URL, timeout, cold/warm, sorting and delete confirmation.',
+    'نوع تست تأخیر واقعی، آدرس، مهلت، سرد/گرم، مرتب‌سازی و تأیید حذف.',
   ],
   'cat_sharing': ['Sharing', 'اشتراک‌گذاری'],
   'cat_sharing_d': [
@@ -2256,8 +2292,11 @@ class Store extends ChangeNotifier {
   Set<String> appSet = {};
   List<AppInfo> apps = [];
   String fragLen = '100-200', fragInt = '10-20';
-  String testUrl = 'http://cp.cloudflare.com/';
-  bool autoSortAfterTest = true, deleteConfirm = false;
+  String testUrl = kDefaultDelayTestUrl;
+  String delayTestType = 'url';
+  int delayTimeoutSec = 8;
+  bool delayWarm = false;
+  bool autoSortAfterTest = true, deleteConfirm = false, autoConnect = false;
   // v46: psiphonVpn is replaced by psiMode above; old saves migrate on load.
   bool psiphonVpnActive = false;
   String psiphonVpnError = '';
@@ -2807,14 +2846,18 @@ class Store extends ChangeNotifier {
       appSet = Set<String>.from(j['appSet'] ?? []);
       fragInt = j['fragInt'] ?? fragInt;
       testUrl = j['testUrl'] ?? testUrl;
-      // v10.1.7: installs that saved the old default still carry
-      // it — migrate it to the new default, or the user's phone
-      // would keep testing with the link that marked healthy
-      // configs as failed. A deliberately typed custom URL is
-      // left alone.
-      if (testUrl == 'https://cp.cloudflare.com/generate_204')
-        testUrl = 'http://cp.cloudflare.com/';
+      // Old defaults migrate to the captive endpoint (the
+      // reference-proven test target); a deliberately typed
+      // custom URL is left alone.
+      if (testUrl == 'https://cp.cloudflare.com/generate_204' ||
+          testUrl == 'http://cp.cloudflare.com/')
+        testUrl = kDefaultDelayTestUrl;
+      delayTestType = sanitizeDelayTestType(j['delayTestType']);
+      delayTimeoutSec = sanitizeDelayTimeoutSec(j['delayTimeoutSec']);
+      delayWarm = j['delayWarm'] == true;
+      syncDelaySettings();
       autoSortAfterTest = j['autoSortAfterTest'] ?? true;
+      autoConnect = j['autoConnect'] == true;
       deleteConfirm = j['deleteConfirm'] ?? false;
       // v1.0.7
       useIpv6 = j['useIpv6'] != false;
@@ -2903,8 +2946,11 @@ class Store extends ChangeNotifier {
           !subLinks.values.any((l) => l.contains(single))) {
         single = null;
       }
-      if (mode == 'personal' && single == null && activeSub == null &&
-          mySubs.isEmpty && personalLinks.isEmpty) {
+      if (mode == 'personal' &&
+          single == null &&
+          activeSub == null &&
+          mySubs.isEmpty &&
+          personalLinks.isEmpty) {
         mode = 'auto';
       }
       // Persist one-time migrations immediately. Previously the provider
@@ -3099,7 +3145,11 @@ class Store extends ChangeNotifier {
     'fragLen': fragLen,
     'fragInt': fragInt,
     'testUrl': testUrl,
+    'delayTestType': delayTestType,
+    'delayTimeoutSec': delayTimeoutSec,
+    'delayWarm': delayWarm,
     'autoSortAfterTest': autoSortAfterTest,
+    'autoConnect': autoConnect,
     'deleteConfirm': deleteConfirm,
     'subFirst': subFirst,
     'subLinks': subLinks,
@@ -4056,7 +4106,13 @@ class Store extends ChangeNotifier {
     }
     if (warpAccount == null) return -1;
     final cfg = warpConfigJson(warpAccount!, endpoint: '$ip:2408');
-    return core.delay(cfg, testUrl, const Duration(seconds: 8));
+    return core.delay(
+      cfg,
+      testUrl,
+      const Duration(seconds: 8),
+      samples: 1,
+      forceUrl: true,
+    );
   }
 
   Directory get _filesDir => _file.parent;
@@ -4555,6 +4611,19 @@ class Store extends ChangeNotifier {
       'Home now shows Psiphon mode',
     );
     notifyListeners();
+  }
+
+  /// Auto-connect on open: last mode/server, only when idle.
+  bool maybeAutoConnect() {
+    if (!autoConnect) return false;
+    if (engine.state.phase != Phase.idle &&
+        engine.state.phase != Phase.failed) {
+      return false;
+    }
+    if (psiphon.state.phase != PsiphonPhase.idle) return false;
+    log('Auto-connect on open: $mode');
+    unawaited(connect());
+    return true;
   }
 
   Future<void> connect() async {
@@ -5599,6 +5668,8 @@ class Store extends ChangeNotifier {
             parsed.config,
             testUrl,
             const Duration(seconds: 8),
+            samples: 1,
+            forceUrl: true,
           );
           if (ms == -2) break; // unknown; native queue busy
           if (ms > 0 && ms < bestMs) {
@@ -5810,6 +5881,16 @@ class Store extends ChangeNotifier {
     return _allBundlesCache = out;
   }
 
+  /// Push real-delay settings into core + engine (both measure).
+  void syncDelaySettings() {
+    core.delayTestType = delayTestType;
+    core.delayWarm = delayWarm;
+    engine.testUrl = testUrl;
+    engine.delayTestType = delayTestType;
+    engine.delayTimeoutSec = delayTimeoutSec;
+    engine.delayWarm = delayWarm;
+  }
+
   Future<void> _prepare() async {
     final e = engine;
     var blocked = bypass
@@ -5842,6 +5923,7 @@ class Store extends ChangeNotifier {
     e.proxyOnly = connType == 'proxy';
     e.strictVerify = strict;
     e.testUrl = testUrl;
+    syncDelaySettings();
     e.useIpv6 = useIpv6;
     e.iranDirect = iranDirect;
     e.dnsMode = dnsMode;
@@ -6210,7 +6292,10 @@ class Store extends ChangeNotifier {
         if (ra != rb) return ra ? -1 : 1;
         return pa.compareTo(pb);
       });
-    log('Real test stage: real-delay testing ${ordered.length} configs');
+    syncDelaySettings();
+    log(
+      'Real test stage: $delayTestType delay testing ${ordered.length} configs',
+    );
     pingDone = 0;
     var verified = 0, failed = 0, timedOut = 0;
     // Stage 2 is the pool engine's sequential batch: one
@@ -6241,7 +6326,7 @@ class Store extends ChangeNotifier {
           // (only a proven failure, never a timeout) shows as
           // "traffic failed". No verdict is left unknown.
           pings[l] = -1;
-          if (r.verdict == RealDelayVerdict.failed) {
+          if (r.verdict == RealDelayVerdict.failed && delayTestType == 'url') {
             trafficFailed.add(l);
             failed++;
           } else {
@@ -6334,7 +6419,9 @@ class Store extends ChangeNotifier {
         ? decodeJsonLink(l)
         : core.parse(l)?.config;
     if (cfg == null) return l.split('#').first;
-    return candidateIdentityKey(Candidate(l, '', cfg, const SubInfo(url: '', known: false)));
+    return candidateIdentityKey(
+      Candidate(l, '', cfg, const SubInfo(url: '', known: false)),
+    );
   }
 
   Future<void> refreshOneSub(String u) async {
@@ -7441,6 +7528,8 @@ class Store extends ChangeNotifier {
         parsed.config,
         testUrl,
         const Duration(seconds: 10),
+        samples: 1,
+        forceUrl: true,
       );
       if (ms == -2) break;
       h.realMs = ms > 0 ? ms : -1;
@@ -7473,7 +7562,9 @@ class Store extends ChangeNotifier {
       final assets = j['assets'];
       if (assets is List) {
         for (final a in assets) {
-          if (a is Map && '${a['name']}'.contains('arm64') && '${a['name']}'.endsWith('.apk'))
+          if (a is Map &&
+              '${a['name']}'.contains('arm64') &&
+              '${a['name']}'.endsWith('.apk'))
             apk = '${a['browser_download_url']}';
         }
       }
@@ -7776,7 +7867,12 @@ class Store extends ChangeNotifier {
     final p = core.parse(l);
     if (p == null) return 'The core could not read this config';
     final r = await probeLink(l);
-    final d = await core.delay(p.config, testUrl, const Duration(seconds: 12));
+    syncDelaySettings();
+    final d = await core.delay(
+      p.config,
+      testUrl,
+      Duration(seconds: delayTimeoutSec),
+    );
     final m =
         'Handshake: ${r.ms} ms, core delay: ${d == -2 ? 'unknown (timed out)' : '$d ms'}${core.lastError.isEmpty ? '' : ', error: ${core.lastError}'}';
     log(m);
@@ -7882,9 +7978,14 @@ class Store extends ChangeNotifier {
     fragLen = '100-200';
     fragInt = '10-20';
     strict = true;
-    testUrl = 'http://cp.cloudflare.com/';
+    testUrl = kDefaultDelayTestUrl;
+    delayTestType = 'url';
+    delayTimeoutSec = 8;
+    delayWarm = false;
+    syncDelaySettings();
     autoSortAfterTest = true;
     deleteConfirm = false;
+    autoConnect = false;
     useIpv6 = true;
     iranDirect = true;
     dnsMode = 'auto';

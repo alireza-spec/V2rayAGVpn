@@ -1,6 +1,10 @@
 /// The only thing the engine knows about the VPN plugin.
 class CoreStatus {
-  final int durationSec, upSpeed, downSpeed, upTotal, downTotal; // bytes, bytes/s
+  final int durationSec,
+      upSpeed,
+      downSpeed,
+      upTotal,
+      downTotal; // bytes, bytes/s
   final String state;
   const CoreStatus({
     this.durationSec = 0,
@@ -18,17 +22,38 @@ class ParsedConfig {
 }
 
 abstract class VpnCore {
+  /// Real-delay test settings, synced from Store. Type is
+  /// 'url' | 'tcp' | 'icmp'; warm reuses one connection.
+  String delayTestType = 'url';
+  bool delayWarm = false;
+
   Stream<CoreStatus> get status;
   String get lastError;
   Future<void> init();
   Future<bool> requestPermission();
   ParsedConfig? parse(String link);
 
-  /// Real HTTP round trip through a throwaway core instance. -1 = failed.
-  Future<int> delay(String config, String url, Duration timeout);
+  /// Delay test per [delayTestType]: URL through a throwaway
+  /// core, TCP to the server port, or ICMP ping. [samples]
+  /// requests, median shown; [timeout] is per request.
+  /// [forceUrl] keeps internal traffic-proof paths on the URL
+  /// test even when the user picked TCP/ICMP for ping lists.
+  /// -1 = failed, -2 = timed out (unknown).
+  Future<int> delay(
+    String config,
+    String url,
+    Duration timeout, {
+    int samples = 3,
+    bool forceUrl = false,
+  });
 
   /// Real HTTP round trip through the running tunnel. -1 = failed.
   Future<int> connectedDelay();
-  Future<void> start(String remark, String config, {List<String>? blockedApps, bool proxyOnly = false});
+  Future<void> start(
+    String remark,
+    String config, {
+    List<String>? blockedApps,
+    bool proxyOnly = false,
+  });
   Future<void> stop();
 }
