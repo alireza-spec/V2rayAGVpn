@@ -89,6 +89,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.3.5+5"
+  crypto:
+    dependency: transitive
+    description:
+      name: crypto
+      sha256: e3626ae6270383c9e3a549f34c9e4cd26c09ae6a9adaab2bf4737a00340efdc4
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.0.8"
   cupertino_icons:
     dependency: "direct main"
     description:
@@ -207,42 +215,42 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_vless
-      sha256: ccda63e67218c99f134a338d904264b9772bf289966fafb5067801d547b27f51
+      sha256: "0fc32c960b182fbcd897f9b2e36cfaebc87489e7f3f17d1f73cf8f3e1acb85dc"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.6"
+    version: "1.1.8+1"
   flutter_vless_android:
     dependency: transitive
     description:
       name: flutter_vless_android
-      sha256: caec9832aebd1a33c83732eafb1a6b82196a8d6ea771f987f53d1492c2b67eaa
+      sha256: "5e8477a85f23f03843fc7457cb74c03f7f4e44a0d90b3fb3a2a4ae07cfee9e27"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.7"
+    version: "1.1.8"
   flutter_vless_macos:
     dependency: transitive
     description:
       name: flutter_vless_macos
-      sha256: ed19c31bb70dfa4a59cbf6615a16817cfa129f3b34492380bcc80daec293ed16
+      sha256: a4ddd6e805463b74cd81182f0ac6dfac70e9309e34192d3b52b82a73c2727462
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.7"
+    version: "1.1.8"
   flutter_vless_platform_interface:
     dependency: transitive
     description:
       name: flutter_vless_platform_interface
-      sha256: ead87ef2dc5987d7e3a83c9554a27ba7f8e914e9b2b72477eda3ba0b639fe7e8
+      sha256: fd27d9590c387fc07beadde3fa0b757059f6da3fcd64353df14535771ea102b9
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.2"
+    version: "1.1.8"
   flutter_vless_windows:
     dependency: transitive
     description:
       name: flutter_vless_windows
-      sha256: ba15fba01439b2ab15652cc6da480db9a9f7df05a3f2fb544bb9cd9c156bf8d4
+      sha256: "1d9cfa8b6e9d62246c5bdc708d31f1e8a58e9cb0ddfd3a6a6e0f389e6658317c"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.7"
+    version: "1.1.8"
   flutter_web_plugins:
     dependency: transitive
     description: flutter
@@ -296,6 +304,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "6.1.0"
+  listen:
+    dependency: transitive
+    description:
+      name: listen
+      sha256: "47501a08016a43fcad79252439d723f50f14f88fa7bfd8a177e0a417e5c9e1f2"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.1"
   markdown:
     dependency: transitive
     description:
@@ -425,10 +441,10 @@ packages:
     dependency: transitive
     description:
       name: test_api
-      sha256: "2a122cbe059f8b610d3a5415f42e255b6c17b1f21eee1d960f31080237fb4f11"
+      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.12"
+    version: "0.7.14"
   vector_math:
     dependency: transitive
     description:
