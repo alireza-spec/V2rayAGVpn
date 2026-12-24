@@ -151,11 +151,11 @@ class ExtraSettings {
   // Malicious/phishing blocking is a safe default (other
   // clients ship it on); ads blocking stays opt-in because
   // its false positives break ordinary sites.
-  bool blockMalicious = true;
+  bool blockMalicious = false;
   // Mux on proxy outbounds (concurrency 8), the other
   // clients' default. tuneConfig skips flow configs and
   // configs that already carry their own mux.
-  bool muxEnabled = true;
+  bool muxEnabled = false;
   String customDns = '';
   int geoUpdatedAt = 0; // epoch seconds, 0 = never downloaded
   Map<String, int> geoCounts = {}; // category -> entries, verified
@@ -324,11 +324,11 @@ class ExtraSettings {
     if (!validWarpRange(s.warpFragBatch, max: 64)) s.warpFragBatch = '3-6';
     s.notifTraffic = boolean('notifTraffic', true);
     s.blockAds = boolean('blockAds', false);
-    s.blockMalicious = boolean('blockMalicious', true);
+    s.blockMalicious = boolean('blockMalicious', false);
     // Missing key = install from before the toggle existed:
     // untouched, so it takes the new default (on). An explicit
     // saved false is the user's choice and is kept.
-    s.muxEnabled = boolean('muxEnabled', true);
+    s.muxEnabled = boolean('muxEnabled', false);
     s.customDns = str('customDns', '').trim();
     if (s.customDns.isNotEmpty && !isValidIpv4(s.customDns)) {
       s.customDns = '';

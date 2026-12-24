@@ -25,7 +25,7 @@ abstract class VpnCore {
   /// Real-delay test settings, synced from Store. Type is
   /// 'url' | 'tcp' | 'icmp'; warm reuses one connection.
   String delayTestType = 'url';
-  bool delayWarm = false;
+  bool delayWarm = true;
 
   Stream<CoreStatus> get status;
   String get lastError;
@@ -48,7 +48,7 @@ abstract class VpnCore {
   });
 
   /// Real HTTP round trip through the running tunnel. -1 = failed.
-  Future<int> connectedDelay();
+  Future<int> connectedDelay({String url = 'http://cp.cloudflare.com/'});
   Future<void> start(
     String remark,
     String config, {

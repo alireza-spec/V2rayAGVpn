@@ -3503,6 +3503,7 @@ class _PBState extends State<PowerButton>
     final core = RepaintBoundary(
       child: ExcludeSemantics(
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: SizedBox(
             width: 320,
@@ -8691,7 +8692,7 @@ class _SettingsState extends State<SettingsPage> {
               tooltip: s.t('set_reset_default'),
               icon: const Icon(Icons.restart_alt),
               onPressed: () {
-                _testUrl.text = 'http://captive.apple.com/hotspot-detect.html';
+                _testUrl.text = 'http://cp.cloudflare.com/';
                 s.testUrl = _testUrl.text;
                 s.syncDelaySettings();
                 _changed();

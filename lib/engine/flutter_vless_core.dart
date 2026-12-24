@@ -344,9 +344,11 @@ class FlutterVlessCore extends VpnCore {
     }
   }
 
-  // Native delay executor is single-threaded: serialize Dart-side
-  // so prewarm/manual/connect ranking can never queue false timeouts.
-  Future<void> _delayChain = Future.value();
+  // Native delay cores are separate processes on free ports:
+  // safe in parallel. Cap at 4 for the weak phone instead of
+  // the old full serialization that made every test queue.
+  int _delayActive = 0;
+  final _delayWaiters = <Completer<void>>[];
 
   @override
   Future<int> delay(
@@ -355,12 +357,19 @@ class FlutterVlessCore extends VpnCore {
     Duration timeout, {
     int samples = kDelaySamples,
     bool forceUrl = false,
-  }) {
-    final run = _delayChain.then(
-      (_) => _delayOnce(config, url, timeout, samples, forceUrl),
-    );
-    _delayChain = run.then((_) {}, onError: (_) {});
-    return run;
+  }) async {
+    while (_delayActive >= 4) {
+      final w = Completer<void>();
+      _delayWaiters.add(w);
+      await w.future;
+    }
+    _delayActive++;
+    try {
+      return await _delayOnce(config, url, timeout, samples, forceUrl);
+    } finally {
+      _delayActive--;
+      if (_delayWaiters.isNotEmpty) _delayWaiters.removeAt(0).complete();
+    }
   }
 
   Future<int> _delayOnce(
@@ -414,9 +423,9 @@ class FlutterVlessCore extends VpnCore {
   }
 
   @override
-  Future<int> connectedDelay() async {
+  Future<int> connectedDelay({String url = 'http://cp.cloudflare.com/'}) async {
     try {
-      return await _v.getConnectedServerDelay();
+      return await _v.getConnectedServerDelay(url: url);
     } catch (e) {
       _err = '$e';
       return -1;

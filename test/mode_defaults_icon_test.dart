@@ -35,7 +35,9 @@ class _FakeCore extends VpnCore {
     bool forceUrl = false,
   }) async => -1;
   @override
-  Future<int> connectedDelay() async => -1;
+  Future<int> connectedDelay({
+    String url = 'http://cp.cloudflare.com/',
+  }) async => -1;
   @override
   Future<void> start(
     String remark,
@@ -113,9 +115,9 @@ void main() {
         '{"tag":"direct","protocol":"freedom"},'
         '{"tag":"blackhole","protocol":"blackhole"}]}';
 
-    test('mux on by default, sniffing + TCP DNS + UseIP', () {
+    test('mux opt-in, sniffing + TCP DNS + UseIP', () {
       final m = jsonDecode(
-        tuneConfig(cfg, ipv6: true, iranDirect: true),
+        tuneConfig(cfg, ipv6: true, iranDirect: true, mux: true),
       ) as Map<String, dynamic>;
       final proxy = (m['outbounds'] as List).first as Map;
       expect(proxy['mux']['enabled'], isTrue);
@@ -161,23 +163,23 @@ void main() {
   });
 
   group('defaults + migration inputs', () {
-    test('fresh store defaults: fragment all, IPv6, Iran-direct', () {
+    test('fresh store lean defaults: no fragment/mux/IPv6, Iran-direct', () {
       final s = Store(_FakeCore(), const []);
       expect(s.fragment, isTrue);
-      expect(s.fragAll, isTrue);
-      expect(s.useIpv6, isTrue);
+      expect(s.fragAll, isFalse);
+      expect(s.useIpv6, isFalse);
       expect(s.iranDirect, isTrue);
       expect(s.blockQuic, isTrue);
       expect(s.dnsMode, 'auto');
-      expect(s.extra.muxEnabled, isTrue);
-      expect(s.extra.blockMalicious, isTrue);
+      expect(s.extra.muxEnabled, isFalse);
+      expect(s.extra.blockMalicious, isFalse);
       expect(s.extra.blockAds, isFalse);
     });
 
     test('missing mux key takes new default; explicit off kept', () {
-      expect(ExtraSettings.fromJson({}).muxEnabled, isTrue);
+      expect(ExtraSettings.fromJson({}).muxEnabled, isFalse);
       expect(ExtraSettings.fromJson({'muxEnabled': false}).muxEnabled, isFalse);
-      expect(ExtraSettings().toJson()['muxEnabled'], isTrue);
+      expect(ExtraSettings().toJson()['muxEnabled'], isFalse);
     });
   });
 

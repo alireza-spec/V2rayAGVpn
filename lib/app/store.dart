@@ -61,7 +61,7 @@ const kBuildNum = String.fromEnvironment('BUILD_NUM', defaultValue: '0');
 // number. Keep in sync with pubspec.yaml's version (the part
 // before the +build number). kBuildNum above stays for the
 // in-app update check's digit comparison only.
-const kAppVersion = '10.1.30';
+const kAppVersion = '10.1.31';
 
 /// Cloudflare Workers AI OpenAI-compatible base URL for an
 /// account ID typed by the user. Empty ID → empty base, so the
@@ -2231,7 +2231,7 @@ class Store extends ChangeNotifier {
           // only touches TLS/REALITY proxy outbounds); CDN-only was
           // the old default and left Auto/Personal SNI exposed.
           fragAll =
-          true,
+          false,
       strict = true,
       appsLoading = false;
   String connType = 'vpn', appMode = 'all';
@@ -2294,9 +2294,10 @@ class Store extends ChangeNotifier {
   String fragLen = '100-200', fragInt = '10-20';
   String testUrl = kDefaultDelayTestUrl;
   String delayTestType = 'url';
-  int delayTimeoutSec = 8;
-  bool delayWarm = false;
+  int delayTimeoutSec = 5;
+  bool delayWarm = true;
   bool autoSortAfterTest = true, deleteConfirm = false, autoConnect = false;
+  bool userStopped = false;
   // v46: psiphonVpn is replaced by psiMode above; old saves migrate on load.
   bool psiphonVpnActive = false;
   String psiphonVpnError = '';
@@ -2325,7 +2326,7 @@ class Store extends ChangeNotifier {
   // tuneConfig). Psiphon never sees it. Iran-direct on by
   // default: .ir domains + LAN bypass the tunnel, the
   // standard Iranian-client routing preset.
-  bool useIpv6 = true;
+  bool useIpv6 = false;
   bool iranDirect = true;
   // One-time best-defaults migration (see load()): 0 = not run.
   int defaultsVersion = 0;
@@ -2722,7 +2723,7 @@ class Store extends ChangeNotifier {
             .toList();
       cdnLinks = List<String>.from(j['cdnLinks'] ?? []);
       fragment = j['fragment'] ?? true;
-      fragAll = j['fragAll'] ?? true;
+      fragAll = j['fragAll'] ?? false;
       fragLen = j['fragLen'] ?? fragLen;
       strict = j['strict'] ?? true;
       extra = ExtraSettings.fromJson(j['extra']);
@@ -2849,18 +2850,18 @@ class Store extends ChangeNotifier {
       // Old defaults migrate to the captive endpoint (the
       // reference-proven test target); a deliberately typed
       // custom URL is left alone.
-      if (testUrl == 'https://cp.cloudflare.com/generate_204' ||
-          testUrl == 'http://cp.cloudflare.com/')
+      if (testUrl == 'http://captive.apple.com/hotspot-detect.html')
         testUrl = kDefaultDelayTestUrl;
       delayTestType = sanitizeDelayTestType(j['delayTestType']);
       delayTimeoutSec = sanitizeDelayTimeoutSec(j['delayTimeoutSec']);
-      delayWarm = j['delayWarm'] == true;
+      delayWarm = j['delayWarm'] != false;
       syncDelaySettings();
       autoSortAfterTest = j['autoSortAfterTest'] ?? true;
       autoConnect = j['autoConnect'] == true;
+      userStopped = j['userStopped'] == true;
       deleteConfirm = j['deleteConfirm'] ?? false;
       // v1.0.7
-      useIpv6 = j['useIpv6'] != false;
+      useIpv6 = j['useIpv6'] == true;
       iranDirect = j['iranDirect'] != false;
       defaultsVersion = j['defaultsVersion'] ?? 0;
       dnsMode = j['dnsMode'] as String? ?? 'auto';
@@ -3030,9 +3031,24 @@ class Store extends ChangeNotifier {
         if (!extra.blockMalicious) extra.blockMalicious = true;
         defaultsVersion = 1;
         migrated = true;
+      }
+      if (defaultsVersion < 2) {
+        // Lean connect defaults (phone disaster 2026-12-24:
+        // fragment+mux+IPv6+malicious rules on every config made
+        // working subs fail/slow vs lean clients). Plain config
+        // first; extras are opt-in in Settings.
+        fragAll = false;
+        extra.muxEnabled = false;
+        extra.blockMalicious = false;
+        useIpv6 = false;
+        delayWarm = true;
+        if (delayTimeoutSec == 8) delayTimeoutSec = 5;
+        syncDelaySettings();
+        defaultsVersion = 2;
+        migrated = true;
         log(
-          'Defaults updated: fragment all modes, IPv6, '
-          'Iran-direct, malicious blocking, mux (Settings can change each)',
+          'Lean defaults: fragment/mux/IPv6 off, warm delay test '
+          '(Settings can change each)',
         );
       }
       // load() replaces srcCache/providerOrder wholesale
@@ -3150,6 +3166,7 @@ class Store extends ChangeNotifier {
     'delayWarm': delayWarm,
     'autoSortAfterTest': autoSortAfterTest,
     'autoConnect': autoConnect,
+    'userStopped': userStopped,
     'deleteConfirm': deleteConfirm,
     'subFirst': subFirst,
     'subLinks': subLinks,
@@ -3332,6 +3349,7 @@ class Store extends ChangeNotifier {
   int _smartGen = 0;
 
   Future<void> disconnectAll() async {
+    userStopped = true;
     _connectToken++;
     _linkGen++; // a pending server-tap connect must not resume
     // A disconnect supersedes any in-flight connect/Wild/smart
@@ -4286,6 +4304,8 @@ class Store extends ChangeNotifier {
   }
 
   void stopWild() {
+    userStopped = true;
+    save();
     _wildCancel = true;
     _connectToken++;
     // Release the run flag at once (generation bump makes the
@@ -4615,7 +4635,7 @@ class Store extends ChangeNotifier {
 
   /// Auto-connect on open: last mode/server, only when idle.
   bool maybeAutoConnect() {
-    if (!autoConnect) return false;
+    if (!autoConnect || userStopped) return false;
     if (engine.state.phase != Phase.idle &&
         engine.state.phase != Phase.failed) {
       return false;
@@ -4627,6 +4647,7 @@ class Store extends ChangeNotifier {
   }
 
   Future<void> connect() async {
+    userStopped = false;
     if (_connecting) {
       log('Connect already in progress; ignoring the extra tap');
       return;
@@ -4665,12 +4686,16 @@ class Store extends ChangeNotifier {
     // top of it would corrupt both. The test is short per config, and
     // the log tells the user to wait for it.
     if (engine.testingReal || testing) {
-      // v10.1.12: connecting over a running ping test corrupted
-      // both (core started over the delay tests). Cancel the
-      // test first; the UI toast explains via the log line.
-      if (testing) cancelPingTest();
-      log('Wait for the real test to finish before connecting');
-      return;
+      // One tap connects: cancel the test and continue this
+      // same connect once it winds down (never refuse the tap).
+      cancelPingTest();
+      engine.cancelRealTest();
+      log('Real test cancelled by connect tap; connecting now');
+      engine.announce(t('connecting'));
+      for (var i = 0; i < 60 && (testing || engine.testingReal); i++) {
+        await Future.delayed(const Duration(milliseconds: 100));
+        if (token0 != _connectToken) return;
+      }
     }
     // Leaving Psiphon VPN/combo mode for another mode: the plugin core
     // running the Psiphon layer config must stop first, or the next
@@ -4790,7 +4815,7 @@ class Store extends ChangeNotifier {
       // transient reasons while working ones sat untried.
       await engine.connectOrdered(
         bundles,
-        maxTriesPerBundle: 3,
+        maxTriesPerBundle: 5,
         fastAuto: true,
         refetch: () async {
           // v34: a connect never refreshes providers. The refetch callback only
@@ -4865,7 +4890,7 @@ class Store extends ChangeNotifier {
       );
       await engine.connectOrdered(
         bundles,
-        maxTriesPerBundle: 3,
+        maxTriesPerBundle: 5,
         fastAuto: true,
         refetch: () async {
           return buildBundles();
@@ -5662,16 +5687,17 @@ class Store extends ChangeNotifier {
         var bestMs = 1 << 30;
         for (final e in ranked.take(6)) {
           if (busy()) return best;
+          if (trafficFailed.contains(e.key)) continue;
           final parsed = core.parse(e.key);
-          if (parsed == null) continue;
+          if (parsed == null || !configLooksValid(parsed.config)) continue;
           final ms = await core.delay(
-            parsed.config,
+            delayTestConfig(parsed.config),
             testUrl,
-            const Duration(seconds: 8),
+            const Duration(seconds: 5),
             samples: 1,
             forceUrl: true,
           );
-          if (ms == -2) break; // unknown; native queue busy
+          if (ms == -2) continue; // unknown, try the next
           if (ms > 0 && ms < bestMs) {
             bestMs = ms;
             best = e.key;
@@ -5688,7 +5714,8 @@ class Store extends ChangeNotifier {
             if (ms <= 300) break;
           }
         }
-        best ??= ranked.isEmpty ? null : ranked.first.key;
+        // Handshake-only is never crowned: an unproven winner
+        // burned Automatic attempts and could be core-rejected.
         if (best != null)
           log(
             'Prewarm $label: best ready${bestMs == 1 << 30 ? ' (handshake)' : ' $bestMs ms'}',
@@ -7974,19 +8001,19 @@ class Store extends ChangeNotifier {
     psiInproxyMbps = 2;
     _syncInproxy();
     fragment = true;
-    fragAll = true;
+    fragAll = false;
     fragLen = '100-200';
     fragInt = '10-20';
     strict = true;
     testUrl = kDefaultDelayTestUrl;
     delayTestType = 'url';
-    delayTimeoutSec = 8;
-    delayWarm = false;
+    delayTimeoutSec = 5;
+    delayWarm = true;
     syncDelaySettings();
     autoSortAfterTest = true;
     deleteConfirm = false;
     autoConnect = false;
-    useIpv6 = true;
+    useIpv6 = false;
     iranDirect = true;
     dnsMode = 'auto';
     echConfig = '';

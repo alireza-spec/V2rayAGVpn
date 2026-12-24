@@ -8,7 +8,7 @@ import 'dart:io';
 /// the best-known: URL test through the tunnel to the captive
 /// endpoint, 8 s per request, cold (every sample pays the full
 /// connection), three samples, median shown.
-const kDefaultDelayTestUrl = 'http://captive.apple.com/hotspot-detect.html';
+const kDefaultDelayTestUrl = 'http://cp.cloudflare.com/';
 const kDelayTestTypes = {'url', 'tcp', 'icmp'};
 const kDelaySamples = 3;
 
@@ -16,7 +16,7 @@ String sanitizeDelayTestType(Object? v) =>
     kDelayTestTypes.contains(v) ? '$v' : 'url';
 
 int sanitizeDelayTimeoutSec(Object? v) {
-  final n = v is num ? v.toInt() : int.tryParse('$v') ?? 8;
+  final n = v is num ? v.toInt() : int.tryParse('$v') ?? 5;
   return n.clamp(2, 30);
 }
 

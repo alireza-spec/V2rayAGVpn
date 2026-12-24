@@ -318,9 +318,11 @@ class MainActivity : FlutterActivity() {
                 socksHttpWarm(socksPort, host, targetPort, secure, uri, budget, samples)
             } else {
                 val out = ArrayList<Int>()
-                repeat(samples) {
-                    if (!process.isAlive) { out.add(-1); return@repeat }
-                    out.add(socksHttpGet(socksPort, host, targetPort, secure, uri, budget))
+                for (i in 0 until samples) {
+                    if (!process.isAlive) { out.add(-1); break }
+                    val v = socksHttpGet(socksPort, host, targetPort, secure, uri, budget)
+                    out.add(v)
+                    if (v == -2) break // timeout: never pay it 3x
                 }
                 out
             }

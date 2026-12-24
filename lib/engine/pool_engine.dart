@@ -473,6 +473,7 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
   Duration retryTimeout = const Duration(seconds: 6),
   Duration drainWait = Duration.zero,
   bool retryTimeouts = true,
+  int concurrency = 1,
   bool Function()? cancelled,
   void Function(int done, int total)? onProgress,
   void Function(T item, RealDelayResult result)? onResult,
@@ -493,27 +494,38 @@ Future<List<RealDelayResult>> runRealDelayBatch<T>(
     }
   }
 
-  for (var i = 0; i < items.length; i++) {
-    if (cancelled?.call() ?? false) break;
-    final item = items[i];
-    final ms = await once(item, perConfig);
-    done++;
-    onProgress?.call(done, items.length);
-    if (retryTimeouts && classifyRealDelay(ms) == RealDelayVerdict.timeout) {
-      timedOut.add(i);
-      log?.call(
-        'Real delay ${labelOf(item)}: timeout, retrying after the rest',
-      );
-      if (i + 1 < items.length && drainWait > Duration.zero) {
-        await wait(drainWait);
+  var nextIdx = 0;
+  Future<void> batchWorker() async {
+    while (nextIdx < items.length) {
+      if (cancelled?.call() ?? false) return;
+      final i = nextIdx++;
+      final item = items[i];
+      final ms = await once(item, perConfig);
+      done++;
+      onProgress?.call(done, items.length);
+      if (retryTimeouts && classifyRealDelay(ms) == RealDelayVerdict.timeout) {
+        timedOut.add(i);
+        log?.call(
+          'Real delay ${labelOf(item)}: timeout, retrying after the rest',
+        );
+        if (drainWait > Duration.zero) await wait(drainWait);
+      } else {
+        final r = RealDelayResult(ms, classifyRealDelay(ms));
+        results[i] = r;
+        log?.call('Real delay ${labelOf(item)}: ${r.label}');
+        onResult?.call(item, r);
       }
-    } else {
-      final r = RealDelayResult(ms, classifyRealDelay(ms));
-      results[i] = r;
-      log?.call('Real delay ${labelOf(item)}: ${r.label}');
-      onResult?.call(item, r);
     }
   }
+
+  await Future.wait(
+    List.generate(
+      concurrency.clamp(1, 4) < items.length
+          ? concurrency.clamp(1, 4)
+          : (items.isEmpty ? 1 : items.length),
+      (_) => batchWorker(),
+    ),
+  );
   // Retry pass: one shorter attempt per timeout, same rules —
   // a retry timeout is the final honest verdict, never unknown,
   // and it does not stop the remaining retries.
@@ -1288,7 +1300,7 @@ Candidate chooseFrom(
 ]) {
   final k = key ?? (c) => c.delayMs!;
   final best = k(ranked.first);
-  final limit = max(best * 1.25, best + 40.0);
+  final limit = max(best * 1.1, best + 100.0);
   final near = ranked.where((c) => k(c) <= limit).take(3).toList();
   return near[rng.nextInt(near.length)];
 }
@@ -1408,7 +1420,7 @@ String tuneConfig(
   bool blockMalicious = false,
   bool geoExtReady = false,
   String customDns = '',
-  bool mux = true,
+  bool mux = false,
 }) {
   try {
     final m = jsonDecode(cfgJson);
@@ -1666,7 +1678,7 @@ class PoolEngine {
   String dnsMode = 'auto';
   bool blockQuic = true;
   bool blockAds = false, blockMalicious = false, geoExtReady = false;
-  bool muxEnabled = true;
+  bool muxEnabled = false;
   String customDns = '';
   bool autoFailover = true;
   String coreLogLevel = 'warning';
@@ -1823,8 +1835,8 @@ class PoolEngine {
   /// generate_204 links are gone from every test path.
   String testUrl = kDefaultDelayTestUrl;
   String delayTestType = 'url';
-  int delayTimeoutSec = 8;
-  bool delayWarm = false;
+  int delayTimeoutSec = 5;
+  bool delayWarm = true;
   List<String> get _testUrls {
     final out = <String>[];
     for (final u in [testUrl, 'http://cp.cloudflare.com/']) {
@@ -2458,14 +2470,12 @@ class PoolEngine {
           ? applyFragment(x, length: fragLen, interval: fragInt)
           : x;
       final cfgs = <String>{
-        wrap(c.cfg),
         c.cfg,
-        if (c.ipConfig != null) wrap(c.config),
         if (c.ipConfig != null) c.config,
+        wrap(c.cfg),
       }.toList();
       var invalid = false;
       var everStarted = false;
-      final cfgDeadline = DateTime.now().add(verifyBudget);
       // Wait for the previous session to really stop before
       // starting: "previous session still stopping" is a wait,
       // never a config failure.
@@ -2527,12 +2537,22 @@ class PoolEngine {
             break;
           }
         }
-        if (!started) continue;
+        if (!started) {
+          if (invalid) break; // core rejected: variants won't help
+          continue;
+        }
         if (!_alive(g)) return;
         _step = 3;
         _msg = 'Verifying real traffic';
         _emit();
-        final p = await _prove(c, x, deadline: cfgDeadline);
+        // Fresh budget per variant, scaled to measured delay:
+        // a 4 s config cannot prove inside a shared 8 s/3 s cap.
+        final budgetMs = ((c.realMs ?? 0) * 2.5).clamp(6000, 15000).toInt();
+        final p = await _prove(
+          c,
+          x,
+          deadline: DateTime.now().add(Duration(milliseconds: budgetMs)),
+        );
         if (!_alive(g)) return;
         if (p.ok) {
           _b0 = await Native.bytes();
@@ -2546,11 +2566,8 @@ class PoolEngine {
         } catch (_) {}
         _proxyPort = null;
         _socksPort = null;
-        if (_fastAuto && DateTime.now().isAfter(cfgDeadline)) break;
         if (x != cfgs.last) {
-          _emitLog(
-            '${c.remark}: no traffic via resolved IP, trying the hostname config',
-          );
+          _emitLog('${c.remark}: no traffic, trying the next variant');
         }
       }
       _bad.add(c.link);
@@ -2566,6 +2583,7 @@ class PoolEngine {
       // connect. _gather keeps a sole personal config attemptable
       // (filtering never empties a non-empty pool).
       if (invalid && !everStarted) {
+        _triesThisBundle--; // rejected configs are free replacements
         _badInvalid.add(c.link);
         _emitLog(
           '${c.remark}: start rejected; skipping it for the rest of this session',
@@ -2722,27 +2740,34 @@ class PoolEngine {
           continue;
         }
       }
-      _proxyPort ??= await _findProxy(cfg, timeout: left());
       var ping = -1;
-      if (_proxyPort != null && left() > Duration.zero)
-        ping = await _pingFast(left());
+      if (!proxyOnly) {
+        // VPN mode: plugin rewrites local inbound auth to unknown
+        // credentials, so HTTP/SOCKS proof there is dead weight.
+        // The core's own connected delay (same test URL as the
+        // ranking measurement) is the live path — first, not last.
+        if (left() > Duration.zero) {
+          final d = await core
+              .connectedDelay(url: testUrl)
+              .timeout(left(), onTimeout: () => -1);
+          if (d > 0) ping = d;
+        }
+      } else {
+        _proxyPort ??= await _findProxy(cfg, timeout: left());
+        if (_proxyPort != null && left() > Duration.zero)
+          ping = await _pingFast(left());
+      }
       // Plugin configs expose SOCKS, never HTTP: when the HTTP ping
       // finds nothing (the usual proxy-mode case), prove traffic
       // with a SOCKS CONNECT instead of failing a working server.
       // Once per candidate: the loop retries the cheap checks, not
       // the full SOCKS handshake.
-      if (ping <= 0 && !socksTried) {
+      if (ping <= 0 && proxyOnly && !socksTried) {
         socksTried = true;
         final sm = left() > Duration.zero
             ? await _socksProve(cfg, timeout: left())
             : -1;
         if (sm > 0) ping = sm;
-      }
-      if (ping <= 0 && !proxyOnly) {
-        final d = left() > Duration.zero
-            ? await core.connectedDelay().timeout(left(), onTimeout: () => -1)
-            : -1;
-        if (d > 0) ping = d;
       }
       if (ping > 0) {
         if (_proxyPort != null) {
@@ -3072,8 +3097,8 @@ class PoolEngine {
   /// hard-capped by [budget]: the connect verify path.
   Future<int> _pingFast(Duration budget) async {
     if (budget <= Duration.zero) return -1;
-    final cap = budget > const Duration(seconds: 3)
-        ? const Duration(seconds: 3)
+    final cap = budget > const Duration(seconds: 6)
+        ? const Duration(seconds: 6)
         : budget;
     Future<int> attempt(String u) async {
       final c = _client(cap);
@@ -3115,7 +3140,7 @@ class PoolEngine {
       final sw = Stopwatch()..start();
       try {
         final r = await (await c.getUrl(Uri.parse(u))).close().timeout(cap);
-        await r.drain();
+        await r.drain().timeout(cap);
         if (r.statusCode == 204 || r.statusCode == 200)
           return sw.elapsedMilliseconds;
       } catch (_) {
@@ -3125,11 +3150,16 @@ class PoolEngine {
       return -1;
     }
 
-    final results = await Future.wait(_testUrls.map(attempt));
-    for (final r in results) {
-      if (r > 0) return r;
+    // First success wins; never wait for a slow endpoint.
+    final done = Completer<int>();
+    var pending = _testUrls.length;
+    for (final u in _testUrls) {
+      attempt(u).then((r) {
+        if (r > 0 && !done.isCompleted) done.complete(r);
+        if (--pending == 0 && !done.isCompleted) done.complete(-1);
+      });
     }
-    return -1;
+    return done.future;
   }
 
   /// Real ping through the core's proxy: HTTP round trips on one kept-alive connection.
@@ -3540,12 +3570,13 @@ class PoolEngine {
     Future<void> worker() async {
       while (idx < cands.length &&
           done.length < 60 &&
-          sw.elapsed < probeBudget &&
+          !(done.length >= 12 && done.any((x) => (x.delayMs ?? 99999) < 400)) &&
+          sw.elapsed < const Duration(seconds: 6) &&
           _wanted &&
           (gen == null || gen == _gen) &&
           _phase != Phase.connected) {
         final c = cands[idx++];
-        final r = await probeLink(c.link);
+        final r = await probeLink(c.link, timeout: const Duration(seconds: 3));
         tested++;
         if (r.ms > 0) {
           c.delayMs = r.ms;
@@ -3561,11 +3592,7 @@ class PoolEngine {
     // 24 simultaneous TLS handshakes saturate a weak Helio (CPU +
     // sockets + DNS); cap by core count. Same candidates, same
     // budget — just fewer handshakes in flight at once.
-    final width = Platform.numberOfProcessors <= 4
-        ? 8
-        : Platform.numberOfProcessors <= 6
-        ? 12
-        : 16;
+    const width = 8;
     await Future.wait(
       List.generate(
         width < cands.length ? width : cands.length,
@@ -3621,6 +3648,7 @@ class PoolEngine {
     url: testUrl,
     perConfig: Duration(seconds: delayTimeoutSec),
     retryTimeouts: false,
+    concurrency: 4,
     cancelled: cancelled,
     onProgress: onProgress,
     onResult: onResult,
@@ -3647,66 +3675,69 @@ class PoolEngine {
     // whole test set (phone log 2026-12-22) and no distinct
     // server was ever real-tested.
     ranked = dedupeCandidates(ranked);
-    final rankCap = _fastAuto ? 6 : 12;
+    final rankCap = _fastAuto ? 8 : 12;
     final testSet = <Candidate>[];
+    final perHost = <String, int>{};
+    var priorityAdded = 0;
+    void tryAdd(Candidate c, {bool priority = false}) {
+      if (testSet.length >= rankCap || testSet.contains(c)) return;
+      if (priority && priorityAdded >= 2) return;
+      final host =
+          jsonServerHostPort(c.cfg)?.host ??
+          serverHostFromLink(c.link) ??
+          c.remark;
+      if ((perHost[host] ?? 0) >= 2) return;
+      perHost[host] = (perHost[host] ?? 0) + 1;
+      if (priority) priorityAdded++;
+      testSet.add(c);
+    }
+
     for (final c in ranked) {
-      if (testSet.length >= rankCap) break;
-      if (_isPriority(c)) testSet.add(c);
+      if (_isPriority(c)) tryAdd(c, priority: true);
     }
     for (final c in ranked) {
-      if (testSet.length >= rankCap) break;
-      if (c.link.startsWith('json:') && !testSet.contains(c)) testSet.add(c);
+      if (c.link.startsWith('json:')) tryAdd(c);
     }
     for (final c in ranked) {
-      if (testSet.length >= rankCap) break;
-      if (c.delayMs != null && !testSet.contains(c)) testSet.add(c);
+      if (c.delayMs != null) tryAdd(c);
     }
     if (testSet.isEmpty) testSet.addAll(ranked.take(8));
-    String wrap(String x) =>
-        cdnFragment ? applyFragment(x, length: fragLen, interval: fragInt) : x;
     final sw = Stopwatch()..start();
-    var tested = 0, unknown = 0;
-    for (final c in testSet) {
-      if (!_wanted ||
-          (gen != null && gen != _gen) ||
-          _phase == Phase.connected) {
-        _emitLog(
-          'Real-delay ranking cancelled (superseded or already connected)',
+    var tested = 0, unknown = 0, idx = 0;
+    bool stop() =>
+        !_wanted ||
+        (gen != null && gen != _gen) ||
+        _phase == Phase.connected ||
+        sw.elapsed > Duration(seconds: _fastAuto ? 12 : 25) ||
+        testSet.any((x) => (x.realMs ?? 99999) <= 800);
+    Future<void> worker() async {
+      while (idx < testSet.length && !stop()) {
+        final c = testSet[idx++];
+        // Plain config as-is (lean): fragment only in CDN mode.
+        final cfg = cdnFragment
+            ? applyFragment(c.cfg, length: fragLen, interval: fragInt)
+            : c.cfg;
+        c.realMs = await measureRealDelay(
+          cfg,
+          timeout: Duration(seconds: _fastAuto ? 4 : 6),
         );
-        break;
+        tested++;
+        if (c.realMs == -2) {
+          c.realMs = null;
+          unknown++;
+          _cUnknown++;
+          _emitLog(
+            'Real delay ${c.remark}: timed out (unknown, not failed); trying the next candidate',
+          );
+        } else {
+          _emitLog(
+            'Real delay ${c.remark}: ${c.realMs! > 0 ? '${c.realMs} ms' : 'failed'}',
+          );
+        }
       }
-      if (tested >= 6 && testSet.any((x) => (x.realMs ?? 99999) <= 300)) break;
-      if (sw.elapsed > Duration(seconds: _fastAuto ? 18 : 40)) break;
-      if (_fastAuto && tested >= 3 && !testSet.any((x) => (x.realMs ?? -1) > 0))
-        break;
-      // v10.1.13: raw config, no injected tunnel DNS (see
-      // testPings). Timeout (-2) is unknown: stop ranking and
-      // fall back to handshake order instead of false failures.
-      final cfg = wrap(c.cfg);
-      c.realMs = await measureRealDelay(
-        cfg,
-        timeout: Duration(seconds: _fastAuto ? 6 : 10),
-      );
-      tested++;
-      if (c.realMs == -2) {
-        // Timeout = unknown, not failed, and never a reason to
-        // stop ranking at one candidate (CDN log: 17 reachable,
-        // 1 timeout, gave up). Mark unknown, try the next; only
-        // a run of timeouts ends ranking early.
-        c.realMs = null;
-        unknown++;
-        _cUnknown++;
-        _emitLog(
-          'Real delay ${c.remark}: timed out (unknown, not failed); trying the next candidate',
-        );
-        // Never stop at a timeout: the time budget above bounds
-        // the ranking, and the next candidate may be the winner.
-        continue;
-      }
-      _emitLog(
-        'Real delay ${c.remark}: ${c.realMs! > 0 ? '${c.realMs} ms' : 'failed'}',
-      );
     }
+
+    await Future.wait(List.generate(4, (_) => worker()));
     final out = orderByRealDelay(ranked);
     final ok = out.where((c) => (c.realMs ?? -1) > 0).length;
     _emitLog(

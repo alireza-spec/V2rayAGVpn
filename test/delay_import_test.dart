@@ -8,15 +8,15 @@ import 'package:v2rayag/engine/pool_engine.dart' show extractLinks;
 
 void main() {
   group('delay settings', () {
-    test('defaults are url/captive/8/cold', () {
+    test('defaults are url/cloudflare/5/warm-lean', () {
       expect(
         kDefaultDelayTestUrl,
-        'http://captive.apple.com/hotspot-detect.html',
+        'http://cp.cloudflare.com/',
       );
       expect(sanitizeDelayTestType(null), 'url');
       expect(sanitizeDelayTestType('tcp'), 'tcp');
       expect(sanitizeDelayTestType('bogus'), 'url');
-      expect(sanitizeDelayTimeoutSec(null), 8);
+      expect(sanitizeDelayTimeoutSec(null), 5);
       expect(sanitizeDelayTimeoutSec(1), 2);
       expect(sanitizeDelayTimeoutSec(99), 30);
     });

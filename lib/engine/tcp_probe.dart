@@ -9,7 +9,10 @@ class Endpoint {
   Endpoint(this.host, this.port, this.tls, this.udp, this.sni);
 }
 
-String _b64(String s) => utf8.decode(base64.decode(base64.normalize(s.replaceAll('-', '+').replaceAll('_', '/'))), allowMalformed: true);
+String _b64(String s) => utf8.decode(
+  base64.decode(base64.normalize(s.replaceAll('-', '+').replaceAll('_', '/'))),
+  allowMalformed: true,
+);
 
 /// Where a share link actually connects to.
 Endpoint? endpointOf(String l) {
@@ -17,8 +20,16 @@ Endpoint? endpointOf(String l) {
     if (l.startsWith('vmess://')) {
       final j = jsonDecode(_b64(l.substring(8))) as Map<String, dynamic>;
       final host = '${j['add']}';
-      final sni = '${j['sni'] ?? ''}'.isNotEmpty ? '${j['sni']}' : ('${j['host'] ?? ''}'.isNotEmpty ? '${j['host']}' : host);
-      return Endpoint(host, int.parse('${j['port']}'), '${j['tls']}' == 'tls', false, sni);
+      final sni = '${j['sni'] ?? ''}'.isNotEmpty
+          ? '${j['sni']}'
+          : ('${j['host'] ?? ''}'.isNotEmpty ? '${j['host']}' : host);
+      return Endpoint(
+        host,
+        int.parse('${j['port']}'),
+        '${j['tls']}' == 'tls',
+        false,
+        sni,
+      );
     }
     if (l.startsWith('ss://')) {
       var r = l.substring(5);
@@ -30,14 +41,33 @@ Endpoint? endpointOf(String l) {
       final d = r.contains('@') ? r : _b64(Uri.decodeComponent(r));
       final hp = d.substring(d.lastIndexOf('@') + 1);
       final i = hp.lastIndexOf(':');
-      return Endpoint(hp.substring(0, i).replaceAll(RegExp(r'[\[\]]'), ''), int.parse(hp.substring(i + 1)), false, false, '');
+      return Endpoint(
+        hp.substring(0, i).replaceAll(RegExp(r'[\[\]]'), ''),
+        int.parse(hp.substring(i + 1)),
+        false,
+        false,
+        '',
+      );
     }
     final u = Uri.parse(l);
     final q = u.queryParameters;
     final sec = q['security'] ?? (u.scheme == 'trojan' ? 'tls' : '');
-    final sni = (q['sni'] ?? q['peer'] ?? '').isNotEmpty ? (q['sni'] ?? q['peer']!) : ((q['host'] ?? '').isNotEmpty ? q['host']! : u.host);
-    final udp = const {'hysteria2', 'hy2', 'hysteria', 'tuic'}.contains(u.scheme);
-    return Endpoint(u.host, u.port == 0 ? 443 : u.port, sec == 'tls' || sec == 'reality', udp, sni);
+    final sni = (q['sni'] ?? q['peer'] ?? '').isNotEmpty
+        ? (q['sni'] ?? q['peer']!)
+        : ((q['host'] ?? '').isNotEmpty ? q['host']! : u.host);
+    final udp = const {
+      'hysteria2',
+      'hy2',
+      'hysteria',
+      'tuic',
+    }.contains(u.scheme);
+    return Endpoint(
+      u.host,
+      u.port == 0 ? 443 : u.port,
+      sec == 'tls' || sec == 'reality',
+      udp,
+      sni,
+    );
   } catch (_) {
     return null;
   }
@@ -51,27 +81,37 @@ class ProbeResult {
 
 /// Real ping: resolve the host with the phone's own DNS, open a TCP connection,
 /// then do the TLS handshake with the config's SNI. Works on any ISP, no VPN needed.
-Future<ProbeResult> probeLink(String link, {Duration timeout = const Duration(seconds: 5)}) async {
+Future<ProbeResult> probeLink(
+  String link, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
   final e = endpointOf(link);
   if (e == null) return ProbeResult(-1, '');
   if (e.udp) return ProbeResult(9000, '');
   final sw = Stopwatch()..start();
+  Duration left() {
+    final l = timeout - sw.elapsed;
+    return l > const Duration(milliseconds: 200)
+        ? l
+        : const Duration(milliseconds: 200);
+  }
+
   Socket? raw;
   try {
     var addr = e.host;
     if (InternetAddress.tryParse(e.host) == null) {
-      final r = await InternetAddress.lookup(e.host).timeout(timeout);
+      final r = await InternetAddress.lookup(e.host).timeout(left());
       if (r.isEmpty) return ProbeResult(-1, '');
       final v4 = r.where((a) => a.type == InternetAddressType.IPv4).toList();
       addr = (v4.isNotEmpty ? v4.first : r.first).address;
     }
-    raw = await Socket.connect(addr, e.port, timeout: timeout);
+    raw = await Socket.connect(addr, e.port, timeout: left());
     if (e.tls) {
       // v1.0.5: no certificate bypass — a config whose certificate
       // does not validate gets a failed probe (-1) instead of a
       // passing ping, so a broken or spoofed endpoint never looks
       // healthy. The probe verdict never gates a connection by itself.
-      final s = await SecureSocket.secure(raw, host: e.sni).timeout(timeout);
+      final s = await SecureSocket.secure(raw, host: e.sni).timeout(left());
       s.destroy();
       raw = null;
     }

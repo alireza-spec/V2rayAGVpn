@@ -27,7 +27,9 @@ class _FakeCore extends VpnCore {
     bool forceUrl = false,
   }) async => -1;
   @override
-  Future<int> connectedDelay() async => -1;
+  Future<int> connectedDelay({
+    String url = 'http://cp.cloudflare.com/',
+  }) async => -1;
   @override
   Future<void> start(
     String remark,
